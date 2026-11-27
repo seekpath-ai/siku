@@ -1,49 +1,16 @@
-import { useState } from 'react';
+import type { ReactNode } from 'react';
+import { X, Minus, Plus } from 'lucide-react';
 import {
-  X, Info, Palette, Layout, NotebookPen, KeyRound, Blocks,
-  GitMerge, Link2, Zap, Command, Tag, CalendarDays, LayoutTemplate, History,
-  Plug, Minus, Plus,
-} from 'lucide-react';
-import { useNotesSettingsStore, FONT_SIZE_MIN, FONT_SIZE_MAX, type NotesDefaultMode } from '@/stores/notesSettingsStore';
+  useNotesSettingsStore,
+  FONT_SIZE_MIN,
+  FONT_SIZE_MAX,
+  type NotesDefaultMode,
+} from '@/stores/notesSettingsStore';
 import { Modal } from '@/components/ui/Modal';
 
 interface Props {
   onClose: () => void;
 }
-
-interface OptionItem {
-  key: string;
-  label: string;
-  icon: React.ReactNode;
-  desc: string;
-}
-
-interface PluginItem {
-  key: string;
-  label: string;
-  icon: React.ReactNode;
-  desc: string;
-}
-
-const OPTION_ITEMS: OptionItem[] = [
-  { key: 'about', label: '关于', icon: <Info size={13} />, desc: '查看应用版本与信息' },
-  { key: 'appearance', label: '外观', icon: <Palette size={13} />, desc: '主题、字体与界面显示' },
-  { key: 'interface', label: '界面', icon: <Layout size={13} />, desc: '界面行为与显示选项' },
-  { key: 'editor', label: '编辑器', icon: <NotebookPen size={13} />, desc: '编辑与显示行为' },
-  { key: 'keychain', label: '钥匙串', icon: <KeyRound size={13} />, desc: '凭据与安全设置' },
-];
-
-const CORE_PLUGINS: PluginItem[] = [
-  { key: 'canvas', label: '白板', icon: <Blocks size={13} />, desc: '在无限画布上自由组织笔记与卡片' },
-  { key: 'reorganize', label: '笔记重组', icon: <GitMerge size={13} />, desc: '快速重组笔记的结构与关联' },
-  { key: 'backlinks', label: '反向链接', icon: <Link2 size={13} />, desc: '显示链接到当前笔记的其他笔记' },
-  { key: 'quick-switcher', label: '快速切换', icon: <Zap size={13} />, desc: '通过搜索快速跳转到任何笔记' },
-  { key: 'command-palette', label: '命令面板', icon: <Command size={13} />, desc: '通过命令面板执行任何命令' },
-  { key: 'tag-pane', label: '标签面板', icon: <Tag size={13} />, desc: '以面板形式浏览所有标签' },
-  { key: 'daily-notes', label: '日记', icon: <CalendarDays size={13} />, desc: '创建并导航每日笔记' },
-  { key: 'templates', label: '模板', icon: <LayoutTemplate size={13} />, desc: '从模板快速创建笔记' },
-  { key: 'file-recovery', label: '文件恢复', icon: <History size={13} />, desc: '恢复意外丢失的内容' },
-];
 
 /** Small iOS-style toggle used by the editor settings rows. */
 function Toggle({ checked, onChange }: { checked: boolean; onChange: (v: boolean) => void }) {
@@ -65,7 +32,7 @@ function Toggle({ checked, onChange }: { checked: boolean; onChange: (v: boolean
   );
 }
 
-function SettingRow({ label, desc, children }: { label: string; desc: string; children: React.ReactNode }) {
+function SettingRow({ label, desc, children }: { label: string; desc: string; children: ReactNode }) {
   return (
     <div className="flex items-center justify-between gap-6 py-3 border-b border-surface-hover/60 last:border-0">
       <div className="min-w-0">
@@ -118,7 +85,7 @@ function EditorSettings() {
       </SettingRow>
       <SettingRow
         label="严格换行"
-        desc="开启后阅读视图中单个回车即换行（Obsidian 风格）；关闭后遵循标准 Markdown，单回车合并为空格。"
+        desc="开启后阅读视图中单个回车即换行；关闭后遵循标准 Markdown，单回车合并为空格。"
       >
         <Toggle checked={strictLineBreaks} onChange={(v) => set({ strictLineBreaks: v })} />
       </SettingRow>
@@ -153,115 +120,28 @@ function EditorSettings() {
   );
 }
 
-/** Obsidian-style settings modal for the notes page (stubbed, two columns). */
+/** 笔记设置：目前只提供编辑器相关选项。 */
 export function NotesSettingsModal({ onClose }: Props) {
-  const [section, setSection] = useState<'options' | 'core' | 'community'>('options');
-  const [selectedKey, setSelectedKey] = useState('about');
-
-  const selected =
-    section === 'options'
-      ? OPTION_ITEMS.find((i) => i.key === selectedKey) ?? OPTION_ITEMS[0]
-      : section === 'core'
-        ? CORE_PLUGINS.find((i) => i.key === selectedKey) ?? CORE_PLUGINS[0]
-        : null;
-
-  const selectIn = (s: typeof section, key: string) => {
-    setSection(s);
-    setSelectedKey(key);
-  };
-
-  const navBtn = (active: boolean) =>
-    `w-full flex items-center gap-1.5 px-2.5 py-1.5 rounded text-[12px] text-left transition-colors ${
-      active ? 'bg-surface-hover text-text-primary' : 'text-text-secondary hover:text-text-primary hover:bg-surface-hover/50'
-    }`;
-
   return (
     <Modal
       onClose={onClose}
       backdropClassName="bg-black/50 backdrop-blur-sm"
-      className="w-[720px] max-w-[92vw] h-[520px] max-h-[82vh] flex flex-col bg-surface border border-surface-hover rounded-xl shadow-2xl overflow-hidden"
+      className="w-[560px] max-w-[92vw] max-h-[82vh] flex flex-col bg-surface border border-surface-hover rounded-xl shadow-2xl overflow-hidden"
     >
-      {/* Header */}
-        <div className="flex items-center justify-between px-4 py-2.5 border-b border-surface-hover shrink-0">
-          <span className="text-sm font-medium text-text-primary">设置</span>
-          <button
-            onClick={onClose}
-            className="p-1 rounded text-text-secondary/60 hover:text-text-primary hover:bg-surface-hover transition-colors"
-            aria-label="关闭设置"
-          >
-            <X size={14} />
-          </button>
-        </div>
+      <div className="flex items-center justify-between px-4 py-2.5 border-b border-surface-hover shrink-0">
+        <span className="text-sm font-medium text-text-primary">笔记设置</span>
+        <button
+          onClick={onClose}
+          className="p-1 rounded text-text-secondary/60 hover:text-text-primary hover:bg-surface-hover transition-colors"
+          aria-label="关闭设置"
+        >
+          <X size={14} />
+        </button>
+      </div>
 
-        <div className="flex flex-1 min-h-0">
-          {/* Left nav */}
-          <div className="w-[220px] shrink-0 border-r border-surface-hover p-2 overflow-y-auto flex flex-col gap-3">
-            <div>
-              <div className="px-2.5 pb-1 text-[10px] uppercase tracking-wider text-text-secondary/50">选项</div>
-              {OPTION_ITEMS.map((item) => (
-                <button
-                  key={item.key}
-                  onClick={() => selectIn('options', item.key)}
-                  className={navBtn(section === 'options' && selectedKey === item.key)}
-                >
-                  {item.icon}
-                  {item.label}
-                </button>
-              ))}
-            </div>
-
-            <div>
-              <div className="px-2.5 pb-1 text-[10px] uppercase tracking-wider text-text-secondary/50">核心插件</div>
-              {CORE_PLUGINS.map((item) => (
-                <button
-                  key={item.key}
-                  onClick={() => selectIn('core', item.key)}
-                  className={navBtn(section === 'core' && selectedKey === item.key)}
-                >
-                  {item.icon}
-                  {item.label}
-                </button>
-              ))}
-            </div>
-
-            <div>
-              <div className="px-2.5 pb-1 text-[10px] uppercase tracking-wider text-text-secondary/50">第三方插件</div>
-              <button
-                onClick={() => {
-                  setSection('community');
-                  setSelectedKey('community');
-                }}
-                className={navBtn(section === 'community')}
-              >
-                <Plug size={13} />
-                社区插件
-              </button>
-            </div>
-          </div>
-
-          {/* Right content */}
-          <div className="flex-1 min-w-0 overflow-y-auto p-5">
-            {section === 'community' ? (
-              <div>
-                <h2 className="text-sm font-semibold text-text-primary mb-1">社区插件</h2>
-                <p className="text-xs text-text-secondary/70 mb-4">浏览、安装和管理社区插件。</p>
-                <div className="rounded-lg border border-dashed border-surface-hover p-6 text-center text-xs text-text-secondary/50">
-                  尚未安装任何社区插件<br />插件市场即将推出
-                </div>
-              </div>
-            ) : selectedKey === 'editor' && section === 'options' ? (
-              <EditorSettings />
-            ) : selected ? (
-              <div>
-                <h2 className="text-sm font-semibold text-text-primary mb-1">{selected.label}</h2>
-                <p className="text-xs text-text-secondary/70 mb-4">{selected.desc}</p>
-                <div className="rounded-lg border border-dashed border-surface-hover p-6 text-center text-xs text-text-secondary/50">
-                  「{selected.label}」设置尚未实现，敬请期待
-                </div>
-              </div>
-            ) : null}
-          </div>
-        </div>
+      <div className="flex-1 min-h-0 overflow-y-auto p-5">
+        <EditorSettings />
+      </div>
     </Modal>
   );
 }

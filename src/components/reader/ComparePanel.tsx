@@ -28,6 +28,9 @@ interface Props {
   translationErrors?: Record<number, string>;
   /** 重试某一段的翻译。 */
   onRetryParagraph?: (index: number) => void;
+  /** 单段翻译；force=true 时绕过翻译缓存重新生成。 */
+  onTranslateParagraph?: (index: number, force: boolean) => void;
+  paragraphTranslating?: Record<number, boolean>;
 }
 
 /** Dual-pane text side: paragraphs with page/bbox anchors. Comparison is
@@ -45,6 +48,8 @@ export function ComparePanel({
   translations = {},
   translationErrors = {},
   onRetryParagraph,
+  onTranslateParagraph,
+  paragraphTranslating = {},
 }: Props) {
   const scrollRef = useRef<HTMLDivElement>(null);
   const paraRefs = useRef<Map<number, HTMLDivElement>>(new Map());
@@ -163,12 +168,27 @@ export function ComparePanel({
                 lastClickAtRef.current = Date.now();
                 onParagraphClick(i, p);
               }}
-              className={`my-1.5 px-2 py-1.5 rounded text-[13px] leading-relaxed cursor-pointer transition-colors whitespace-pre-wrap [overflow-wrap:anywhere] ${
+              className={`group relative my-1.5 px-2 py-1.5 rounded text-[13px] leading-relaxed cursor-pointer transition-colors whitespace-pre-wrap [overflow-wrap:anywhere] ${
                 activeIndex === i
                   ? 'bg-primary/15 text-text-primary'
                   : 'text-text-primary/85 hover:bg-surface-hover'
               }`}
             >
+              {onTranslateParagraph && (
+                <div className="absolute right-1 top-1 z-10 opacity-0 transition-opacity group-hover:opacity-100 focus-within:opacity-100">
+                  <button
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      onTranslateParagraph(i, translations[i] != null);
+                    }}
+                    disabled={!!paragraphTranslating[i]}
+                    className="inline-flex items-center gap-1 rounded border border-surface-hover bg-surface/95 px-1.5 py-0.5 text-[10px] text-text-secondary shadow-sm hover:text-primary disabled:opacity-50"
+                  >
+                    {paragraphTranslating[i] ? <Loader2 size={10} className="animate-spin" /> : <Languages size={10} />}
+                    {paragraphTranslating[i] ? '翻译中' : translations[i] != null ? '重新翻译' : '翻译'}
+                  </button>
+                </div>
+              )}
               {displayMode !== 'trans' && <div>{p.text}</div>}
               {displayMode !== 'orig' && (
                 translations[i] != null ? (

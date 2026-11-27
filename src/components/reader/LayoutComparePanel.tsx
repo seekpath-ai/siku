@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef } from 'react';
-import { Loader2, RefreshCw, Sparkles } from 'lucide-react';
+import { Languages, Loader2, RefreshCw, Sparkles } from 'lucide-react';
 import { convertFileSrc } from '@tauri-apps/api/core';
 import { WikiMarkdown } from '@/components/notes/WikiMarkdown';
 import type { PaperLayout, PaperLayoutBlock } from '@/lib/tauri';
@@ -20,6 +20,8 @@ interface Props {
   translations?: Record<string, string>;
   translationErrors?: Record<string, string>;
   onRetryBlock?: (block: PaperLayoutBlock) => void;
+  onTranslateBlock?: (block: PaperLayoutBlock, force: boolean) => void;
+  blockTranslating?: Record<string, boolean>;
   onBlockClick: (block: PaperLayoutBlock, pageWidth: number, pageHeight: number) => void;
   onFieldClick?: (field: string, bbox: [number, number, number, number] | null, page: number, width: number, height: number) => void;
 }
@@ -75,6 +77,8 @@ export function LayoutComparePanel({
   translations = {},
   translationErrors = {},
   onRetryBlock,
+  onTranslateBlock,
+  blockTranslating = {},
   onBlockClick,
   onFieldClick,
 }: Props) {
@@ -87,10 +91,19 @@ export function LayoutComparePanel({
 
   useEffect(() => {
     if (!activeBlockId || !containerRef.current) return;
-    const el = containerRef.current.querySelector<HTMLElement>(
+    const container = containerRef.current;
+    const el = container.querySelector<HTMLElement>(
       `[data-layout-block="${CSS.escape(activeBlockId)}"]`,
     );
-    el?.scrollIntoView({ block: 'center', behavior: 'smooth' });
+    if (!el) return;
+    const cr = container.getBoundingClientRect();
+    const er = el.getBoundingClientRect();
+    // Scroll only this pane. scrollIntoView can walk up to the window and
+    // hide the app title bar when generation re-activates a block.
+    container.scrollTo({
+      top: container.scrollTop + (er.top - cr.top) - (container.clientHeight - er.height) / 2,
+      behavior: 'smooth',
+    });
   }, [activeBlockId]);
 
   if (!layout) {
@@ -251,18 +264,36 @@ export function LayoutComparePanel({
               const translated = canTranslate ? translations[block.id] : undefined;
               const translatedMd = translated ? translatedMarkdown(block, translated) : null;
               const error = translationErrors[block.id];
-              const showOriginal = displayMode !== 'trans';
-              const showTranslated = displayMode !== 'orig' && !!translatedMd;
+              // Non-translatable blocks (tables, figures, code, formulas) must
+              // stay visible in every mode. Only translatable blocks may be
+              // replaced by their translation in "译文" mode.
+              const showOriginal = !canTranslate || displayMode !== 'trans' || !translatedMd;
+              const showTranslated = canTranslate && displayMode !== 'orig' && !!translatedMd;
               return (
                 <section
                   key={block.id}
                   data-layout-block={block.id}
-                  className={`min-w-0 max-w-full rounded-md px-2 py-1 -mx-2 cursor-pointer transition-colors ${
+                  className={`group relative min-w-0 max-w-full rounded-md px-2 py-1 -mx-2 cursor-pointer transition-colors ${
                     active ? 'bg-primary/15 ring-1 ring-primary/50' : 'hover:bg-surface-hover/30'
                   }`}
                   onClick={() => onBlockClick(block, page.width, page.height)}
                   title={`${block.type} · page ${page.page}`}
                 >
+                  {canTranslate && onTranslateBlock && (
+                    <div className="absolute right-1 top-1 z-10 opacity-0 transition-opacity group-hover:opacity-100 focus-within:opacity-100">
+                      <button
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          onTranslateBlock(block, !!translations[block.id]);
+                        }}
+                        disabled={!!blockTranslating[block.id]}
+                        className="inline-flex items-center gap-1 rounded border border-surface-hover bg-surface/95 px-1.5 py-0.5 text-[10px] text-text-secondary shadow-sm hover:text-primary disabled:opacity-50"
+                      >
+                        {blockTranslating[block.id] ? <Loader2 size={10} className="animate-spin" /> : <Languages size={10} />}
+                        {blockTranslating[block.id] ? '翻译中' : translations[block.id] ? '重新翻译' : '翻译'}
+                      </button>
+                    </div>
+                  )}
                   {showOriginal && (
                     <div className="max-w-full overflow-x-auto">
                       <WikiMarkdown

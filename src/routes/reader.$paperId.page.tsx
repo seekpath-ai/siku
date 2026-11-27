@@ -136,6 +136,8 @@ function ReaderView({ paperId }: { paperId: string }) {
   const [transErrors, setTransErrors] = useState<Record<number, string>>({});
   const [layoutTranslations, setLayoutTranslations] = useState<Record<string, string>>({});
   const [layoutTransErrors, setLayoutTransErrors] = useState<Record<string, string>>({});
+  const [paragraphTranslating, setParagraphTranslating] = useState<Record<number, boolean>>({});
+  const [layoutBlockTranslating, setLayoutBlockTranslating] = useState<Record<string, boolean>>({});
   const layoutTransUnlistenRef = useRef<(() => void) | null>(null);
   const layoutTransRequestId = `layout-${paperId}`;
   const [transRunning, setTransRunning] = useState(false);
@@ -377,7 +379,7 @@ function ReaderView({ paperId }: { paperId: string }) {
       const e = event.payload;
       if (e.paper_id !== paperId) return;
       setLayoutRun({ model: e.model, total: e.total, startedAt: Date.now() });
-      setLayoutProgress({ done: 0, total: e.total });
+      setLayoutProgress({ done: e.done, total: e.total });
     }).then((un) => {
       if (disposed) un();
       else unlistenStart = un;
@@ -442,7 +444,7 @@ function ReaderView({ paperId }: { paperId: string }) {
     setLayoutGenerating(true);
     setLayoutCancelling(false);
     setLayoutError(null);
-    setLayoutProgress({ done: 0, total: 0 });
+    setLayoutProgress({ done: layout?.pages.length ?? 0, total: layoutRun?.total ?? 0 });
     setLayoutRun(null);
     setLayoutStreams({});
     setLayoutRunOpen(true);
@@ -457,7 +459,7 @@ function ReaderView({ paperId }: { paperId: string }) {
       setLayoutGenerating(false);
       setLayoutCancelling(false);
     }
-  }, [paperId, layout]);
+  }, [paperId, layout, layoutRun?.total]);
 
   const handleCancelLayout = useCallback(async () => {
     setLayoutCancelling(true);
@@ -700,6 +702,53 @@ function ReaderView({ paperId }: { paperId: string }) {
       setTransProgress(null);
       layoutTransUnlistenRef.current?.();
       layoutTransUnlistenRef.current = null;
+    }
+  };
+
+  const handleTranslateParagraph = async (index: number, force: boolean) => {
+    const p = compareParagraphs?.[index];
+    if (!p || paragraphTranslating[index]) return;
+    setParagraphTranslating((prev) => ({ ...prev, [index]: true }));
+    setTransErrors((prev) => {
+      const next = { ...prev };
+      delete next[index];
+      return next;
+    });
+    try {
+      const text = await translateText(p.text, null, translateTargetLang, force);
+      setTranslations((prev) => ({ ...prev, [index]: text }));
+      if (transMode === 'orig') setTransMode('bilingual');
+    } catch (err) {
+      setTransErrors((prev) => ({ ...prev, [index]: String(err) }));
+    } finally {
+      setParagraphTranslating((prev) => {
+        const next = { ...prev };
+        delete next[index];
+        return next;
+      });
+    }
+  };
+
+  const handleTranslateLayoutBlock = async (block: PaperLayoutBlock, force: boolean) => {
+    if (layoutBlockTranslating[block.id] || !block.source_text.trim()) return;
+    setLayoutBlockTranslating((prev) => ({ ...prev, [block.id]: true }));
+    setLayoutTransErrors((prev) => {
+      const next = { ...prev };
+      delete next[block.id];
+      return next;
+    });
+    try {
+      const text = await translateText(block.source_text, null, translateTargetLang, force);
+      setLayoutTranslations((prev) => ({ ...prev, [block.id]: text }));
+      if (transMode === 'orig') setTransMode('bilingual');
+    } catch (err) {
+      setLayoutTransErrors((prev) => ({ ...prev, [block.id]: String(err) }));
+    } finally {
+      setLayoutBlockTranslating((prev) => {
+        const next = { ...prev };
+        delete next[block.id];
+        return next;
+      });
     }
   };
 
@@ -1641,7 +1690,7 @@ function ReaderView({ paperId }: { paperId: string }) {
               className="w-px shrink-0 bg-surface-hover/30 hover:bg-primary/50 active:bg-primary cursor-col-resize transition-colors"
               style={{ userSelect: 'none' }}
             />
-            <div className="shrink-0 relative" style={{ width: panelWidth }}>
+            <div className="relative flex min-h-0 shrink-0 flex-col overflow-hidden" style={{ width: panelWidth }}>
               {panel === 'compare' && (
                 <div className="flex shrink-0 flex-wrap items-center gap-2 border-b border-surface-hover px-3 py-1.5">
                   <div className="flex items-center overflow-hidden rounded border border-surface-hover text-xs">
@@ -1678,16 +1727,9 @@ function ReaderView({ paperId }: { paperId: string }) {
                       </button>
                     ))}
                   </div>
-                  {compareView === 'layout' && (
-                    <button
-                      onClick={() => setLayoutRunOpen((v) => !v)}
-                      className="rounded border border-surface-hover px-2 py-0.5 text-xs text-text-secondary hover:text-primary"
-                    >
-                      运行详情
-                    </button>
-                  )}
                 </div>
               )}
+              <div className="min-h-0 min-w-0 flex-1">
               {panel === 'zhisi' ? (
                 <SnippetPanel
                   paperId={paperId}
@@ -1711,6 +1753,8 @@ function ReaderView({ paperId }: { paperId: string }) {
                     translations={layoutTranslations}
                     translationErrors={layoutTransErrors}
                     onRetryBlock={handleRetryLayoutBlock}
+                    onTranslateBlock={handleTranslateLayoutBlock}
+                    blockTranslating={layoutBlockTranslating}
                     onBlockClick={handleLayoutBlockClick}
                     onFieldClick={handleLayoutFieldClick}
                   />
@@ -1729,24 +1773,32 @@ function ReaderView({ paperId }: { paperId: string }) {
                     translations={translations}
                     translationErrors={transErrors}
                     onRetryParagraph={handleRetryParagraph}
+                    onTranslateParagraph={handleTranslateParagraph}
+                    paragraphTranslating={paragraphTranslating}
                   />
                 )
               ) : (
                 <NotesTab paperId={paperId} />
               )}
-              {panel === 'compare' && compareView === 'layout' && layoutRunOpen && (
-                <LayoutRunSidebar
-                  layout={layout}
-                  run={layoutRun}
-                  streams={layoutStreams}
-                  progress={layoutProgress}
-                  generating={layoutGenerating}
-                  cancelling={layoutCancelling}
-                  error={layoutError}
-                  onClose={() => setLayoutRunOpen(false)}
-                />
-              )}
+              </div>
             </div>
+            {panel === 'compare' && compareView === 'layout' && layoutRunOpen && (
+              <>
+                <div className="w-px shrink-0 bg-surface-hover/30" />
+                <div className="h-full w-[360px] shrink-0 border-l border-surface-hover bg-background">
+                  <LayoutRunSidebar
+                    layout={layout}
+                    run={layoutRun}
+                    streams={layoutStreams}
+                    progress={layoutProgress}
+                    generating={layoutGenerating}
+                    cancelling={layoutCancelling}
+                    error={layoutError}
+                    onClose={() => setLayoutRunOpen(false)}
+                  />
+                </div>
+              </>
+            )}
           </>
         )}
       </div>

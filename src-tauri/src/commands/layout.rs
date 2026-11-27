@@ -174,6 +174,7 @@ pub async fn paper_layout_generate(
             model: cfg.model.clone(),
             prompt_version: PROMPT_VERSION.to_string(),
             total: total_pages,
+            done: existing.as_ref().map(|l| l.pages.len()).unwrap_or(0),
         },
     );
 

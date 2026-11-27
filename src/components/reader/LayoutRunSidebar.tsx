@@ -50,7 +50,7 @@ export function LayoutRunSidebar({
   const byPage = new Map<number, PaperLayoutResultPage>();
   layout?.pages.forEach((p) => byPage.set(p.page, p));
   return (
-    <aside className="absolute inset-y-0 right-0 z-30 flex w-[min(380px,100%)] flex-col border-l border-surface-hover bg-background shadow-2xl">
+    <aside className="flex h-full min-h-0 w-full flex-col bg-background">
       <div className="flex shrink-0 items-center justify-between border-b border-surface-hover px-3 py-2.5">
         <div>
           <div className="text-xs font-medium text-text-primary">运行详情</div>

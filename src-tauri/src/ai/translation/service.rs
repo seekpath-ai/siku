@@ -51,6 +51,7 @@ pub async fn translate_text(
     text: &str,
     source_lang: Option<&str>,
     target_lang: Option<&str>,
+    force: bool,
 ) -> Result<String, String> {
     let target = target_lang.unwrap_or("zh");
     let source = source_lang.unwrap_or("auto");
@@ -63,10 +64,14 @@ pub async fn translate_text(
         return Err("模型未配置 API Key，请先在 设置 → 模型 中补全密钥".to_string());
     }
 
-    // Check cache first
-    if let Some(cached) = cache::lookup(db, text, target, &model).await? {
-        tracing::info!(target, "translation cache hit");
-        return Ok(cached);
+    // Check cache first. `force` is used by the per-block "retranslate"
+    // action; it must actually call the model, otherwise the cached old value
+    // makes the action a no-op.
+    if !force {
+        if let Some(cached) = cache::lookup(db, text, target, &model).await? {
+            tracing::info!(target, "translation cache hit");
+            return Ok(cached);
+        }
     }
 
     // Call LLM

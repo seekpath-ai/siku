@@ -11,12 +11,14 @@ pub async fn translate_text(
     text: String,
     source_lang: Option<String>,
     target_lang: Option<String>,
+    force: Option<bool>,
 ) -> Result<String, String> {
     crate::ai::translation::service::translate_text(
         &state.db,
         &text,
         source_lang.as_deref(),
         target_lang.as_deref(),
+        force.unwrap_or(false),
     )
     .await
 }

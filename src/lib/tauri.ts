@@ -419,6 +419,8 @@ export interface PaperLayoutStartEvent {
   model: string;
   prompt_version: string;
   total: number;
+  /** Pages already present when resuming an incomplete layout. */
+  done: number;
 }
 
 /** Token/status delta emitted while a page is being generated. */
@@ -1474,8 +1476,9 @@ export async function translateText(
   text: string,
   sourceLang?: string | null,
   targetLang?: string | null,
+  force = false,
 ): Promise<string> {
-  return invoke<string>('translate_text', { text, sourceLang, targetLang });
+  return invoke<string>('translate_text', { text, sourceLang, targetLang, force });
 }
 
 /** Streaming translation event emitted by the `translate_text_stream` command. */

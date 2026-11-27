@@ -37,6 +37,6 @@ impl Tool for TranslationTool {
         let text = args["text"].as_str().ok_or("text required")?;
         let target = args["target_lang"].as_str().unwrap_or("zh");
 
-        crate::ai::translation::service::translate_text(&self.db, text, None, Some(target)).await
+        crate::ai::translation::service::translate_text(&self.db, text, None, Some(target), false).await
     }
 }

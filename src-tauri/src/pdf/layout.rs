@@ -114,6 +114,8 @@ pub struct LayoutStartEvent {
     pub model: String,
     pub prompt_version: String,
     pub total: usize,
+    /// Pages already present in a resumed partial layout.
+    pub done: usize,
 }
 
 /// One page emitted while the full layout is still being generated.

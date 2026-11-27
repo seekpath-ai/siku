@@ -2337,13 +2337,13 @@ const editorTheme = EditorView.theme({
   // well. Use a blue selection to match the preview view and keep it readable
   // on both the light and dark app themes.
   '&.cm-focused > .cm-scroller > .cm-selectionLayer .cm-selectionBackground': {
-    backgroundColor: 'rgb(59 130 246 / 0.38)',
+    backgroundColor: 'rgb(59 130 246 / 0.45)',
   },
   '.cm-selectionBackground': {
-    backgroundColor: 'rgb(59 130 246 / 0.24)',
+    backgroundColor: 'rgb(59 130 246 / 0.28)',
   },
   '.cm-content ::selection': {
-    backgroundColor: 'rgb(59 130 246 / 0.38)',
+    backgroundColor: 'rgb(59 130 246 / 0.45)',
   },
   '.cm-panels': {
     backgroundColor: 'rgb(var(--surface))',
@@ -2716,7 +2716,15 @@ export function MarkdownEditor({
       extensions={assembled}
       height="100%"
       style={{ height: '100%', fontSize: `${fontSize}px` }}
-      basicSetup={{ foldGutter: false, highlightActiveLine: false }}
+      basicSetup={{
+        foldGutter: false,
+        highlightActiveLine: false,
+        // Selecting a line must not paint every identical line with the
+        // "selection match" decoration. That made copying repeated code
+        // lines look like the wrong line was selected. The find panel still
+        // highlights actual search matches independently.
+        highlightSelectionMatches: false,
+      }}
       className="h-full overflow-hidden"
     />
   );

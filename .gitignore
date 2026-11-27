@@ -53,3 +53,6 @@ siku.db*
 demo/*
 demo*
 docker/alipay/
+
+# Local layout POC (not part of the product)
+poc/

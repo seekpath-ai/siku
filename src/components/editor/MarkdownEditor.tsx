@@ -2331,8 +2331,19 @@ const editorTheme = EditorView.theme({
     padding: '1rem 0.75rem',
   },
   '.cm-cursor': { borderLeftColor: 'rgb(var(--text-primary))' },
-  '&.cm-focused .cm-selectionBackground, .cm-selectionBackground, ::selection': {
-    backgroundColor: 'rgb(var(--codex-accent) / 0.28)',
+  // CodeMirror's drawSelection paints a dedicated layer instead of using the
+  // browser's native ::selection. oneDark's focused selector is more specific
+  // than a plain `.cm-selectionBackground`, so override the exact selector as
+  // well. Use a blue selection to match the preview view and keep it readable
+  // on both the light and dark app themes.
+  '&.cm-focused > .cm-scroller > .cm-selectionLayer .cm-selectionBackground': {
+    backgroundColor: 'rgb(59 130 246 / 0.38)',
+  },
+  '.cm-selectionBackground': {
+    backgroundColor: 'rgb(59 130 246 / 0.24)',
+  },
+  '.cm-content ::selection': {
+    backgroundColor: 'rgb(59 130 246 / 0.38)',
   },
   '.cm-panels': {
     backgroundColor: 'rgb(var(--surface))',

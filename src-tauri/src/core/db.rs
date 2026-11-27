@@ -1596,6 +1596,23 @@ pub async fn init(app_handle: &tauri::AppHandle) -> anyhow::Result<Db> {
     // extractor upgrades (geometry fixes change the paragraph output).
     add_column_if_missing(&db, "paper_paragraphs", "version", "INTEGER NOT NULL DEFAULT 1").await?;
 
+    // Optional AI layout result cache. Device-local; source_hash +
+    // prompt_version + model decide staleness. No sync.
+    sqlx::query(
+        "CREATE TABLE IF NOT EXISTS paper_layouts (
+            paper_id TEXT PRIMARY KEY NOT NULL,
+            source_hash TEXT NOT NULL DEFAULT '',
+            model TEXT NOT NULL DEFAULT '',
+            prompt_version TEXT NOT NULL DEFAULT '',
+            layout_json TEXT NOT NULL DEFAULT '{}',
+            complete INTEGER NOT NULL DEFAULT 1,
+            created_at TEXT NOT NULL
+        )",
+    )
+    .execute(&db)
+    .await?;
+    add_column_if_missing(&db, "paper_layouts", "complete", "INTEGER NOT NULL DEFAULT 1").await?;
+
     // AI 表格列: per-(paper, column) extraction cells + reusable column
     // presets. 全部注册为 CRR 同步表：cells 是 LLM 抽取结果，换机器不应重跑。
     sqlx::query(

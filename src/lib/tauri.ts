@@ -325,9 +325,133 @@ export interface PaperParagraph {
   text: string;
 }
 
+/** One visual text line with its PDF-space bbox (y grows upward). */
+export interface PaperLayoutLine {
+  page: number;
+  /** [x0, y0(bottom), x1, y1(top)] PDF points. */
+  bbox: [number, number, number, number];
+  text: string;
+  font_size: number;
+}
+
+/** Line-level page source for the optional AI layout pipeline. */
+export interface PaperLayoutPage {
+  page: number;
+  width: number;
+  height: number;
+  lines: PaperLayoutLine[];
+}
+
 /** Anchored paragraphs for the reader's dual-pane view (懒计算+本地缓存). */
 export async function paperGetParagraphs(id: string): Promise<PaperParagraph[]> {
   return invoke<PaperParagraph[]>('paper_get_paragraphs', { id });
+}
+
+/** Line-level layout source for the optional AI layout pipeline. */
+export async function paperGetLayoutSource(id: string): Promise<PaperLayoutPage[]> {
+  return invoke<PaperLayoutPage[]>('paper_get_layout_source', { id });
+}
+
+/** AI layout block. bbox/parts are PDF points, y-up. */
+export interface PaperLayoutBlock {
+  id: string;
+  page: number;
+  type: string;
+  order: number;
+  level: number | null;
+  bbox: [number, number, number, number];
+  parts: [number, number, number, number][];
+  source_ids: string[];
+  source_text: string;
+  markdown: string;
+  visible: boolean;
+  field: string | null;
+  confidence: number | null;
+  asset: string | null;
+}
+
+export interface PaperLayoutDiagnostic {
+  model: string;
+  elapsed_ms: number;
+  http_status: number | null;
+  finish_reason: string | null;
+  prompt_tokens: number | null;
+  completion_tokens: number | null;
+  total_tokens: number | null;
+  reasoning: string | null;
+}
+
+export interface PaperLayoutPageError {
+  stage: string;
+  message: string;
+  http_status: number | null;
+  retryable: boolean;
+}
+
+export interface PaperLayoutResultPage {
+  page: number;
+  width: number;
+  height: number;
+  blocks: PaperLayoutBlock[];
+  diagnostics?: PaperLayoutDiagnostic | null;
+  error?: PaperLayoutPageError | null;
+}
+
+export interface PaperLayout {
+  paper_id: string;
+  model: string;
+  prompt_version: string;
+  frontmatter: Record<string, {
+    source_ids: string[];
+    bbox: [number, number, number, number] | null;
+    raw: string;
+    values: string[];
+    confidence?: number | null;
+  }>;
+  pages: PaperLayoutResultPage[];
+  /** False while a generation was interrupted after some pages. */
+  complete?: boolean;
+}
+
+/** Emitted before the first page request, while the first page is still in flight. */
+export interface PaperLayoutStartEvent {
+  paper_id: string;
+  model: string;
+  prompt_version: string;
+  total: number;
+}
+
+/** Token/status delta emitted while a page is being generated. */
+export interface PaperLayoutStreamEvent {
+  paper_id: string;
+  page: number;
+  kind: 'page-start' | 'reasoning-delta' | 'content-delta' | 'heartbeat' | string;
+  delta: string;
+  elapsed_ms: number;
+}
+
+/** One page emitted by paper_layout_generate while the rest is still running. */
+export interface PaperLayoutPageEvent {
+  paper_id: string;
+  page: number;
+  total: number;
+  done: number;
+  model: string;
+  prompt_version: string;
+  frontmatter: PaperLayout['frontmatter'];
+  layout: PaperLayoutResultPage;
+}
+
+export async function paperLayoutGet(id: string): Promise<PaperLayout | null> {
+  return invoke<PaperLayout | null>('paper_layout_get', { id });
+}
+
+export async function paperLayoutGenerate(id: string, force = false): Promise<PaperLayout> {
+  return invoke<PaperLayout>('paper_layout_generate', { id, force });
+}
+
+export async function paperLayoutCancel(id: string): Promise<void> {
+  return invoke<void>('paper_layout_cancel', { id });
 }
 
 /** Create a pet (built-in domain agent) session bound to the current context. */

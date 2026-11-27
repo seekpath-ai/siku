@@ -1,0 +1,879 @@
+//! Optional AI layout pipeline: line-level PDF source + a vision model.
+//!
+//! This module is intentionally separate from `extractor`/`compare`. It never
+//! becomes the source of truth for text: the model only groups/classifies the
+//! lines extracted by pdfium, and the reconciler keeps `source_text`.
+
+use std::path::Path;
+
+use base64::Engine as _;
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use tracing::{info, warn};
+use tokio_util::sync::CancellationToken;
+
+use crate::core::error::{Result, SikuError};
+use crate::pdf::extractor::{extract_layout_pages, LayoutLine, LayoutPage};
+
+pub const PROMPT_VERSION: &str = "layout-v5";
+
+fn default_complete() -> bool { false }
+
+#[derive(Debug, Clone)]
+pub struct LayoutConfig {
+    pub base_url: String,
+    pub api_key: String,
+    pub model: String,
+    pub dpi: i32,
+    pub max_tokens: i32,
+    pub proxy: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LayoutBlock {
+    pub id: String,
+    pub page: u16,
+    #[serde(rename = "type")]
+    pub kind: String,
+    pub order: i32,
+    pub level: Option<i32>,
+    /// PDF points, y-up. Empty for metadata/page furniture.
+    pub bbox: [f32; 4],
+    #[serde(default)]
+    pub parts: Vec<[f32; 4]>,
+    pub source_ids: Vec<String>,
+    pub source_text: String,
+    pub markdown: String,
+    pub visible: bool,
+    pub field: Option<String>,
+    pub confidence: Option<f32>,
+    pub asset: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct LayoutDiagnostic {
+    #[serde(default)]
+    pub model: String,
+    #[serde(default)]
+    pub elapsed_ms: u64,
+    #[serde(default)]
+    pub http_status: Option<u16>,
+    #[serde(default)]
+    pub finish_reason: Option<String>,
+    #[serde(default)]
+    pub prompt_tokens: Option<i64>,
+    #[serde(default)]
+    pub completion_tokens: Option<i64>,
+    #[serde(default)]
+    pub total_tokens: Option<i64>,
+    /// Provider reasoning channel, if the endpoint returns one. Never mixed
+    /// into the Markdown body.
+    #[serde(default)]
+    pub reasoning: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LayoutPageError {
+    /// render | request | http | parse | cancelled | reconcile
+    pub stage: String,
+    pub message: String,
+    #[serde(default)]
+    pub http_status: Option<u16>,
+    #[serde(default)]
+    pub retryable: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LayoutPageResult {
+    pub page: u16,
+    pub width: f32,
+    pub height: f32,
+    pub blocks: Vec<LayoutBlock>,
+    #[serde(default)]
+    pub diagnostics: Option<LayoutDiagnostic>,
+    #[serde(default)]
+    pub error: Option<LayoutPageError>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PaperLayout {
+    pub paper_id: String,
+    pub model: String,
+    pub prompt_version: String,
+    pub frontmatter: Value,
+    pub pages: Vec<LayoutPageResult>,
+    #[serde(default = "default_complete")]
+    pub complete: bool,
+}
+
+/// Emitted once before the first page request, so the UI can show model and
+/// progress even while the first (slow) page is still in flight.
+#[derive(Debug, Clone, Serialize)]
+pub struct LayoutStartEvent {
+    pub paper_id: String,
+    pub model: String,
+    pub prompt_version: String,
+    pub total: usize,
+}
+
+/// One page emitted while the full layout is still being generated.
+#[derive(Debug, Clone, Serialize)]
+pub struct LayoutStreamEvent {
+    pub paper_id: String,
+    pub page: u16,
+    /// page-start | reasoning-delta | content-delta | heartbeat
+    pub kind: String,
+    pub delta: String,
+    pub elapsed_ms: u64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct LayoutPageEvent {
+    pub paper_id: String,
+    pub page: u16,
+    pub total: usize,
+    pub done: usize,
+    pub model: String,
+    pub prompt_version: String,
+    pub frontmatter: Value,
+    pub layout: LayoutPageResult,
+}
+
+fn line_id(page: u16, index: usize) -> String {
+    format!("p{page}-l{}", index + 1)
+}
+
+fn norm_to_pdf(bbox: &[f64], width: f32, height: f32) -> [f32; 4] {
+    // Model coordinates are normalized top-left; app bboxes are PDF y-up.
+    let x0 = (bbox[0] / 1000.0 * width as f64) as f32;
+    let x1 = (bbox[2] / 1000.0 * width as f64) as f32;
+    let y0 = ((1000.0 - bbox[3]) / 1000.0 * height as f64) as f32;
+    let y1 = ((1000.0 - bbox[1]) / 1000.0 * height as f64) as f32;
+    [x0, y0, x1, y1]
+}
+
+fn union_bbox(lines: &[&LayoutLine]) -> [f32; 4] {
+    let x0 = lines.iter().map(|l| l.bbox[0]).fold(f32::MAX, f32::min);
+    let y0 = lines.iter().map(|l| l.bbox[1]).fold(f32::MAX, f32::min);
+    let x1 = lines.iter().map(|l| l.bbox[2]).fold(f32::MIN, f32::max);
+    let y1 = lines.iter().map(|l| l.bbox[3]).fold(f32::MIN, f32::max);
+    [x0, y0, x1, y1]
+}
+
+fn chapter_line<'a>(page: &'a LayoutPage, id: &str) -> Option<&'a LayoutLine> {
+    let n = id.rsplit_once('l')?.1.parse::<usize>().ok()?;
+    if n == 0 { return None; }
+    page.lines.get(n - 1)
+}
+
+fn lines_bbox(page: &LayoutPage, ids: &[String]) -> [f32; 4] {
+    let refs: Vec<&LayoutLine> = ids.iter().filter_map(|id| chapter_line(page, id)).collect();
+    if refs.is_empty() {
+        [0.0, 0.0, 0.0, 0.0]
+    } else {
+        union_bbox(&refs)
+    }
+}
+
+fn crop_asset(page_png: &Path, out_dir: &Path, id: &str, bbox: [f32; 4], width: f32, height: f32) -> Option<String> {
+    let img = image::open(page_png).ok()?;
+    let (w, h) = (img.width() as f32, img.height() as f32);
+    let x0 = (bbox[0] / width * w).max(0.0) as u32;
+    let x1 = (bbox[2] / width * w).min(w) as u32;
+    let top = ((1.0 - bbox[3] / height) * h).max(0.0) as u32;
+    let bottom = ((1.0 - bbox[1] / height) * h).min(h) as u32;
+    if x1.saturating_sub(x0) < 8 || bottom.saturating_sub(top) < 8 {
+        return None;
+    }
+    let path = out_dir.join(format!("asset-{id}.png"));
+    img.crop_imm(x0, top, x1 - x0, bottom - top).save(&path).ok()?;
+    Some(path.to_string_lossy().to_string())
+}
+
+fn prompt(page: &LayoutPage) -> (String, String) {
+    let system = "You are a PDF layout analyzer. You receive one rendered page image and \
+line-level text extracted from it. Do NOT transcribe or rewrite the text. Group lines into \
+real paragraphs/headings, classify blocks, and separate document frontmatter from body. \
+Return ONLY valid JSON, no Markdown fence, no prose.";
+    let lines: Vec<Value> = page
+        .lines
+        .iter()
+        .enumerate()
+        .map(|(i, l)| {
+            json!({
+                "id": line_id(page.page, i),
+                "bbox": l.bbox.iter().map(|v| (v * 10.0).round() / 10.0).collect::<Vec<_>>(),
+                "text": l.text.chars().take(900).collect::<String>(),
+            })
+        })
+        .collect();
+    let user = format!(
+        "Page {}; page size {:.1} x {:.1} PDF points.\n\nSource lines (authoritative; each id is one visual line):\n{}\n\nReturn this JSON shape:\n{{\"page\":{},\"frontmatter\":{{\"title\":{{\"source_ids\":[],\"raw\":\"\",\"confidence\":0.0}},\"authors\":{{\"source_ids\":[],\"raw\":\"\",\"values\":[]}},\"affiliations\":{{\"source_ids\":[],\"raw\":\"\"}},\"corresponding\":{{\"source_ids\":[],\"raw\":\"\"}},\"keywords\":{{\"source_ids\":[],\"raw\":\"\",\"values\":[]}},\"venue\":{{\"source_ids\":[],\"raw\":\"\"}},\"doi\":{{\"source_ids\":[],\"raw\":\"\"}},\"dates\":{{\"source_ids\":[],\"raw\":\"\"}},\"license\":{{\"source_ids\":[],\"raw\":\"\"}}}},\"blocks\":[{{\"source_ids\":[\"p{}-l1\"],\"type\":\"heading|paragraph|list|code|table|figure|formula|caption|abstract|reference|metadata|page-header|page-footer|other\",\"field\":null,\"order\":1,\"level\":null,\"bbox\":[0,0,1000,1000],\"visible\":true,\"markdown\":null,\"confidence\":0.0,\"contained_source_ids\":[]}}]}}\n\nRules:\n- Each source id is one visual line and appears exactly once across frontmatter + blocks; group consecutive lines into real paragraphs/headings and split at paragraph, column, or heading boundaries.\n- Do not invent text. Leave markdown null except for a confident formula ($$...$$) or table (Markdown table).\n- A figure/table/formula with no extracted text may use source_ids: [] and a visual bbox.\n- Text inside figures is not body text; keep the visual block and do not emit its labels as paragraphs.\n- Code listings are type \"code\", not figure.\n- Page headers, footers, copyright lines and corresponding-author furniture are metadata/page-header/page-footer and visible=false.\n- bbox is normalized 0..1000 relative to the page.\n- order is top-to-bottom reading order; level is 1..3 for headings.\n",
+        page.page, page.width, page.height, serde_json::to_string(&lines).unwrap_or_default(), page.page, page.page
+    );
+    (system.to_string(), user)
+}
+
+#[derive(Debug)]
+struct ModelResponse {
+    json: Value,
+    http_status: u16,
+    finish_reason: Option<String>,
+    prompt_tokens: Option<i64>,
+    completion_tokens: Option<i64>,
+    total_tokens: Option<i64>,
+    reasoning: Option<String>,
+}
+
+#[derive(Debug)]
+struct ModelCallError {
+    stage: &'static str,
+    message: String,
+    http_status: Option<u16>,
+}
+
+async fn call_model(
+    client: &reqwest::Client,
+    cfg: &LayoutConfig,
+    image: &Path,
+    system: &str,
+    user: &str,
+    page: u16,
+    cancel: &CancellationToken,
+    on_stream: &mut (dyn FnMut(u16, &str, &str, u64) + Send),
+) -> std::result::Result<ModelResponse, ModelCallError> {
+    let started = std::time::Instant::now();
+    let image_bytes = std::fs::read(image).map_err(|e| ModelCallError {
+        stage: "render",
+        message: format!("layout page image read failed: {e}"),
+        http_status: None,
+    })?;
+    let b64 = base64::engine::general_purpose::STANDARD.encode(image_bytes);
+    let payload = json!({
+        "model": cfg.model,
+        "messages": [
+            {"role": "system", "content": system},
+            {"role": "user", "content": [
+                {"type": "text", "text": user},
+                {"type": "image_url", "image_url": {"url": format!("data:image/png;base64,{b64}")}}
+            ]}
+        ],
+        "temperature": 0.0,
+        "max_tokens": cfg.max_tokens,
+        "stream": true
+    });
+    let resp = client
+        .post(format!("{}/chat/completions", cfg.base_url.trim_end_matches('/')))
+        .bearer_auth(&cfg.api_key)
+        .json(&payload)
+        .send()
+        .await
+        .map_err(|e| ModelCallError {
+            stage: "request",
+            message: format!("layout model request failed: {e}"),
+            http_status: None,
+        })?;
+    let status = resp.status();
+    if !status.is_success() {
+        let text = resp.text().await.unwrap_or_default();
+        return Err(ModelCallError {
+            stage: "http",
+            message: format!(
+                "layout model HTTP {status}: {}",
+                text.chars().take(1600).collect::<String>()
+            ),
+            http_status: Some(status.as_u16()),
+        });
+    }
+
+    use futures::StreamExt as _;
+    let mut stream = resp.bytes_stream();
+    let mut buffer = String::new();
+    let mut content = String::new();
+    let mut reasoning = String::new();
+    let mut finish_reason = None;
+    let mut prompt_tokens = None;
+    let mut completion_tokens = None;
+    let mut total_tokens = None;
+    let mut heartbeat = tokio::time::interval_at(
+        tokio::time::Instant::now() + std::time::Duration::from_secs(5),
+        std::time::Duration::from_secs(5),
+    );
+    loop {
+        tokio::select! {
+            _ = cancel.cancelled() => {
+                return Err(ModelCallError {
+                    stage: "cancelled",
+                    message: "layout generation cancelled".into(),
+                    http_status: None,
+                });
+            }
+            _ = heartbeat.tick() => {
+                on_stream(page, "heartbeat", "", started.elapsed().as_millis() as u64);
+            }
+            chunk = stream.next() => {
+                let Some(chunk) = chunk else { break; };
+                let bytes = chunk.map_err(|e| ModelCallError {
+                    stage: "request",
+                    message: format!("layout stream failed: {e}"),
+                    http_status: Some(status.as_u16()),
+                })?;
+                buffer.push_str(&String::from_utf8_lossy(&bytes));
+                while let Some(pos) = buffer.find('\n') {
+                    let line = buffer[..pos].trim_end_matches('\r').to_string();
+                    buffer.drain(..=pos);
+                    if let Some(data) = line.strip_prefix("data:") {
+                        let data = data.trim();
+                        if data == "[DONE]" { continue; }
+                        let Ok(value) = serde_json::from_str::<Value>(data) else { continue };
+                        if let Some(usage) = value.get("usage") {
+                            if let Some(v) = usage["prompt_tokens"].as_i64() { prompt_tokens = Some(v); }
+                            if let Some(v) = usage["completion_tokens"].as_i64() { completion_tokens = Some(v); }
+                            if let Some(v) = usage["total_tokens"].as_i64() { total_tokens = Some(v); }
+                        }
+                        let choice = &value["choices"][0];
+                        if let Some(fr) = choice["finish_reason"].as_str() { finish_reason = Some(fr.to_string()); }
+                        let delta = &choice["delta"];
+                        if let Some(r) = delta["reasoning_content"].as_str().or_else(|| delta["reasoning"].as_str()) {
+                            reasoning.push_str(r);
+                            on_stream(page, "reasoning-delta", r, started.elapsed().as_millis() as u64);
+                        }
+                        if let Some(c) = delta["content"].as_str() {
+                            content.push_str(c);
+                            on_stream(page, "content-delta", c, started.elapsed().as_millis() as u64);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    let content = if content.is_empty() {
+        // Some OpenAI-compatible endpoints ignore stream=true and return a
+        // normal message. Fall back to a non-streaming second request.
+        return call_model_non_streaming(client, cfg, image, system, user, page).await;
+    } else {
+        content
+    };
+    let trimmed = content.trim();
+    let json_text = if let Some(stripped) = trimmed.strip_prefix("```json").and_then(|s| s.strip_suffix("```")) {
+        stripped.trim()
+    } else if let Some(stripped) = trimmed.strip_prefix("```").and_then(|s| s.strip_suffix("```")) {
+        stripped.trim()
+    } else {
+        trimmed
+    };
+    let parsed: Value = serde_json::from_str(json_text).map_err(|e| ModelCallError {
+        stage: "parse",
+        message: format!("layout JSON invalid: {e}; tail={}", json_text.chars().rev().take(600).collect::<String>()),
+        http_status: Some(status.as_u16()),
+    })?;
+    Ok(ModelResponse {
+        json: parsed,
+        http_status: status.as_u16(),
+        finish_reason,
+        prompt_tokens,
+        completion_tokens,
+        total_tokens,
+        reasoning: if reasoning.is_empty() { None } else { Some(reasoning) },
+    })
+}
+
+async fn call_model_non_streaming(
+    client: &reqwest::Client,
+    cfg: &LayoutConfig,
+    image: &Path,
+    system: &str,
+    user: &str,
+    page: u16,
+) -> std::result::Result<ModelResponse, ModelCallError> {
+    let _ = page;
+    let image_bytes = std::fs::read(image).map_err(|e| ModelCallError {
+        stage: "render",
+        message: format!("layout page image read failed: {e}"),
+        http_status: None,
+    })?;
+    let b64 = base64::engine::general_purpose::STANDARD.encode(image_bytes);
+    let payload = json!({
+        "model": cfg.model,
+        "messages": [
+            {"role": "system", "content": system},
+            {"role": "user", "content": [
+                {"type": "text", "text": user},
+                {"type": "image_url", "image_url": {"url": format!("data:image/png;base64,{b64}")}}
+            ]}
+        ],
+        "temperature": 0.0,
+        "max_tokens": cfg.max_tokens
+    });
+    let resp = client
+        .post(format!("{}/chat/completions", cfg.base_url.trim_end_matches('/')))
+        .bearer_auth(&cfg.api_key)
+        .json(&payload)
+        .send()
+        .await
+        .map_err(|e| ModelCallError {
+            stage: "request",
+            message: format!("layout model request failed: {e}"),
+            http_status: None,
+        })?;
+    let status = resp.status();
+    let body: Value = resp.json().await.map_err(|e| ModelCallError {
+        stage: "request",
+        message: format!("layout model response decode: {e}"),
+        http_status: Some(status.as_u16()),
+    })?;
+    if !status.is_success() {
+        return Err(ModelCallError {
+            stage: "http",
+            message: format!("layout model HTTP {status}: {}", body.to_string().chars().take(1600).collect::<String>()),
+            http_status: Some(status.as_u16()),
+        });
+    }
+    let content = body["choices"][0]["message"]["content"].as_str().unwrap_or("");
+    let reasoning = body["choices"][0]["message"]["reasoning_content"]
+        .as_str()
+        .or_else(|| body["choices"][0]["message"]["reasoning"].as_str())
+        .map(|s| s.chars().take(12000).collect::<String>());
+    let trimmed = content.trim();
+    let json_text = if let Some(stripped) = trimmed.strip_prefix("```json").and_then(|s| s.strip_suffix("```")) {
+        stripped.trim()
+    } else if let Some(stripped) = trimmed.strip_prefix("```").and_then(|s| s.strip_suffix("```")) {
+        stripped.trim()
+    } else {
+        trimmed
+    };
+    let parsed: Value = serde_json::from_str(json_text).map_err(|e| ModelCallError {
+        stage: "parse",
+        message: format!("layout JSON invalid: {e}; tail={}", json_text.chars().rev().take(600).collect::<String>()),
+        http_status: Some(status.as_u16()),
+    })?;
+    Ok(ModelResponse {
+        json: parsed,
+        http_status: status.as_u16(),
+        finish_reason: body["choices"][0]["finish_reason"].as_str().map(str::to_string),
+        prompt_tokens: body["usage"]["prompt_tokens"].as_i64(),
+        completion_tokens: body["usage"]["completion_tokens"].as_i64(),
+        total_tokens: body["usage"]["total_tokens"].as_i64(),
+        reasoning,
+    })
+}
+
+fn parse_field(page: &LayoutPage, spec: &Value) -> Option<Value> {
+    let ids: Vec<String> = spec["source_ids"]
+        .as_array()
+        .map(|a| a.iter().filter_map(|v| v.as_str().map(str::to_string)).collect())
+        .unwrap_or_default();
+    let raw = if ids.is_empty() {
+        spec["raw"].as_str().unwrap_or("").trim().to_string()
+    } else {
+        ids.iter()
+            .filter_map(|id| chapter_line(page, id))
+            .map(|l| l.text.as_str())
+            .collect::<Vec<_>>()
+            .join(" ")
+    };
+    if raw.is_empty() && spec["values"].as_array().map(|a| a.is_empty()).unwrap_or(true) {
+        return None;
+    }
+    let bbox = if ids.is_empty() { None } else { Some(lines_bbox(page, &ids)) };
+    Some(json!({
+        "source_ids": ids,
+        "bbox": bbox,
+        "raw": raw,
+        "values": spec["values"].clone(),
+        "confidence": spec["confidence"].clone(),
+    }))
+}
+
+fn list_markdown(text: &str) -> String {
+    let mut items: Vec<String> = Vec::new();
+    for raw in text.lines() {
+        let line = raw.trim();
+        if line.is_empty() {
+            continue;
+        }
+        let marker = line.starts_with('-')
+            || line.starts_with('*')
+            || line.starts_with('•')
+            || line.starts_with('–');
+        let content = line
+            .trim_start_matches(['-', '*', '•', '–', ' '])
+            .trim()
+            .to_string();
+        if marker || items.is_empty() {
+            items.push(content);
+        } else if let Some(last) = items.last_mut() {
+            last.push(' ');
+            last.push_str(&content);
+        }
+    }
+    items
+        .into_iter()
+        .filter(|s| !s.is_empty())
+        .map(|s| format!("- {s}"))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+fn merge_adjacent_lists(blocks: Vec<LayoutBlock>) -> Vec<LayoutBlock> {
+    let mut out: Vec<LayoutBlock> = Vec::new();
+    for block in blocks {
+        let merge = matches!(out.last(), Some(prev) if prev.kind == "list" && block.kind == "list" && prev.visible == block.visible);
+        if !merge {
+            out.push(block);
+            continue;
+        }
+        let prev = out.last_mut().unwrap();
+        prev.source_ids.extend(block.source_ids);
+        prev.source_text = format!("{}\n{}", prev.source_text.trim_end(), block.source_text.trim_start());
+        prev.markdown = list_markdown(&prev.source_text);
+        prev.parts.extend(block.parts);
+        prev.bbox = [
+            prev.bbox[0].min(block.bbox[0]),
+            prev.bbox[1].min(block.bbox[1]),
+            prev.bbox[2].max(block.bbox[2]),
+            prev.bbox[3].max(block.bbox[3]),
+        ];
+    }
+    out
+}
+
+fn normalize_label(text: &str) -> String {
+    text.chars().filter(|c| c.is_ascii_alphabetic()).collect::<String>().to_lowercase()
+}
+
+fn reconcile_page(page: &LayoutPage, data: &Value, page_png: &Path, out_dir: &Path) -> LayoutPageResult {
+    let mut used: std::collections::HashSet<String> = std::collections::HashSet::new();
+    let mut frontmatter = serde_json::Map::new();
+    if let Some(fm) = data["frontmatter"].as_object() {
+        for field in ["title", "authors", "affiliations", "corresponding", "keywords", "venue", "doi", "dates", "license"] {
+            if let Some(spec) = fm.get(field) {
+                if let Some(parsed) = parse_field(page, spec) {
+                    if let Some(ids) = parsed["source_ids"].as_array() {
+                        for id in ids.iter().filter_map(|v| v.as_str()) { used.insert(id.to_string()); }
+                    }
+                    frontmatter.insert(field.to_string(), parsed);
+                }
+            }
+        }
+    }
+    let mut blocks: Vec<LayoutBlock> = Vec::new();
+    if let Some(arr) = data["blocks"].as_array() {
+        for (i, rb) in arr.iter().enumerate() {
+            let mut ids: Vec<String> = rb["source_ids"]
+                .as_array()
+                .map(|a| a.iter().filter_map(|v| v.as_str()).filter(|id| !used.contains(*id)).map(str::to_string).collect())
+                .unwrap_or_default();
+            ids.retain(|id| id.starts_with(&format!("p{}-l", page.page)));
+            let kind = rb["type"].as_str().unwrap_or("paragraph");
+            let kind = match kind {
+                "heading" | "paragraph" | "list" | "code" | "table" | "figure" | "formula" | "caption" | "abstract" | "reference" | "metadata" | "page-header" | "page-footer" | "other" => kind,
+                _ => "paragraph",
+            };
+            let visual_only = ids.is_empty() && matches!(kind, "figure" | "table" | "formula");
+            let bbox_raw = rb["bbox"].as_array().map(|a| a.iter().filter_map(|v| v.as_f64()).collect::<Vec<_>>()).unwrap_or_default();
+            let bbox = if bbox_raw.len() == 4 {
+                norm_to_pdf(&bbox_raw, page.width, page.height)
+            } else if !ids.is_empty() {
+                lines_bbox(page, &ids)
+            } else {
+                continue;
+            };
+            if visual_only && bbox_raw.len() != 4 { continue; }
+            if !visual_only && ids.is_empty() { continue; }
+            used.extend(ids.iter().cloned());
+            let source_text = ids
+                .iter()
+                .filter_map(|id| chapter_line(page, id))
+                .map(|l| l.text.as_str())
+                .collect::<Vec<_>>()
+                .join(if matches!(kind, "code" | "list") { "\n" } else { " " });
+            let level = rb["level"].as_i64().filter(|v| (1..=3).contains(v)).map(|v| v as i32);
+            let visible = rb["visible"].as_bool().unwrap_or(!matches!(kind, "metadata" | "page-header" | "page-footer"));
+            let visible = visible && !matches!(kind, "metadata" | "page-header" | "page-footer");
+            let asset = if matches!(kind, "figure" | "table" | "formula") {
+                crop_asset(page_png, out_dir, &format!("p{}-r{}", page.page, i + 1), bbox, page.width, page.height)
+            } else { None };
+            let markdown = match kind {
+                "heading" => format!("{} {}", "#".repeat(level.unwrap_or(1) as usize), source_text),
+                "list" => list_markdown(&source_text),
+                "code" => format!("```\n{source_text}\n```"),
+                "abstract" => format!("## Abstract\n\n{source_text}"),
+                "caption" => format!("*{source_text}*"),
+                "figure" => asset.as_ref().map(|a| format!("![]({a})")).unwrap_or(source_text.clone()),
+                "table" => {
+                    let md = rb["markdown"].as_str().unwrap_or("");
+                    if md.contains('|') { md.to_string() } else { asset.as_ref().map(|a| format!("![]({a})")).unwrap_or(source_text.clone()) }
+                }
+                "formula" => {
+                    let md = rb["markdown"].as_str().unwrap_or("");
+                    if md.contains('$') { md.to_string() } else { asset.as_ref().map(|a| format!("![]({a})")).unwrap_or(source_text.clone()) }
+                }
+                "metadata" | "page-header" | "page-footer" | "reference" => source_text.clone(),
+                _ => source_text.clone(),
+            };
+            blocks.push(LayoutBlock {
+                id: format!("p{}-r{}", page.page, i + 1),
+                page: page.page,
+                kind: kind.to_string(),
+                order: rb["order"].as_i64().unwrap_or((i + 1) as i64) as i32,
+                level,
+                bbox,
+                parts: vec![bbox],
+                source_ids: ids,
+                source_text,
+                markdown,
+                visible,
+                field: rb["field"].as_str().map(str::to_string),
+                confidence: rb["confidence"].as_f64().map(|v| v as f32),
+                asset,
+            });
+        }
+    }
+    // Preserve source lines the model omitted as visible paragraphs.
+    for (i, line) in page.lines.iter().enumerate() {
+        let id = line_id(page.page, i);
+        if used.contains(&id) { continue; }
+        blocks.push(LayoutBlock {
+            id: format!("p{}-fallback-{i}", page.page),
+            page: page.page,
+            kind: "paragraph".into(),
+            order: (blocks.len() + 1) as i32,
+            level: None,
+            bbox: line.bbox,
+            parts: vec![line.bbox],
+            source_ids: vec![id],
+            source_text: line.text.clone(),
+            markdown: line.text.clone(),
+            visible: true,
+            field: None,
+            confidence: None,
+            asset: None,
+        });
+    }
+    blocks.sort_by_key(|b| (b.order, b.id.clone()));
+    let mut blocks = merge_adjacent_lists(blocks);
+    let has_abstract_heading = blocks
+        .iter()
+        .any(|b| b.kind == "heading" && normalize_label(&b.source_text) == "abstract");
+    if has_abstract_heading {
+        for block in blocks.iter_mut().filter(|b| b.kind == "abstract") {
+            if let Some(rest) = block.markdown.strip_prefix("## Abstract") {
+                block.markdown = rest.trim_start().to_string();
+            }
+        }
+    }
+    LayoutPageResult {
+        page: page.page,
+        width: page.width,
+        height: page.height,
+        blocks,
+        diagnostics: None,
+        error: None,
+    }
+}
+
+/// Generate a full layout. Page rendering and model requests are sequential;
+/// callers should run this in a background turn and show progress.
+pub async fn generate_layout(
+    pdf_path: &Path,
+    paper_id: &str,
+    cfg: &LayoutConfig,
+    out_dir: &Path,
+    existing: Option<&PaperLayout>,
+    cancel: &CancellationToken,
+    on_page: &mut (dyn FnMut(LayoutPageResult, usize, usize, Value) + Send),
+    on_stream: &mut (dyn FnMut(u16, &str, &str, u64) + Send),
+) -> Result<PaperLayout> {
+    let pages = extract_layout_pages(pdf_path)?;
+    std::fs::create_dir_all(out_dir)?;
+    let mut builder = reqwest::Client::builder().timeout(std::time::Duration::from_secs(900));
+    if let Some(proxy) = cfg.proxy.as_deref().filter(|p| !p.trim().is_empty()) {
+        builder = builder.proxy(
+            reqwest::Proxy::all(proxy)
+                .map_err(|e| SikuError::PdfParse(format!("layout proxy: {e}")))?,
+        );
+    }
+    let client = builder
+        .build()
+        .map_err(|e| SikuError::PdfParse(format!("layout http client: {e}")))?;
+    let mut result_pages: Vec<LayoutPageResult> = existing
+        .map(|l| l.pages.clone())
+        .unwrap_or_default();
+    result_pages.sort_by_key(|p| p.page);
+    let mut frontmatter = existing
+        .and_then(|l| l.frontmatter.as_object().cloned())
+        .unwrap_or_default();
+    for page in &pages {
+        if let Some(pos) = result_pages.iter().position(|p| p.page == page.page) {
+            if result_pages[pos].error.is_none() {
+                continue;
+            }
+            // A cached failed page is retried; a successful one is reused.
+            result_pages.remove(pos);
+        }
+        if cancel.is_cancelled() {
+            return Err(SikuError::PdfParse("layout generation cancelled".into()));
+        }
+        on_stream(page.page, "page-start", "", 0);
+        let started = std::time::Instant::now();
+        let page_png = out_dir.join(format!("page-{:03}.png", page.page));
+        if let Err(e) = crate::pdf::renderer::render_page_png(
+            pdf_path,
+            (page.page - 1) as u16,
+            cfg.dpi as f32,
+            &page_png,
+        ) {
+            let error = LayoutPageError {
+                stage: "render".into(),
+                message: e.to_string(),
+                http_status: None,
+                retryable: true,
+            };
+            warn!(paper_id, page = page.page, stage = "render", error = %error.message, "layout page failed");
+            let failed = LayoutPageResult {
+                page: page.page,
+                width: page.width,
+                height: page.height,
+                blocks: Vec::new(),
+                diagnostics: Some(LayoutDiagnostic {
+                    model: cfg.model.clone(),
+                    elapsed_ms: started.elapsed().as_millis() as u64,
+                    ..Default::default()
+                }),
+                error: Some(error),
+            };
+            result_pages.push(failed.clone());
+            on_page(failed, result_pages.len(), pages.len(), Value::Object(frontmatter.clone()));
+            continue;
+        }
+        let (system, user) = prompt(page);
+        let response = call_model(
+            &client,
+            cfg,
+            &page_png,
+            &system,
+            &user,
+            page.page,
+            cancel,
+            on_stream,
+        )
+        .await;
+        let response = match response {
+            Ok(r) => r,
+            Err(e) => {
+                let error = LayoutPageError {
+                    stage: e.stage.into(),
+                    message: e.message,
+                    http_status: e.http_status,
+                    retryable: true,
+                };
+                warn!(
+                    paper_id,
+                    page = page.page,
+                    stage = %error.stage,
+                    status = ?error.http_status,
+                    error = %error.message,
+                    "layout page failed"
+                );
+                let failed = LayoutPageResult {
+                    page: page.page,
+                    width: page.width,
+                    height: page.height,
+                    blocks: Vec::new(),
+                    diagnostics: Some(LayoutDiagnostic {
+                        model: cfg.model.clone(),
+                        elapsed_ms: started.elapsed().as_millis() as u64,
+                        http_status: error.http_status,
+                        ..Default::default()
+                    }),
+                    error: Some(error),
+                };
+                result_pages.push(failed.clone());
+                on_page(failed, result_pages.len(), pages.len(), Value::Object(frontmatter.clone()));
+                continue;
+            }
+        };
+        let data = &response.json;
+        let elapsed_ms = started.elapsed().as_millis() as u64;
+        let mut page_result = reconcile_page(page, data, &page_png, out_dir);
+        page_result.diagnostics = Some(LayoutDiagnostic {
+            model: cfg.model.clone(),
+            elapsed_ms,
+            http_status: Some(response.http_status),
+            finish_reason: response.finish_reason.clone(),
+            prompt_tokens: response.prompt_tokens,
+            completion_tokens: response.completion_tokens,
+            total_tokens: response.total_tokens,
+            reasoning: response.reasoning.clone(),
+        });
+        if frontmatter.is_empty() {
+            if let Some(fm) = data["frontmatter"].as_object() {
+                for (k, v) in fm {
+                    if let Some(parsed) = parse_field(page, v) {
+                        frontmatter.insert(k.clone(), parsed);
+                    }
+                }
+            }
+        }
+        info!(
+            paper_id,
+            page = page.page,
+            elapsed_ms,
+            status = response.http_status,
+            finish_reason = ?response.finish_reason,
+            prompt_tokens = ?response.prompt_tokens,
+            completion_tokens = ?response.completion_tokens,
+            "layout page generated"
+        );
+        result_pages.push(page_result.clone());
+        on_page(
+            page_result,
+            result_pages.len(),
+            pages.len(),
+            Value::Object(frontmatter.clone()),
+        );
+    }
+    let complete = result_pages.len() == pages.len() && result_pages.iter().all(|p| p.error.is_none());
+    Ok(PaperLayout {
+        paper_id: paper_id.to_string(),
+        model: cfg.model.clone(),
+        prompt_version: PROMPT_VERSION.to_string(),
+        frontmatter: Value::Object(frontmatter),
+        pages: result_pages,
+        complete,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    #[ignore = "requires LAYOUT_VLM_* env and network"]
+    async fn demo_one_page_model_call() {
+        let base_url = std::env::var("LAYOUT_VLM_BASE_URL").expect("LAYOUT_VLM_BASE_URL");
+        let api_key = std::env::var("LAYOUT_VLM_API_KEY").expect("LAYOUT_VLM_API_KEY");
+        let model = std::env::var("LAYOUT_VLM_MODEL").expect("LAYOUT_VLM_MODEL");
+        let dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..");
+        let pdf = dir.join("demo0.pdf");
+        if !pdf.exists() { return; }
+        let pages = extract_layout_pages(&pdf).expect("layout pages");
+        let page = &pages[0];
+        let out = std::env::temp_dir().join("siku-layout-test");
+        std::fs::create_dir_all(&out).unwrap();
+        let png = out.join("page-001.png");
+        crate::pdf::renderer::render_page_png(&pdf, 0, 150.0, &png).unwrap();
+        let cfg = LayoutConfig { base_url, api_key, model, dpi: 150, max_tokens: 20000, proxy: None };
+        let client = reqwest::Client::builder().timeout(std::time::Duration::from_secs(900)).build().unwrap();
+        let (system, user) = prompt(page);
+        let cancel = CancellationToken::new();
+        let response = call_model(
+            &client, &cfg, &png, &system, &user, 1, &cancel, &mut |_, _, _, _| {}
+        ).await.expect("model");
+        let result = reconcile_page(page, &response.json, &png, &out);
+        assert!(!result.blocks.is_empty());
+        assert!(result.blocks.iter().any(|b| b.visible));
+        eprintln!("page blocks: {}", result.blocks.len());
+    }
+}

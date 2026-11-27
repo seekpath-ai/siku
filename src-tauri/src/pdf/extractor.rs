@@ -20,6 +20,26 @@ pub struct AnchoredParagraph {
     pub text: String,
 }
 
+/// One visual line for the AI layout pipeline. Unlike `AnchoredParagraph`,
+/// this preserves the line granularity needed to split over-merged paragraphs.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct LayoutLine {
+    pub page: u16,
+    /// [x0, y0(bottom), x1, y1(top)] in display-frame PDF points (y-up).
+    pub bbox: [f32; 4],
+    pub text: String,
+    pub font_size: f32,
+}
+
+/// One PDF page with line-level text and page dimensions for a vision model.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct LayoutPage {
+    pub page: u16,
+    pub width: f32,
+    pub height: f32,
+    pub lines: Vec<LayoutLine>,
+}
+
 /// Bbox of one geometric line, in display-frame PDF points (y-up). Same padding
 /// the paragraph box uses, so a line box never sticks out of its paragraph.
 pub fn line_bbox(line: &crate::pdf::paragraphs::GeoLine) -> [f32; 4] {
@@ -59,6 +79,64 @@ pub(crate) fn anchor_paragraph(
 
 /// Extract anchored paragraphs for the dual-pane view. Geometry comes from
 /// pdfium, with the pdf_oxide fallback running the same pipeline.
+/// Extract line-level layout data for the AI layout pipeline.
+///
+/// The pdfium path is required: pdf_oxide exposes no line geometry, so the
+/// caller must fall back to the existing paragraph view rather than fabricate
+/// line boxes.
+pub fn extract_layout_pages(path: &Path) -> Result<Vec<LayoutPage>> {
+    // pdfium is process-global and not thread-safe; see `bindings::pdfium_guard`.
+    let _pdfium = crate::pdf::bindings::pdfium_guard();
+    let pdfium = crate::pdf::bindings::pdfium()
+        .map_err(|e| SikuError::PdfParse(format!("pdfium unavailable for layout: {e}")))?;
+    let doc = pdfium
+        .load_pdf_from_file(path, None)
+        .map_err(|e| SikuError::PdfParse(format!("failed to load PDF: {e}")))?;
+    let mut pages = Vec::new();
+    for (index, page) in doc.pages().iter().enumerate() {
+        let Ok(text_page) = page.text() else { continue };
+        let rotation = crate::pdf::paragraphs::PageRotation::from_pdfium(
+            page.rotation()
+                .unwrap_or(pdfium_render::prelude::PdfPageRenderRotation::None),
+        );
+        let lines = crate::pdf::paragraphs::pdfium_lines(
+            &text_page,
+            page.width().value,
+            page.height().value,
+            rotation,
+        );
+        let lines = lines
+            .into_iter()
+            .filter_map(|line| {
+                let text = line.text.trim().to_string();
+                if text.is_empty() {
+                    return None;
+                }
+                Some(LayoutLine {
+                    page: (index + 1) as u16,
+                    bbox: line_bbox(&line),
+                    text,
+                    font_size: line.font_size,
+                })
+            })
+            .collect::<Vec<_>>();
+        if !lines.is_empty() {
+            pages.push(LayoutPage {
+                page: (index + 1) as u16,
+                width: page.width().value,
+                height: page.height().value,
+                lines,
+            });
+        }
+    }
+    if pages.is_empty() {
+        return Err(SikuError::PdfParse(
+            "no line-level text extracted from PDF".to_string(),
+        ));
+    }
+    Ok(pages)
+}
+
 pub fn extract_paragraphs(path: &Path) -> Result<Vec<AnchoredParagraph>> {
     // pdfium is process-global and not thread-safe; see `bindings::pdfium_guard`.
     let _pdfium = crate::pdf::bindings::pdfium_guard();
@@ -173,3 +251,26 @@ fn extract_text_oxide(path: &Path) -> Result<Vec<PageText>> {
     Ok(result)
 }
 
+
+#[cfg(test)]
+mod layout_tests {
+    use super::extract_layout_pages;
+
+    #[test]
+    fn demo_layout_lines_are_anchored() {
+        let dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..");
+        let pdf = dir.join("demo0.pdf");
+        if !pdf.exists() {
+            println!("[layout] SKIPPED: demo0.pdf not found");
+            return;
+        }
+        let pages = extract_layout_pages(&pdf).expect("line layout");
+        assert_eq!(pages.len(), 17, "demo0 page count");
+        let first = &pages[0];
+        assert_eq!(first.page, 1);
+        assert!(first.width > 0.0 && first.height > 0.0);
+        assert!(!first.lines.is_empty(), "page 1 should have text lines");
+        assert!(first.lines.iter().all(|line| line.bbox[2] >= line.bbox[0]));
+        assert!(first.lines.iter().any(|line| line.text.contains("Introduction")));
+    }
+}

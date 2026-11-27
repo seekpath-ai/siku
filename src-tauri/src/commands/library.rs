@@ -176,6 +176,27 @@ pub async fn paper_get_paragraphs(
         .map_err(|e| e.to_string())
 }
 
+/// Line-level layout source for the optional AI layout pipeline.
+#[tauri::command]
+#[instrument(skip(state))]
+pub async fn paper_get_layout_source(
+    state: State<'_, AppState>,
+    id: String,
+) -> Result<Vec<crate::pdf::extractor::LayoutPage>, String> {
+    let paper = paper_service::get_paper(&state.db, &id)
+        .await
+        .map_err(|e| e.to_string())?;
+    let rel_path = paper
+        .file_path
+        .as_deref()
+        .ok_or_else(|| "该文献没有关联的 PDF 文件".to_string())?;
+    let path = file_store::resolve_blob_path(&state.app_data_dir, rel_path);
+    if !path.exists() {
+        return Err(format!("PDF 文件不存在: {path:?}"));
+    }
+    crate::pdf::extractor::extract_layout_pages(&path).map_err(|e| e.to_string())
+}
+
 /// Enrich a paper's bibliographic metadata from CrossRef (DOI / title).
 #[tauri::command]
 #[instrument(skip(state))]

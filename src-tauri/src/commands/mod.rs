@@ -16,6 +16,7 @@ pub mod graph;
 pub mod image_cache;
 pub mod knowledge;
 pub mod library;
+pub mod layout;
 pub mod llm_provider;
 pub mod notes;
 pub mod pet;

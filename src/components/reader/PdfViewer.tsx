@@ -2525,7 +2525,9 @@ export const PdfViewer = forwardRef<PdfViewerHandle, PdfViewerProps>(
             top: ${Math.max(0, (r.yRatio - r.heightRatio / 2) * wRect.height)}px;
             width: ${Math.max(r.widthRatio * wRect.width, 4)}px;
             height: ${Math.max(r.heightRatio * wRect.height, 4)}px;
-            background: rgba(59, 130, 246, 0.22);
+            background: rgba(59, 130, 246, 0.32);
+            border: 1.5px solid rgba(37, 99, 235, 0.9);
+            box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.55), 0 0 10px rgba(37, 99, 235, 0.28);
             border-radius: 4px;
             transition: opacity 0.6s ease;
           `;

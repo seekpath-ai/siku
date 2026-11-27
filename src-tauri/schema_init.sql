@@ -509,6 +509,19 @@ CREATE TABLE IF NOT EXISTS paper_figures (
 );
 CREATE INDEX IF NOT EXISTS idx_paper_figures_paper ON paper_figures(paper_id);
 
+-- paper_layouts: optional AI layout results (frontmatter + blocks + Markdown
+-- anchors) keyed by paper and source/model/prompt version. Device-local derived
+-- data, never synced; invalidated by source_hash or prompt_version.
+CREATE TABLE IF NOT EXISTS paper_layouts (
+    paper_id TEXT PRIMARY KEY NOT NULL,
+    source_hash TEXT NOT NULL DEFAULT '',
+    model TEXT NOT NULL DEFAULT '',
+    prompt_version TEXT NOT NULL DEFAULT '',
+    layout_json TEXT NOT NULL DEFAULT '{}',
+    complete INTEGER NOT NULL DEFAULT 1,
+    created_at TEXT NOT NULL
+);
+
 -- paper_figure_scans: which papers have had a figure-index attempt and what it
 -- produced. Separates "the index was never built" (backfill it) from "this paper
 -- truly has no figure captions" (stop retrying). Device-local, no sync.

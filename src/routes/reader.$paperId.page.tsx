@@ -8,13 +8,15 @@ import { useState, useEffect, useRef, useMemo, useCallback } from 'react';
 import {
   Loader2, FileQuestion, ArrowLeft, ZoomIn, ZoomOut, StickyNote, FileText,
   ScanSearch, Download, Upload, MoreVertical, Pencil, Highlighter, Eraser,
-  BookOpen, LayoutGrid, RotateCw, RotateCcw, Printer, Check, Columns2, Link2,
-  Languages,
+  BookOpen, LayoutGrid, RotateCw, RotateCcw, Printer, Check, Columns2,
+  Languages, Sparkles,
 } from 'lucide-react';
 import { PdfViewer } from '@/components/reader/PdfViewer';
 import type { PdfViewerHandle, TextSelection, PdfViewerProps, SnippetRect } from '@/components/reader/PdfViewer';
 import type { PDFDocumentProxy } from 'pdfjs-dist';
 import { ComparePanel, type CompareDisplayMode } from '@/components/reader/ComparePanel';
+import { LayoutComparePanel } from '@/components/reader/LayoutComparePanel';
+import { LayoutRunSidebar } from '@/components/reader/LayoutRunSidebar';
 import { PdfOutline } from '@/components/reader/PdfOutline';
 import { PdfThumbnails } from '@/components/reader/PdfThumbnails';
 import { ExportLayoutDialog } from '@/components/reader/ExportLayoutDialog';
@@ -37,11 +39,12 @@ import { useTranslationStore } from '@/stores/translationStore';
 import {
   readPdfBytes, annotationUpdateTranslation, paperRecordRead,
   exportPdf, openPaperInSystem, paperGetParagraphs,
+  paperLayoutGet, paperLayoutGenerate, paperLayoutCancel,
   translateText, translationLookupCached, translationTranslateBatch, translationCancelBatch,
   type TranslationBatchEvent,
 } from '@/lib/tauri';
 import { listen } from '@/lib/events';
-import type { PaperParagraph } from '@/lib/tauri';
+import type { PaperParagraph, PaperLayout, PaperLayoutBlock, PaperLayoutPageEvent, PaperLayoutStartEvent, PaperLayoutStreamEvent } from '@/lib/tauri';
 import type { DetectedRegion } from '@/components/reader/regions';
 import { saveCachedRegions, loadCachedRegions, clearPaperCache } from '@/lib/regionCache';
 import type { DrawingTool, Stroke } from '@/components/reader/drawing';
@@ -96,20 +99,14 @@ function ReaderView({ paperId }: { paperId: string }) {
   const [displayZoom, setDisplayZoom] = useState(savedReaderState.zoom);
   const [panel, setPanel] = useState<'zhisi' | 'notes' | 'compare' | null>(null);
   /** Dual-pane sync: PDF and text follow each other while scrolling. */
-  const [syncScroll, setSyncScroll] = useState(true);
   /** Which pane is driving the sync right now, and when — the follower's own
    *  scroll events must be ignored or the two panes push each other. */
-  const syncSourceRef = useRef<{ source: 'pdf' | 'text'; at: number } | null>(null);
-  const SYNC_LOCK_MS = 150;
   /** Clicked blocks win over scroll-derived activation for a moment: the reveal
    *  that follows a click re-derives "what is at the top of the viewport", which
    *  is how a click used to end up highlighting the first paragraph of the page
    *  instead of the clicked one. */
-  const stickyRef = useRef<{ para: number; until: number } | null>(null);
-  const STICKY_MS = 2000;
   /** True while the PDF is the driver: the text pane then aligns instantly to
    *  the top instead of smooth-centering (which lags behind a fast scroll). */
-  const [pdfDrivenSync, setPdfDrivenSync] = useState(false);
   /** Paragraph the two panes are aligned on (comparison is paragraph level). */
   const [panelWidth, setPanelWidth] = useState(300);
   // Dual-pane anchoring: paragraph hit by the last PDF-side click.
@@ -117,6 +114,19 @@ function ReaderView({ paperId }: { paperId: string }) {
   // Anchored paragraphs for the 对照 pane (lazy-loaded on first open).
   const [compareParagraphs, setCompareParagraphs] = useState<PaperParagraph[] | null>(null);
   const [compareError, setCompareError] = useState<string | null>(null);
+  const [compareView, setCompareView] = useState<'text' | 'layout'>('text');
+  const [layout, setLayout] = useState<PaperLayout | null>(null);
+  const [layoutLoading, setLayoutLoading] = useState(false);
+  const [layoutGenerating, setLayoutGenerating] = useState(false);
+  const [layoutError, setLayoutError] = useState<string | null>(null);
+  const [layoutProgress, setLayoutProgress] = useState<{ done: number; total: number } | null>(null);
+  const [layoutRun, setLayoutRun] = useState<{ model: string; total: number; startedAt: number } | null>(null);
+  const [layoutStreams, setLayoutStreams] = useState<Record<number, { reasoning: string; content: string; kind: string; elapsedMs: number }>>({});
+  const [layoutCancelling, setLayoutCancelling] = useState(false);
+  const [layoutRunOpen, setLayoutRunOpen] = useState(false);
+  const [activeLayoutBlockId, setActiveLayoutBlockId] = useState<string | null>(null);
+  const layoutCacheReq = useRef(0);
+  const layoutHighlightTimer = useRef<number | undefined>(undefined);
   // ── 对照面板全文翻译 ──
   // 显示模式持久化在 localStorage（译文本体在后端 SQLite 缓存里）。
   const [transMode, setTransMode] = useState<CompareDisplayMode>(
@@ -124,6 +134,10 @@ function ReaderView({ paperId }: { paperId: string }) {
   );
   const [translations, setTranslations] = useState<Record<number, string>>({});
   const [transErrors, setTransErrors] = useState<Record<number, string>>({});
+  const [layoutTranslations, setLayoutTranslations] = useState<Record<string, string>>({});
+  const [layoutTransErrors, setLayoutTransErrors] = useState<Record<string, string>>({});
+  const layoutTransUnlistenRef = useRef<(() => void) | null>(null);
+  const layoutTransRequestId = `layout-${paperId}`;
   const [transRunning, setTransRunning] = useState(false);
   const [transProgress, setTransProgress] = useState<{ done: number; total: number } | null>(null);
   const transUnlistenRef = useRef<(() => void) | null>(null);
@@ -309,6 +323,189 @@ function ReaderView({ paperId }: { paperId: string }) {
       .catch((e) => setCompareError(String(e)));
   }, [panel, paperId, compareParagraphs, compareError]);
 
+  // Highlights are mode-specific. Switching views must clear the previous
+  // mode's anchor/overlay so an orange HTML paragraph box cannot sit next to a
+  // blue Markdown block box.
+  useEffect(() => {
+    setHighlightTarget(null);
+    if (compareView === 'layout') {
+      setActiveParagraph(null);
+    } else {
+      setActiveLayoutBlockId(null);
+    }
+  }, [compareView]);
+
+  // Load the cached AI layout when the optional Markdown view is selected.
+  // Dependencies intentionally exclude `layout`: setting the loaded layout must
+  // not re-run this effect and cancel its own timeout.
+  useEffect(() => {
+    if (panel !== 'compare' || compareView !== 'layout') return;
+    const request = ++layoutCacheReq.current;
+    let timer: number | undefined;
+    setLayoutLoading(true);
+    setLayoutError(null);
+    const timeout = new Promise<never>((_, reject) => {
+      timer = window.setTimeout(() => reject(new Error('读取缓存超时（3 秒）')), 3000);
+    });
+    Promise.race([paperLayoutGet(paperId), timeout])
+      .then((value) => {
+        if (layoutCacheReq.current === request) setLayout(value);
+      })
+      .catch((e) => {
+        if (layoutCacheReq.current === request) {
+          setLayoutError(String(e).replace(/^Error:\s*/, ''));
+        }
+      })
+      .finally(() => {
+        if (timer !== undefined) window.clearTimeout(timer);
+        if (layoutCacheReq.current === request) setLayoutLoading(false);
+      });
+    return () => {
+      if (layoutCacheReq.current === request) layoutCacheReq.current += 1;
+      if (timer !== undefined) window.clearTimeout(timer);
+      setLayoutLoading(false);
+    };
+  }, [panel, compareView, paperId]);
+
+  // The backend emits one event after each page; append it immediately so the
+  // Markdown pane can render while later pages are still being generated.
+  useEffect(() => {
+    let disposed = false;
+    let unlisten: (() => void) | undefined;
+    let unlistenStart: (() => void) | undefined;
+    void listen<PaperLayoutStartEvent>('paper:layout-start', (event) => {
+      const e = event.payload;
+      if (e.paper_id !== paperId) return;
+      setLayoutRun({ model: e.model, total: e.total, startedAt: Date.now() });
+      setLayoutProgress({ done: 0, total: e.total });
+    }).then((un) => {
+      if (disposed) un();
+      else unlistenStart = un;
+    });
+    let unlistenStream: (() => void) | undefined;
+    void listen<PaperLayoutStreamEvent>('paper:layout-stream', (event) => {
+      const e = event.payload;
+      if (e.paper_id !== paperId) return;
+      setLayoutStreams((prev) => {
+        const current = prev[e.page] ?? { reasoning: '', content: '', kind: '', elapsedMs: 0 };
+        return {
+          ...prev,
+          [e.page]: {
+            reasoning: e.kind === 'reasoning-delta' ? current.reasoning + e.delta : current.reasoning,
+            content: e.kind === 'content-delta' ? current.content + e.delta : current.content,
+            kind: e.kind,
+            elapsedMs: e.elapsed_ms || current.elapsedMs,
+          },
+        };
+      });
+    }).then((un) => {
+      if (disposed) un();
+      else unlistenStream = un;
+    });
+    void listen<PaperLayoutPageEvent>('paper:layout-page', (event) => {
+      const e = event.payload;
+      if (e.paper_id !== paperId) return;
+      setLayout((prev) => {
+        const base: PaperLayout = prev ?? {
+          paper_id: e.paper_id,
+          model: e.model,
+          prompt_version: e.prompt_version,
+          frontmatter: {},
+          pages: [],
+        };
+        const pages = [...base.pages.filter((p) => p.page !== e.layout.page), e.layout]
+          .sort((a, b) => a.page - b.page);
+        return {
+          ...base,
+          model: e.model || base.model,
+          prompt_version: e.prompt_version || base.prompt_version,
+          frontmatter: { ...base.frontmatter, ...e.frontmatter },
+          pages,
+          complete: false,
+        };
+      });
+      setLayoutProgress({ done: e.done, total: e.total });
+    }).then((un) => {
+      if (disposed) un();
+      else unlisten = un;
+    });
+    return () => {
+      disposed = true;
+      unlisten?.();
+      unlistenStart?.();
+      unlistenStream?.();
+    };
+  }, [paperId]);
+
+  const handleGenerateLayout = useCallback(async () => {
+    const resume = !!layout && layout.complete !== true;
+    setLayoutGenerating(true);
+    setLayoutCancelling(false);
+    setLayoutError(null);
+    setLayoutProgress({ done: 0, total: 0 });
+    setLayoutRun(null);
+    setLayoutStreams({});
+    setLayoutRunOpen(true);
+    setActiveLayoutBlockId(null);
+    try {
+      const value = await paperLayoutGenerate(paperId, !resume);
+      setLayout(value);
+    } catch (e) {
+      const msg = String(e).replace(/^Error:\s*/, '');
+      setLayoutError(msg.toLowerCase().includes('cancelled') ? '已中止，已生成页面已保留' : msg);
+    } finally {
+      setLayoutGenerating(false);
+      setLayoutCancelling(false);
+    }
+  }, [paperId, layout]);
+
+  const handleCancelLayout = useCallback(async () => {
+    setLayoutCancelling(true);
+    setLayout((prev) => (prev ? { ...prev, complete: false } : prev));
+    try {
+      await paperLayoutCancel(paperId);
+    } catch (e) {
+      setLayoutError(String(e).replace(/^Error:\s*/, ''));
+      setLayoutCancelling(false);
+    }
+  }, [paperId]);
+
+  const handleLayoutBlockClick = useCallback((block: PaperLayoutBlock, width: number, height: number) => {
+    setActiveLayoutBlockId(block.id);
+    const rects = (block.parts.length ? block.parts : [block.bbox]).map(([x0, y0, x1, y1]) => ({
+      xRatio: (x0 + x1) / 2 / width,
+      yRatio: 1 - (y0 + y1) / 2 / height,
+      widthRatio: (x1 - x0) / width,
+      heightRatio: (y1 - y0) / height,
+    }));
+    const paint = () => setHighlightTarget([{ pageIndex: block.page, rects }]);
+    paint();
+    pdfViewerRef.current?.scrollToAnchor(block.page, Math.max(...block.bbox.slice(1)), { align: 'center' });
+    if (layoutHighlightTimer.current !== undefined) window.clearTimeout(layoutHighlightTimer.current);
+    // The target page may still be mounting/rendering when the first paint is
+    // requested; re-apply once after the scroll settles.
+    layoutHighlightTimer.current = window.setTimeout(paint, 220);
+  }, []);
+
+  const handleLayoutFieldClick = useCallback((
+    _field: string,
+    bbox: [number, number, number, number] | null,
+    page: number,
+    width: number,
+    height: number,
+  ) => {
+    if (!bbox || !width || !height) return;
+    const [x0, y0, x1, y1] = bbox;
+    const rect = {
+      xRatio: (x0 + x1) / 2 / width,
+      yRatio: 1 - (y0 + y1) / 2 / height,
+      widthRatio: (x1 - x0) / width,
+      heightRatio: (y1 - y0) / height,
+    };
+    setHighlightTarget([{ pageIndex: page, rects: [rect] }]);
+    pdfViewerRef.current?.scrollToAnchor(page, y1, { align: 'center' });
+  }, []);
+
   // ── 对照面板全文翻译 ──
   useEffect(() => {
     localStorage.setItem('siku.reader.compareMode', transMode);
@@ -319,6 +516,8 @@ function ReaderView({ paperId }: { paperId: string }) {
     transWarmedRef.current = false;
     setTranslations({});
     setTransErrors({});
+    setLayoutTranslations({});
+    setLayoutTransErrors({});
   }, [translateTargetLang]);
 
   // 译文/双语模式下先从本地缓存预热，不触发任何模型调用。
@@ -343,7 +542,10 @@ function ReaderView({ paperId }: { paperId: string }) {
   }, [panel, compareParagraphs, transMode, translateTargetLang]);
 
   // 离开页面（含切换论文）时摘掉批次事件监听；后台批次继续跑完落缓存。
-  useEffect(() => () => transUnlistenRef.current?.(), []);
+  useEffect(() => () => {
+    transUnlistenRef.current?.();
+    layoutTransUnlistenRef.current?.();
+  }, []);
 
   const handleTranslateAll = async () => {
     if (!compareParagraphs) return;
@@ -401,6 +603,120 @@ function ReaderView({ paperId }: { paperId: string }) {
     }
   };
 
+  const layoutTranslationItems = useMemo(() => {
+    if (!layout) return [] as { id: string; text: string }[];
+    const skip = new Set(['code', 'formula', 'figure', 'table', 'metadata', 'page-header', 'page-footer']);
+    const items = layout.pages.flatMap((page) =>
+      page.blocks
+        .filter((b) => b.visible && !skip.has(b.type) && b.source_text.trim().length > 0)
+        .map((b) => ({ id: b.id, text: b.source_text })),
+    );
+    const title = layout.frontmatter.title?.raw?.trim();
+    if (title) items.unshift({ id: '__title__', text: title });
+    return items;
+  }, [layout]);
+
+  // 译文/双语模式下预热 Markdown block 的本地缓存，不调用模型。
+  useEffect(() => {
+    if (panel !== 'compare' || compareView !== 'layout' || transMode === 'orig' || layoutTranslationItems.length === 0) return;
+    let stale = false;
+    translationLookupCached(
+      layoutTranslationItems.map((item) => item.text),
+      translateTargetLang,
+    )
+      .then((cached) => {
+        if (stale) return;
+        const next: Record<string, string> = {};
+        cached.forEach((t, i) => {
+          if (t != null) next[layoutTranslationItems[i].id] = t;
+        });
+        setLayoutTranslations((prev) => ({ ...prev, ...next }));
+      })
+      .catch(() => {});
+    return () => { stale = true; };
+  }, [panel, compareView, transMode, translateTargetLang, layoutTranslationItems]);
+
+  const handleTranslateLayout = async () => {
+    if (!layout) return;
+    if (transRunning) {
+      void translationCancelBatch(layoutTransRequestId);
+      return;
+    }
+    const items = layoutTranslationItems;
+    if (items.length === 0) return;
+    let known = layoutTranslations;
+    const missingNow = items.filter((item) => known[item.id] == null);
+    if (missingNow.length === 0) {
+      if (transMode === 'orig') setTransMode('bilingual');
+      return;
+    }
+    const cached = await translationLookupCached(items.map((item) => item.text), translateTargetLang).catch(() => []);
+    if (cached.some((v) => v != null)) {
+      const next: Record<string, string> = { ...known };
+      cached.forEach((t, i) => { if (t != null) next[items[i].id] = t; });
+      setLayoutTranslations(next);
+      known = next;
+    }
+    const missing = items.filter((item) => known[item.id] == null);
+    if (missing.length === 0) {
+      if (transMode === 'orig') setTransMode('bilingual');
+      return;
+    }
+    const ok = await confirm(
+      `将对 ${missing.length} 个 Markdown 条目调用模型（共 ${items.length} 条），结果缓存在本地。是否继续？`,
+      'Markdown 翻译',
+    );
+    if (!ok) return;
+
+    const texts = items.map((item) => item.text);
+    setTransRunning(true);
+    setLayoutTransErrors({});
+    setTransProgress({ done: items.length - missing.length, total: items.length });
+    const unlisten = await listen<TranslationBatchEvent>('translation:batch-event', (event) => {
+      const e = event.payload;
+      if (e.request_id !== layoutTransRequestId) return;
+      if ((e.type === 'item' || e.type === 'item-error') && e.index != null) {
+        const item = items[e.index];
+        if (!item) return;
+        if (e.type === 'item') {
+          setLayoutTranslations((prev) => ({ ...prev, [item.id]: e.content ?? '' }));
+        } else {
+          setLayoutTransErrors((prev) => ({ ...prev, [item.id]: e.content ?? '翻译失败' }));
+        }
+        setTransProgress((p) => (p ? { ...p, done: p.done + 1 } : p));
+      } else if (e.type === 'done') {
+        setTransRunning(false);
+        setTransProgress(null);
+      }
+    });
+    layoutTransUnlistenRef.current = unlisten;
+    if (transMode === 'orig') setTransMode('bilingual');
+    try {
+      await translationTranslateBatch(texts, translateTargetLang, layoutTransRequestId);
+    } catch (err) {
+      await alert(`Markdown 翻译失败: ${err}`, { title: 'Markdown 翻译', kind: 'error' });
+    } finally {
+      setTransRunning(false);
+      setTransProgress(null);
+      layoutTransUnlistenRef.current?.();
+      layoutTransUnlistenRef.current = null;
+    }
+  };
+
+  const handleRetryLayoutBlock = async (block: PaperLayoutBlock) => {
+    setLayoutTransErrors((prev) => {
+      const next = { ...prev };
+      delete next[block.id];
+      return next;
+    });
+    try {
+      const text = await translateText(block.source_text, null, translateTargetLang);
+      setLayoutTranslations((prev) => ({ ...prev, [block.id]: text }));
+    } catch (err) {
+      setLayoutTransErrors((prev) => ({ ...prev, [block.id]: String(err) }));
+    }
+  };
+
   // 单段重试：走非流式 translate_text（同样命中/写入后端缓存）。
   const handleRetryParagraph = async (index: number) => {
     const p = compareParagraphs?.[index];
@@ -421,8 +737,6 @@ function ReaderView({ paperId }: { paperId: string }) {
   // Markdown → PDF: land on the clicked paragraph (and line) and mark it as the
   // active block on both sides.
   const handleParagraphClick = async (index: number, p: PaperParagraph) => {
-    stickyRef.current = { para: index, until: Date.now() + STICKY_MS };
-    setPdfDrivenSync(false);
     setActiveParagraph(index);
     // The anchor highlight below marks exactly what was clicked; drop any older
     // snippet emphasis so two boxes never fight over the same area.
@@ -458,6 +772,38 @@ function ReaderView({ paperId }: { paperId: string }) {
     return m;
   }, [compareParagraphs]);
 
+  const layoutBlocksByPage = useMemo(() => {
+    const m = new Map<number, { id: string; parts: [number, number, number, number][] }[]>();
+    layout?.pages.forEach((page) => {
+      const blocks = page.blocks
+        .filter((b) => b.visible && b.parts.length > 0)
+        .map((b) => ({ id: b.id, parts: b.parts }));
+      m.set(page.page, blocks);
+    });
+    return m;
+  }, [layout]);
+
+  const layoutBlockAtPoint = useCallback(
+    (pageNum: number, pdfX: number, pdfY: number): string | null => {
+      const blocks = layoutBlocksByPage.get(pageNum);
+      if (!blocks) return null;
+      let best: { id: string; dist: number } | null = null;
+      for (const block of blocks) {
+        for (const [x0, y0, x1, y1] of block.parts) {
+          if (pdfX >= x0 - 4 && pdfX <= x1 + 4 && pdfY >= y0 - 4 && pdfY <= y1 + 4) {
+            return block.id;
+          }
+          if (y0 <= pdfY) {
+            const dist = pdfY - y0;
+            if (!best || dist < best.dist) best = { id: block.id, dist };
+          }
+        }
+      }
+      return best?.id ?? null;
+    },
+    [layoutBlocksByPage],
+  );
+
   const paragraphAtPoint = useCallback(
     (pageNum: number, pdfY: number, pdfX?: number): number | null => {
       const onPage = anchoredByPage.get(pageNum);
@@ -480,58 +826,36 @@ function ReaderView({ paperId }: { paperId: string }) {
   );
 
   const handlePagePointClick = (pageNum: number, pdfX: number, pdfY: number) => {
+    if (panel === 'compare' && compareView === 'layout' && layout) {
+      const id = layoutBlockAtPoint(pageNum, pdfX, pdfY);
+      if (!id) return;
+      setActiveLayoutBlockId(id);
+      const page = layout.pages.find((p) => p.page === pageNum);
+      const block = page?.blocks.find((b) => b.id === id);
+      if (page && block) {
+        const rects = (block.parts.length ? block.parts : [block.bbox]).map(([x0, y0, x1, y1]) => ({
+          xRatio: (x0 + x1) / 2 / page.width,
+          yRatio: 1 - (y0 + y1) / 2 / page.height,
+          widthRatio: (x1 - x0) / page.width,
+          heightRatio: (y1 - y0) / page.height,
+        }));
+        setHighlightTarget([{ pageIndex: page.page, rects }]);
+      }
+      return;
+    }
     if (panel !== 'compare' || !compareParagraphs) return;
     const idx = paragraphAtPoint(pageNum, pdfY, pdfX);
     if (idx == null) return;
-    stickyRef.current = { para: idx, until: Date.now() + STICKY_MS };
-    syncSourceRef.current = { source: 'pdf', at: Date.now() };
-    setPdfDrivenSync(true);
     setActiveParagraph(idx);
   };
 
   /** PDF scrolled: move the text pane to the line under the viewport top. */
-  const handleViewportAnchor = useCallback(
-    ({ page, pdfY }: { page: number; pdfY: number }) => {
-      if (!syncScroll || panel !== 'compare' || anchoredByPage.size === 0) return;
-      const sticky = stickyRef.current;
-      if (sticky && Date.now() < sticky.until) return;
-      const lock = syncSourceRef.current;
-      if (lock && lock.source === 'text' && Date.now() - lock.at < SYNC_LOCK_MS) return;
-      syncSourceRef.current = { source: 'pdf', at: Date.now() };
-      const idx = paragraphAtPoint(page, pdfY);
-      if (idx == null) return;
-      setPdfDrivenSync(true);
-      setActiveParagraph((cur) => (cur === idx ? cur : idx));
-    },
-    [syncScroll, panel, anchoredByPage, paragraphAtPoint],
-  );
-
-  /** Text pane scrolled: align the PDF with the paragraph at the top of the pane. */
-  const handleVisibleParagraph = useCallback(
-    (index: number, p: PaperParagraph) => {
-      if (!syncScroll || panel !== 'compare') return;
-      const sticky = stickyRef.current;
-      if (sticky && Date.now() < sticky.until) return;
-      const lock = syncSourceRef.current;
-      if (lock && lock.source === 'pdf' && Date.now() - lock.at < SYNC_LOCK_MS) return;
-      syncSourceRef.current = { source: 'text', at: Date.now() };
-      setPdfDrivenSync(false);
-      setActiveParagraph((cur) => (cur === index ? cur : index));
-      // y-up bbox: y1 is the top edge, i.e. what should sit at the viewport top.
-      if (!p.bbox) return;
-      pdfViewerRef.current?.scrollToAnchor(p.page, Math.max(p.bbox[1], p.bbox[3]), {
-        align: 'top',
-      });
-    },
-    [syncScroll, panel],
-  );
-
   /** The paragraph the text pane is showing, marked on the PDF. */
   const anchorHighlight = useMemo(() => {
-    if (panel !== 'compare' || activeParagraph == null || !compareParagraphs) return null;
+    if (panel !== 'compare' || compareView !== 'text' || activeParagraph == null || !compareParagraphs) return null;
     const p = compareParagraphs[activeParagraph];
     return p?.bbox ? { page: p.page, bbox: p.bbox } : null;
-  }, [panel, activeParagraph, compareParagraphs]);
+  }, [panel, compareView, activeParagraph, compareParagraphs]);
 
   const pdfViewerRef = useRef<PdfViewerHandle>(null);
   const addSnippet = useSnippetStore((s) => s.addSnippet);
@@ -545,7 +869,6 @@ function ReaderView({ paperId }: { paperId: string }) {
   useEffect(() => {
     if (!evidenceReq || evidenceReq.paperId !== paperId || !pdfDoc) return;
     // The evidence reveal is deliberate: let the panes follow it.
-    stickyRef.current = null;
     let cancelled = false;
     (async () => {
       const hit = await pdfViewerRef.current?.locateQuote(evidenceReq.page ?? 1, evidenceReq.exact);
@@ -1049,61 +1372,6 @@ function ReaderView({ paperId }: { paperId: string }) {
           <Columns2 size={13} />
           对照
         </button>
-        {panel === 'compare' && (
-          <button
-            onClick={() => setSyncScroll((v) => !v)}
-            title={
-              syncScroll
-                ? '同步滚动：两侧互相跟随（点击可关闭，单独滚动一侧）'
-                : '已关闭同步滚动：两侧独立滚动'
-            }
-            className={`flex items-center gap-1 px-2 py-0.5 rounded text-xs transition-colors ${
-              syncScroll ? 'bg-primary/10 text-primary' : 'text-text-secondary hover:bg-surface-hover'
-            }`}
-          >
-            <Link2 size={13} />
-            同步
-          </button>
-        )}
-        {panel === 'compare' && (
-          <>
-            <button
-              onClick={handleTranslateAll}
-              disabled={!compareParagraphs}
-              title={
-                transRunning
-                  ? '取消全文翻译（已完成的段落会保留在缓存中）'
-                  : '翻译全部段落，结果缓存在本地'
-              }
-              className={`flex items-center gap-1 px-2 py-0.5 rounded text-xs transition-colors ${
-                transRunning
-                  ? 'bg-primary/10 text-primary'
-                  : 'text-text-secondary hover:bg-surface-hover disabled:opacity-40'
-              }`}
-            >
-              {transRunning ? <Loader2 size={13} className="animate-spin" /> : <Languages size={13} />}
-              {transRunning && transProgress
-                ? `${transProgress.done}/${transProgress.total}`
-                : '翻译'}
-            </button>
-            <div className="flex items-center rounded border border-surface-hover overflow-hidden text-xs">
-              {(['orig', 'bilingual', 'trans'] as const).map((m) => (
-                <button
-                  key={m}
-                  onClick={() => setTransMode(m)}
-                  className={`px-1.5 py-0.5 transition-colors ${
-                    transMode === m
-                      ? 'bg-primary/10 text-primary'
-                      : 'text-text-secondary hover:bg-surface-hover'
-                  }`}
-                >
-                  {m === 'orig' ? '原文' : m === 'bilingual' ? '双语' : '译文'}
-                </button>
-              ))}
-            </div>
-          </>
-        )}
-
         {/* Drawing tools */}
         <div className="flex items-center gap-0.5">
           <button
@@ -1269,7 +1537,6 @@ function ReaderView({ paperId }: { paperId: string }) {
                   initialPage={savedReaderState.page}
                   initialZoom={savedReaderState.zoom}
                   onPageChange={setCurrentPage}
-                  onViewportAnchor={handleViewportAnchor}
                   anchorHighlight={anchorHighlight}
                   onTotalPages={setTotalPages}
                   onZoomChange={setDisplayZoom}
@@ -1374,7 +1641,53 @@ function ReaderView({ paperId }: { paperId: string }) {
               className="w-px shrink-0 bg-surface-hover/30 hover:bg-primary/50 active:bg-primary cursor-col-resize transition-colors"
               style={{ userSelect: 'none' }}
             />
-            <div className="shrink-0" style={{ width: panelWidth }}>
+            <div className="shrink-0 relative" style={{ width: panelWidth }}>
+              {panel === 'compare' && (
+                <div className="flex shrink-0 flex-wrap items-center gap-2 border-b border-surface-hover px-3 py-1.5">
+                  <div className="flex items-center overflow-hidden rounded border border-surface-hover text-xs">
+                    <button
+                      onClick={() => setCompareView('text')}
+                      className={`px-2 py-0.5 ${compareView === 'text' ? 'bg-primary/10 text-primary' : 'text-text-secondary hover:bg-surface-hover'}`}
+                    >
+                      HTML
+                    </button>
+                    <button
+                      onClick={() => setCompareView('layout')}
+                      className={`flex items-center gap-1 px-2 py-0.5 ${compareView === 'layout' ? 'bg-primary/10 text-primary' : 'text-text-secondary hover:bg-surface-hover'}`}
+                    >
+                      <Sparkles size={11} /> Markdown
+                    </button>
+                  </div>
+                  <button
+                    onClick={compareView === 'layout' ? handleTranslateLayout : handleTranslateAll}
+                    disabled={compareView === 'layout' ? !layout : !compareParagraphs}
+                    className={`flex items-center gap-1 rounded px-2 py-0.5 text-xs ${transRunning ? 'bg-primary/10 text-primary' : 'text-text-secondary hover:bg-surface-hover disabled:opacity-40'}`}
+                    title={transRunning ? '取消翻译（已完成结果会保留在缓存）' : '翻译当前视图，结果缓存到本地'}
+                  >
+                    {transRunning ? <Loader2 size={13} className="animate-spin" /> : <Languages size={13} />}
+                    {transRunning && transProgress ? `${transProgress.done}/${transProgress.total}` : '翻译'}
+                  </button>
+                  <div className="flex items-center overflow-hidden rounded border border-surface-hover text-xs">
+                    {(['orig', 'bilingual', 'trans'] as const).map((m) => (
+                      <button
+                        key={m}
+                        onClick={() => setTransMode(m)}
+                        className={`px-1.5 py-0.5 ${transMode === m ? 'bg-primary/10 text-primary' : 'text-text-secondary hover:bg-surface-hover'}`}
+                      >
+                        {m === 'orig' ? '原文' : m === 'bilingual' ? '双语' : '译文'}
+                      </button>
+                    ))}
+                  </div>
+                  {compareView === 'layout' && (
+                    <button
+                      onClick={() => setLayoutRunOpen((v) => !v)}
+                      className="rounded border border-surface-hover px-2 py-0.5 text-xs text-text-secondary hover:text-primary"
+                    >
+                      运行详情
+                    </button>
+                  )}
+                </div>
+              )}
               {panel === 'zhisi' ? (
                 <SnippetPanel
                   paperId={paperId}
@@ -1382,7 +1695,26 @@ function ReaderView({ paperId }: { paperId: string }) {
                   onJumpToSnippet={handleJumpToSnippet}
                 />
               ) : panel === 'compare' ? (
-                compareError ? (
+                compareView === 'layout' ? (
+                  <LayoutComparePanel
+                    layout={layout}
+                    generating={layoutGenerating}
+                    loading={layoutLoading && !layout}
+                    error={layoutError}
+                    onGenerate={handleGenerateLayout}
+                    onCancel={handleCancelLayout}
+                    cancelling={layoutCancelling}
+                    progress={layoutProgress}
+                    onShowRun={() => setLayoutRunOpen(true)}
+                    activeBlockId={activeLayoutBlockId}
+                    displayMode={transMode}
+                    translations={layoutTranslations}
+                    translationErrors={layoutTransErrors}
+                    onRetryBlock={handleRetryLayoutBlock}
+                    onBlockClick={handleLayoutBlockClick}
+                    onFieldClick={handleLayoutFieldClick}
+                  />
+                ) : compareError ? (
                   <div className="flex items-center justify-center h-full px-4 text-center text-xs text-red-400">
                     {compareError}
                   </div>
@@ -1392,9 +1724,7 @@ function ReaderView({ paperId }: { paperId: string }) {
                     currentPage={currentPage}
                     activeIndex={activeParagraph}
                     onParagraphClick={handleParagraphClick}
-                    followingPdf={syncScroll && pdfDrivenSync}
-                    followPage={!syncScroll}
-                    onVisibleParagraph={handleVisibleParagraph}
+                    followPage={false}
                     displayMode={transMode}
                     translations={translations}
                     translationErrors={transErrors}
@@ -1403,6 +1733,18 @@ function ReaderView({ paperId }: { paperId: string }) {
                 )
               ) : (
                 <NotesTab paperId={paperId} />
+              )}
+              {panel === 'compare' && compareView === 'layout' && layoutRunOpen && (
+                <LayoutRunSidebar
+                  layout={layout}
+                  run={layoutRun}
+                  streams={layoutStreams}
+                  progress={layoutProgress}
+                  generating={layoutGenerating}
+                  cancelling={layoutCancelling}
+                  error={layoutError}
+                  onClose={() => setLayoutRunOpen(false)}
+                />
               )}
             </div>
           </>

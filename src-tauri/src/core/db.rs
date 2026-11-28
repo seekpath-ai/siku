@@ -637,10 +637,34 @@ async fn migrate_chunk_bigram_index(db: &Db) -> anyhow::Result<()> {
     Ok(())
 }
 
+async fn recover_layout_shadow_tables(db: &Db) -> anyhow::Result<()> {
+    // A previous non-atomic table rebuild could leave data in *_new while
+    // the canonical table was recreated empty. Recover it before checking
+    // schemas so a startup interruption cannot silently lose AI layouts.
+    let mut tx = db.begin().await?;
+    let has_layouts_new: Option<(i64,)> = sqlx::query_as(
+        "SELECT count(*) FROM sqlite_master WHERE type='table' AND name='paper_layouts_new'",
+    ).fetch_optional(&mut *tx).await?;
+    if has_layouts_new.map(|v| v.0).unwrap_or(0) > 0 {
+        sqlx::query("INSERT OR IGNORE INTO paper_layouts (paper_id,source_hash,model,prompt_version,layout_json,complete,total_pages,done_pages,frontmatter_json,updated_at,created_at) SELECT paper_id,source_hash,model,prompt_version,layout_json,complete,total_pages,done_pages,frontmatter_json,COALESCE(updated_at,''),created_at FROM paper_layouts_new").execute(&mut *tx).await?;
+        sqlx::query("DROP TABLE paper_layouts_new").execute(&mut *tx).await?;
+    }
+    let has_pages_new: Option<(i64,)> = sqlx::query_as(
+        "SELECT count(*) FROM sqlite_master WHERE type='table' AND name='paper_layout_pages_new'",
+    ).fetch_optional(&mut *tx).await?;
+    if has_pages_new.map(|v| v.0).unwrap_or(0) > 0 {
+        sqlx::query("INSERT OR IGNORE INTO paper_layout_pages (paper_id,page,status,page_json,diagnostics_json,request_json,origin,updated_at) SELECT paper_id,page,status,page_json,diagnostics_json,request_json,origin,COALESCE(updated_at,'') FROM paper_layout_pages_new").execute(&mut *tx).await?;
+        sqlx::query("DROP TABLE paper_layout_pages_new").execute(&mut *tx).await?;
+    }
+    tx.commit().await?;
+    Ok(())
+}
+
 async fn migrate_layout_tables_for_crr(db: &Db) -> anyhow::Result<()> {
+    let mut tx = db.begin().await?;
     let layouts_sql: Option<(String,)> = sqlx::query_as(
         "SELECT sql FROM sqlite_master WHERE type='table' AND name='paper_layouts'",
-    ).fetch_optional(db).await?;
+    ).fetch_optional(&mut *tx).await?;
     if let Some((sql,)) = layouts_sql {
         if !sql.contains("created_at TEXT NOT NULL DEFAULT ''") {
             sqlx::query("CREATE TABLE paper_layouts_new (
@@ -655,16 +679,16 @@ async fn migrate_layout_tables_for_crr(db: &Db) -> anyhow::Result<()> {
                 frontmatter_json TEXT NOT NULL DEFAULT '{}',
                 updated_at TEXT DEFAULT '',
                 created_at TEXT NOT NULL DEFAULT ''
-            )").execute(db).await?;
+            )").execute(&mut *tx).await?;
             sqlx::query("INSERT INTO paper_layouts_new (paper_id,source_hash,model,prompt_version,layout_json,complete,total_pages,done_pages,frontmatter_json,updated_at,created_at)
-                SELECT paper_id,source_hash,model,prompt_version,layout_json,complete,total_pages,done_pages,frontmatter_json,COALESCE(updated_at,''),created_at FROM paper_layouts").execute(db).await?;
-            sqlx::query("DROP TABLE paper_layouts").execute(db).await?;
-            sqlx::query("ALTER TABLE paper_layouts_new RENAME TO paper_layouts").execute(db).await?;
+                SELECT paper_id,source_hash,model,prompt_version,layout_json,complete,total_pages,done_pages,frontmatter_json,COALESCE(updated_at,''),created_at FROM paper_layouts").execute(&mut *tx).await?;
+            sqlx::query("DROP TABLE paper_layouts").execute(&mut *tx).await?;
+            sqlx::query("ALTER TABLE paper_layouts_new RENAME TO paper_layouts").execute(&mut *tx).await?;
         }
     }
     let pages_sql: Option<(String,)> = sqlx::query_as(
         "SELECT sql FROM sqlite_master WHERE type='table' AND name='paper_layout_pages'",
-    ).fetch_optional(db).await?;
+    ).fetch_optional(&mut *tx).await?;
     if let Some((sql,)) = pages_sql {
         if !sql.contains("updated_at TEXT NOT NULL DEFAULT ''") {
             sqlx::query("CREATE TABLE paper_layout_pages_new (
@@ -677,14 +701,15 @@ async fn migrate_layout_tables_for_crr(db: &Db) -> anyhow::Result<()> {
                 origin TEXT NOT NULL DEFAULT 'local-model',
                 updated_at TEXT NOT NULL DEFAULT '',
                 PRIMARY KEY (paper_id, page)
-            )").execute(db).await?;
+            )").execute(&mut *tx).await?;
             sqlx::query("INSERT INTO paper_layout_pages_new (paper_id,page,status,page_json,diagnostics_json,request_json,origin,updated_at)
-                SELECT paper_id,page,status,page_json,diagnostics_json,request_json,origin,COALESCE(updated_at,'') FROM paper_layout_pages").execute(db).await?;
-            sqlx::query("DROP TABLE paper_layout_pages").execute(db).await?;
-            sqlx::query("ALTER TABLE paper_layout_pages_new RENAME TO paper_layout_pages").execute(db).await?;
-            sqlx::query("CREATE INDEX IF NOT EXISTS idx_paper_layout_pages_paper ON paper_layout_pages(paper_id, page)").execute(db).await?;
+                SELECT paper_id,page,status,page_json,diagnostics_json,request_json,origin,COALESCE(updated_at,'') FROM paper_layout_pages").execute(&mut *tx).await?;
+            sqlx::query("DROP TABLE paper_layout_pages").execute(&mut *tx).await?;
+            sqlx::query("ALTER TABLE paper_layout_pages_new RENAME TO paper_layout_pages").execute(&mut *tx).await?;
+            sqlx::query("CREATE INDEX IF NOT EXISTS idx_paper_layout_pages_paper ON paper_layout_pages(paper_id, page)").execute(&mut *tx).await?;
         }
     }
+    tx.commit().await?;
     Ok(())
 }
 
@@ -2077,6 +2102,7 @@ pub async fn init(app_handle: &tauri::AppHandle) -> anyhow::Result<Db> {
     // the final table schemas. If columns are added after registration, the
     // triggers become stale and UPDATEs fail with "expected N values, got M".
     register_crr_tables(&db, CORE_SYNC_TABLES).await?;
+    recover_layout_shadow_tables(&db).await?;
     migrate_layout_tables_for_crr(&db).await?;
 
     // Provision (or converge) the system "我的图书馆" folder for the default

@@ -302,7 +302,13 @@ pub async fn paper_layout_page(
                 }
             }
             resolve_block_assets(&mut result, &state.app_data_dir);
-            hydrate_missing_assets(&state, &id, &mut result).await?;
+            // Asset hydration is best-effort: a missing/remote PDF or a bad
+            // crop must not make the whole page cache unreadable, otherwise
+            // the UI falls back to "开始生成 AI 版式" even though the layout
+            // exists.
+            if let Err(e) = hydrate_missing_assets(&state, &id, &mut result).await {
+                tracing::warn!(paper_id = %id, page = page, error = %e, "layout asset hydration failed");
+            }
             Ok(Some(result))
         }
         None => Ok(None),

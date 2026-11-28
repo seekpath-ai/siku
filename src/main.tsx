@@ -3,7 +3,7 @@ import ReactDOM from 'react-dom/client';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { RouterProvider, createRouter } from '@tanstack/react-router';
 import { routeTree } from './routes/routeTree';
-import { settingsGetAll, settingsSet, isBackendNotReadyError } from './lib/tauri';
+import { appReady, settingsGetAll, settingsSet, isBackendNotReadyError } from './lib/tauri';
 import { openNoteTab } from './lib/openNote';
 import { installExternalLinkGuard } from './lib/externalLinks';
 import { OnboardingWizard } from './components/layout/OnboardingWizard';
@@ -174,7 +174,17 @@ function App() {
       }
       for (let attempt = 0; !cancelled && hasBackend; attempt++) {
         try {
-          const entries = await settingsGetAll();
+          // `settings_get_all` requires AppState. Use a state-free readiness
+          // probe first so the window does not hammer the command while DB
+          // migrations are still running.
+          if (!(await appReady())) {
+            await new Promise((r) => setTimeout(r, attempt < 40 ? 250 : 1000));
+            continue;
+          }
+          const entries = await Promise.race([
+            settingsGetAll(),
+            new Promise<never>((_, reject) => setTimeout(() => reject(new Error('settings_get_all timed out')), 5000)),
+          ]);
           onboardingCompletedInDb = entries.some((e) => e.key === ONBOARDING_KEY && e.value === '1');
           break;
         } catch {

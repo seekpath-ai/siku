@@ -167,6 +167,15 @@ fn try_finish_startup(app: &tauri::AppHandle) {
     }
 }
 
+/// Lightweight readiness probe for the webview bootstrap. This deliberately
+/// does not take `State<AppState>`: the frontend needs a command that is safe
+/// to call before `AppState` is managed, otherwise `settings_get_all` is used
+/// as a readiness probe and returns `state not managed` until DB init ends.
+#[tauri::command]
+fn app_ready(app: tauri::AppHandle) -> bool {
+    app.try_state::<AppState>().is_some()
+}
+
 #[tauri::command]
 async fn set_complete(app: tauri::AppHandle) -> Result<(), String> {
     if let Some(state) = app.try_state::<Mutex<SetupState>>() {
@@ -1244,6 +1253,7 @@ pub fn run() {
             commands::sync::stop_local_session,
             commands::sync::stop_cloud_session,
             // Startup
+            app_ready,
             set_complete,
         ])
         .build(tauri::generate_context!())

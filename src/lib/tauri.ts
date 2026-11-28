@@ -567,9 +567,17 @@ export async function paperLayoutImportOutput(
 export async function paperLayoutGet(id: string): Promise<PaperLayout | null> {
   const summary = await paperLayoutSummary(id);
   if (!summary) return null;
-  const pages = (
-    await Promise.all(summary.pages.map((meta) => paperLayoutPage(id, meta.page)))
-  ).filter((page): page is PaperLayoutResultPage => page != null);
+  const settled = await Promise.allSettled(
+    summary.pages.map((meta) => paperLayoutPage(id, meta.page)),
+  );
+  const pages = settled
+    .filter((r): r is PromiseFulfilledResult<PaperLayoutResultPage | null> => r.status === 'fulfilled')
+    .map((r) => r.value)
+    .filter((page): page is PaperLayoutResultPage => page != null);
+  if (pages.length === 0 && summary.pages.length > 0) {
+    const failed = settled.find((r): r is PromiseRejectedResult => r.status === 'rejected');
+    if (failed) throw failed.reason;
+  }
   return {
     paper_id: summary.paper_id,
     model: summary.model,
@@ -1497,6 +1505,10 @@ export async function settingsGet(key: string): Promise<string | null> {
 
 export async function settingsSet(key: string, value: string): Promise<void> {
   return invoke<void>('settings_set', { key, value });
+}
+
+export async function appReady(): Promise<boolean> {
+  return invoke<boolean>('app_ready');
 }
 
 export async function settingsGetAll(): Promise<{ key: string; value: string; updated_at: string }[]> {

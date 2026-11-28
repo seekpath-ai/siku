@@ -483,6 +483,23 @@ export async function paperLayoutRequest(id: string, page: number): Promise<Pape
   return invoke<PaperLayoutRequest | null>('paper_layout_request', { id, page });
 }
 
+export async function paperLayoutExport(
+  id: string,
+  page: number,
+  kind: 'request' | 'response' | 'reasoning' | 'image' | 'diagnostics',
+  dest: string,
+): Promise<void> {
+  return invoke<void>('paper_layout_export', { id, page, kind, dest });
+}
+
+export async function paperLayoutExportBundle(id: string, page: number, dest: string): Promise<void> {
+  return invoke<void>('paper_layout_export_bundle', { id, page, dest });
+}
+
+export async function paperLayoutExportText(dest: string, content: string): Promise<void> {
+  return invoke<void>('paper_layout_export_text', { dest, content });
+}
+
 /** Summary first, then page rows; never loads the legacy whole-document blob. */
 export async function paperLayoutGet(id: string): Promise<PaperLayout | null> {
   const summary = await paperLayoutSummary(id);

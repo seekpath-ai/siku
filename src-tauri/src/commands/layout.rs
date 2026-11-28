@@ -518,3 +518,113 @@ pub async fn paper_layout_cancel(
     }
     Ok(())
 }
+
+fn artifact_dir(state: &crate::AppState, id: &str) -> std::path::PathBuf {
+    state.app_data_dir.join("layout_assets").join(id)
+}
+
+fn artifact_source(state: &crate::AppState, id: &str, page: u16, kind: &str) -> Option<std::path::PathBuf> {
+    let dir = artifact_dir(state, id);
+    let path = match kind {
+        "request" => dir.join(format!("request-{page:03}.json")),
+        "response" => dir.join(format!("response-{page:03}.txt")),
+        "reasoning" => dir.join(format!("reasoning-{page:03}.txt")),
+        "image" => dir.join(format!("page-{page:03}.png")),
+        _ => return None,
+    };
+    path.exists().then_some(path)
+}
+
+#[tauri::command]
+pub async fn paper_layout_export(
+    state: State<'_, crate::AppState>,
+    id: String,
+    page: u16,
+    kind: String,
+    dest: String,
+) -> Result<(), String> {
+    if kind == "diagnostics" {
+        let row: Option<(String,)> = sqlx::query_as(
+            "SELECT diagnostics_json FROM paper_layout_pages WHERE paper_id = ? AND page = ?",
+        )
+        .bind(&id)
+        .bind(page as i64)
+        .fetch_optional(&state.db)
+        .await
+        .map_err(|e| format!("db: {e}"))?;
+        let Some((json,)) = row else { return Err("该页没有诊断数据".into()); };
+        if let Some(parent) = std::path::Path::new(&dest).parent() {
+            std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+        }
+        return std::fs::write(&dest, json).map_err(|e| e.to_string());
+    }
+    let src = artifact_source(&state, &id, page, &kind)
+        .ok_or_else(|| format!("没有找到 {kind} 文件"))?;
+    if let Some(parent) = std::path::Path::new(&dest).parent() {
+        std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    }
+    std::fs::copy(&src, &dest).map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn paper_layout_export_bundle(
+    state: State<'_, crate::AppState>,
+    id: String,
+    page: u16,
+    dest: String,
+) -> Result<(), String> {
+    use std::io::Write as _;
+    use zip::write::SimpleFileOptions;
+    if let Some(parent) = std::path::Path::new(&dest).parent() {
+        std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    }
+    let file = std::fs::File::create(&dest).map_err(|e| e.to_string())?;
+    let mut zip = zip::ZipWriter::new(file);
+    let options = SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
+    let prefix = format!("page-{page:03}");
+    for (kind, name) in [
+        ("request", format!("{prefix}/request.json")),
+        ("response", format!("{prefix}/response.txt")),
+        ("reasoning", format!("{prefix}/reasoning.txt")),
+        ("image", format!("{prefix}/page.png")),
+    ] {
+        let Some(path) = artifact_source(&state, &id, page, kind) else { continue };
+        let bytes = std::fs::read(&path).map_err(|e| e.to_string())?;
+        zip.start_file(name, options).map_err(|e| e.to_string())?;
+        zip.write_all(&bytes).map_err(|e| e.to_string())?;
+    }
+    let diag: Option<(String, String)> = sqlx::query_as(
+        "SELECT status, diagnostics_json FROM paper_layout_pages WHERE paper_id = ? AND page = ?",
+    )
+    .bind(&id)
+    .bind(page as i64)
+    .fetch_optional(&state.db)
+    .await
+    .map_err(|e| format!("db: {e}"))?;
+    if let Some((status, diagnostics)) = diag {
+        zip.start_file(format!("{prefix}/diagnostics.json"), options).map_err(|e| e.to_string())?;
+        write!(zip, "{{\"status\":{},\"diagnostics\":{}}}", serde_json::to_string(&status).unwrap_or_default(), diagnostics)
+            .map_err(|e| e.to_string())?;
+    }
+    let manifest = serde_json::json!({
+        "paper_id": id,
+        "page": page,
+        "created_at": crate::core::time::now_iso(),
+        "prompt_version": PROMPT_VERSION,
+        "files": ["request.json", "response.txt", "reasoning.txt", "page.png", "diagnostics.json"],
+    });
+    zip.start_file(format!("{prefix}/manifest.json"), options).map_err(|e| e.to_string())?;
+    zip.write_all(serde_json::to_string_pretty(&manifest).unwrap_or_default().as_bytes())
+        .map_err(|e| e.to_string())?;
+    zip.finish().map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn paper_layout_export_text(dest: String, content: String) -> Result<(), String> {
+    if let Some(parent) = std::path::Path::new(&dest).parent() {
+        std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    }
+    std::fs::write(&dest, content).map_err(|e| e.to_string())
+}

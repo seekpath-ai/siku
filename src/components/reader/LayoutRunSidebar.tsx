@@ -1,26 +1,59 @@
 import { useState } from 'react';
 import { Loader2, RefreshCw, X } from 'lucide-react';
 import { convertFileSrc } from '@tauri-apps/api/core';
-import { paperLayoutRequest, type PaperLayout, type PaperLayoutRequest, type PaperLayoutResultPage } from '@/lib/tauri';
+import { paperLayoutExport, paperLayoutExportBundle, paperLayoutExportText, paperLayoutRequest, type PaperLayout, type PaperLayoutRequest, type PaperLayoutResultPage } from '@/lib/tauri';
 
-async function copyText(text: string) {
-  try { await navigator.clipboard.writeText(text); } catch { /* ignore */ }
+async function copyText(text: string): Promise<boolean> {
+  try {
+    await navigator.clipboard.writeText(text);
+    return true;
+  } catch {
+    try {
+      const ta = document.createElement('textarea');
+      ta.value = text;
+      ta.style.position = 'fixed';
+      ta.style.opacity = '0';
+      document.body.appendChild(ta);
+      ta.select();
+      const ok = document.execCommand('copy');
+      ta.remove();
+      return ok;
+    } catch {
+      return false;
+    }
+  }
 }
 
-function downloadText(filename: string, text: string) {
-  const url = URL.createObjectURL(new Blob([text], { type: 'text/plain;charset=utf-8' }));
-  const a = document.createElement('a');
-  a.href = url;
-  a.download = filename;
-  a.click();
-  URL.revokeObjectURL(url);
-}
-
-function TextActions({ text, filename }: { text: string; filename: string }) {
+function TextActions({ text, onDownload }: { text: string; onDownload?: () => void | Promise<void> }) {
+  const [copied, setCopied] = useState(false);
   return (
     <span className="ml-2 inline-flex items-center gap-1.5">
-      <button onClick={() => void copyText(text)} className="text-text-secondary/60 hover:text-primary" title="复制">复制</button>
-      <button onClick={() => downloadText(filename, text)} className="text-text-secondary/60 hover:text-primary" title="下载">下载</button>
+      <button
+        onClick={(e) => {
+          e.stopPropagation();
+          void copyText(text).then((ok) => {
+            if (!ok) return;
+            setCopied(true);
+            window.setTimeout(() => setCopied(false), 1500);
+          });
+        }}
+        className={`${copied ? 'text-emerald-400' : 'text-text-secondary/60 hover:text-primary'}`}
+        title="复制"
+      >
+        {copied ? '已复制' : '复制'}
+      </button>
+      {onDownload && (
+        <button
+          onClick={(e) => {
+            e.stopPropagation();
+            void onDownload();
+          }}
+          className="text-text-secondary/60 hover:text-primary"
+          title="下载"
+        >
+          下载
+        </button>
+      )}
     </span>
   );
 }
@@ -74,6 +107,53 @@ export function LayoutRunSidebar({
   const [requestPage, setRequestPage] = useState<number | null>(null);
   const [request, setRequest] = useState<PaperLayoutRequest | null>(null);
   const [requestLoading, setRequestLoading] = useState(false);
+  const [toast, setToast] = useState<string | null>(null);
+  const notify = (message: string) => {
+    setToast(message);
+    window.setTimeout(() => setToast(null), 1800);
+  };
+  const saveArtifact = async (page: number, kind: string, label: string, ext: string) => {
+    try {
+      const { save } = await import('@tauri-apps/plugin-dialog');
+      const dest = await save({
+        defaultPath: `page-${String(page).padStart(3, '0')}-${label}.${ext}`,
+        filters: [{ name: label, extensions: [ext] }],
+      });
+      if (!dest) return;
+      await paperLayoutExport(paperId, page, kind as 'request' | 'response' | 'reasoning' | 'image' | 'diagnostics', dest);
+      notify('已保存');
+    } catch (e) {
+      notify(`保存失败：${String(e).replace(/^Error:\s*/, '')}`);
+    }
+  };
+  const saveText = async (label: string, ext: string, text: string) => {
+    try {
+      const { save } = await import('@tauri-apps/plugin-dialog');
+      const dest = await save({
+        defaultPath: `${label}.${ext}`,
+        filters: [{ name: label, extensions: [ext] }],
+      });
+      if (!dest) return;
+      await paperLayoutExportText(dest, text);
+      notify('已保存');
+    } catch (e) {
+      notify(`保存失败：${String(e).replace(/^Error:\s*/, '')}`);
+    }
+  };
+  const saveBundle = async (page: number) => {
+    try {
+      const { save } = await import('@tauri-apps/plugin-dialog');
+      const dest = await save({
+        defaultPath: `page-${String(page).padStart(3, '0')}-diagnostics.zip`,
+        filters: [{ name: '诊断包', extensions: ['zip'] }],
+      });
+      if (!dest) return;
+      await paperLayoutExportBundle(paperId, page, dest);
+      notify('诊断包已保存');
+    } catch (e) {
+      notify(`保存失败：${String(e).replace(/^Error:\s*/, '')}`);
+    }
+  };
   const pages = pageNumbers(layout, run, streams);
   const byPage = new Map<number, PaperLayoutResultPage>();
   layout?.pages.forEach((p) => byPage.set(p.page, p));
@@ -143,6 +223,13 @@ export function LayoutRunSidebar({
                     >
                       请求
                     </button>
+                    <button
+                      onClick={() => void saveBundle(page)}
+                      className="text-text-secondary/60 hover:text-primary"
+                      title="导出这一页的诊断包"
+                    >
+                      诊断包
+                    </button>
                   </div>
                 </div>
 
@@ -156,7 +243,7 @@ export function LayoutRunSidebar({
                   <div className="mt-2">
                     <div className="mb-1 flex items-center text-[10px] text-text-secondary/50">
                       推理
-                      <TextActions text={s.reasoning} filename={`reasoning-${page}.txt`} />
+                      <TextActions text={s.reasoning} onDownload={() => saveArtifact(page, 'reasoning', 'reasoning', 'txt')} />
                     </div>
                     <pre className="max-h-56 overflow-y-auto whitespace-pre-wrap break-words rounded bg-background/70 p-2 text-[10px] leading-4 text-text-secondary/80">{s.reasoning}</pre>
                   </div>
@@ -165,7 +252,7 @@ export function LayoutRunSidebar({
                   <div className="mt-2">
                     <div className="mb-1 flex items-center text-[10px] text-text-secondary/50">
                       最终回复（原始流）
-                      <TextActions text={s.content} filename={`response-${page}-stream.txt`} />
+                      <TextActions text={s.content} onDownload={generating ? undefined : () => saveArtifact(page, 'response', 'response', 'txt')} />
                     </div>
                     <pre className="max-h-40 overflow-y-auto whitespace-pre-wrap break-words rounded bg-background/70 p-2 text-[10px] leading-4 text-text-secondary/80">{s.content}</pre>
                   </div>
@@ -191,7 +278,7 @@ export function LayoutRunSidebar({
                       <details className="mt-1">
                         <summary className="cursor-pointer text-[10px] text-text-secondary/60">模型推理</summary>
                         <div className="mt-1 flex justify-end">
-                          <TextActions text={done.diagnostics.reasoning} filename={`reasoning-${page}.txt`} />
+                          <TextActions text={done.diagnostics.reasoning} onDownload={() => saveArtifact(page, 'reasoning', 'reasoning', 'txt')} />
                         </div>
                         <pre className="mt-1 max-h-48 overflow-y-auto whitespace-pre-wrap break-words text-[10px] text-text-secondary/70">{done.diagnostics.reasoning}</pre>
                       </details>
@@ -202,7 +289,7 @@ export function LayoutRunSidebar({
                   <details className="mt-1 border-t border-surface-hover/60 pt-1.5">
                     <summary className="cursor-pointer text-[10px] text-text-secondary/60">最终回复原文</summary>
                     <div className="mt-1 flex justify-end">
-                      <TextActions text={done.diagnostics.response_text} filename={`response-${page}.txt`} />
+                      <TextActions text={done.diagnostics.response_text} onDownload={() => saveArtifact(page, 'response', 'response', 'txt')} />
                     </div>
                     <pre className="mt-1 max-h-48 overflow-y-auto whitespace-pre-wrap break-words text-[10px] text-text-secondary/70">{done.diagnostics.response_text}</pre>
                   </details>
@@ -231,31 +318,30 @@ export function LayoutRunSidebar({
               </div>
               <div className="relative">
                 <img src={convertFileSrc(request.image_path)} alt="page" className="w-full rounded border border-surface-hover" />
-                <a
-                  href={convertFileSrc(request.image_path)}
-                  download={`page-${requestPage}.png`}
+                <button
+                  onClick={() => void saveArtifact(requestPage, 'image', 'page', 'png')}
                   className="absolute right-2 top-2 rounded bg-background/90 px-2 py-1 text-[10px] text-text-secondary hover:text-primary"
                 >
                   下载截图
-                </a>
+                </button>
               </div>
               <details open>
                 <summary className="flex cursor-pointer items-center text-[11px] text-text-secondary">
                   System prompt
-                  <TextActions text={request.system_prompt} filename={`system-prompt-${requestPage}.txt`} />
+                  <TextActions text={request.system_prompt} onDownload={() => saveText(`system-prompt-${requestPage}`, 'txt', request.system_prompt)} />
                 </summary>
                 <pre className="mt-1 max-h-48 overflow-y-auto whitespace-pre-wrap break-words rounded bg-surface p-2 text-[10px] text-text-secondary/80">{request.system_prompt}</pre>
               </details>
-              <details>
+              <details open>
                 <summary className="flex cursor-pointer items-center text-[11px] text-text-secondary">
                   User prompt
-                  <TextActions text={request.user_prompt} filename={`user-prompt-${requestPage}.txt`} />
+                  <TextActions text={request.user_prompt} onDownload={() => saveText(`user-prompt-${requestPage}`, 'txt', request.user_prompt)} />
                 </summary>
                 <pre className="mt-1 max-h-72 overflow-y-auto whitespace-pre-wrap break-words rounded bg-surface p-2 text-[10px] text-text-secondary/80">{request.user_prompt}</pre>
               </details>
               <div className="flex justify-end">
                 <button
-                  onClick={() => downloadText(`request-${requestPage}.json`, JSON.stringify(request, null, 2))}
+                  onClick={() => void saveArtifact(requestPage, 'request', 'request', 'json')}
                   className="rounded border border-surface-hover px-2 py-1 text-[10px] text-text-secondary hover:text-primary"
                 >
                   下载请求 JSON
@@ -263,6 +349,11 @@ export function LayoutRunSidebar({
               </div>
             </div>
           )}
+        </div>
+      )}
+      {toast && (
+        <div className="absolute bottom-3 left-1/2 z-[60] -translate-x-1/2 rounded bg-surface px-3 py-1.5 text-[11px] text-text-primary shadow-lg border border-surface-hover">
+          {toast}
         </div>
       )}
     </aside>

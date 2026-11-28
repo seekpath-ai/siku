@@ -188,16 +188,16 @@ export function LayoutComparePanel({
               <Loader2 size={12} className={cancelling ? 'animate-spin' : ''} />
               {cancelling ? '中止中…' : '中止'}
             </button>
-          ) : (
+          ) : layout.complete === false ? (
             <button
               onClick={onGenerate}
               className="inline-flex items-center gap-1 text-[11px] text-text-secondary hover:text-primary"
-              title={layout.complete === false ? '从已生成页面继续' : '重新生成'}
+              title="从已生成页面继续"
             >
               <RefreshCw size={12} />
-              {layout.complete === false ? '继续生成' : '重新生成'}
+              继续生成
             </button>
-          )}
+          ) : null}
         </div>
       </div>
 

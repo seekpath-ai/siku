@@ -28,6 +28,9 @@ export interface TaskCenterItem {
   updatedAt: number;
   /** layout 任务用于恢复文献。 */
   paperId?: string;
+  model?: string;
+  done?: number;
+  total?: number;
 }
 
 interface TaskCenterState {
@@ -57,14 +60,16 @@ export const useTaskCenterStore = create<TaskCenterState>((set) => ({
 /** 由任务中心点击 layout 条目时写入，Reader 挂载或收到后打开 Markdown 面板。 */
 interface LayoutOpenState {
   paperId: string | null;
-  request: (paperId: string) => void;
+  running: boolean;
+  request: (paperId: string, running?: boolean) => void;
   consume: (paperId: string) => void;
 }
 
 export const useLayoutOpenStore = create<LayoutOpenState>((set) => ({
   paperId: null,
-  request: (paperId) => set({ paperId }),
-  consume: (paperId) => set((s) => (s.paperId === paperId ? { paperId: null } : s)),
+  running: false,
+  request: (paperId, running = false) => set({ paperId, running }),
+  consume: (paperId) => set((s) => (s.paperId === paperId ? { paperId: null, running: false } : s)),
 }));
 
 function upsert(
@@ -74,6 +79,7 @@ function upsert(
   label: string,
   status: TaskStatus,
   paperId?: string,
+  meta?: { model?: string; done?: number; total?: number },
 ) {
   useTaskCenterStore.setState((s) => {
     const prev = s.items[id];
@@ -90,7 +96,10 @@ function upsert(
           status,
           startedAt: continuing ? prev.startedAt : now,
           updatedAt: now,
-          paperId,
+          paperId: paperId ?? prev?.paperId,
+          model: meta?.model ?? prev?.model,
+          done: meta?.done ?? prev?.done,
+          total: meta?.total ?? prev?.total,
         },
       },
     };
@@ -164,14 +173,14 @@ export function ensureTaskCenterListeners() {
   listen<PaperLayoutStartEvent>('paper:layout-start', (e) => {
     const p = e.payload;
     const id = `layout:${p.paper_id}`;
-    upsert(id, 'layout', p.title ? `AI 版式 · ${p.title}` : 'AI 版式', `版式 ${p.done}/${p.total || '?'}`, 'running', p.paper_id);
+    upsert(id, 'layout', p.title ? `AI 版式 · ${p.title}` : 'AI 版式', `版式 ${p.done}/${p.total || '?'}`, 'running', p.paper_id, { model: p.model, done: p.done, total: p.total });
   }).catch(() => {});
 
   listen<PaperLayoutPageEvent>('paper:layout-page', (e) => {
     const p = e.payload;
     const id = `layout:${p.paper_id}`;
     const prev = useTaskCenterStore.getState().items[id];
-    upsert(id, 'layout', prev?.title ?? 'AI 版式', `版式 ${p.done}/${p.total || '?'}`, 'running', p.paper_id);
+    upsert(id, 'layout', prev?.title ?? 'AI 版式', `版式 ${p.done}/${p.total || '?'}`, 'running', p.paper_id, { model: p.model, done: p.done, total: p.total });
   }).catch(() => {});
 
   listen<PaperLayoutEndEvent>('paper:layout-end', (e) => {
@@ -186,6 +195,7 @@ export function ensureTaskCenterListeners() {
       status === 'done' ? '版式 已完成' : status === 'partial' ? '版式 部分完成' : status === 'cancelled' ? '版式 已停止' : '版式 失败',
       status,
       p.paper_id,
+      { done: p.done, total: p.total, model: p.model },
     );
   }).catch(() => {});
 }

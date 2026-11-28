@@ -19,6 +19,7 @@ import { LayoutComparePanel } from '@/components/reader/LayoutComparePanel';
 import { LayoutRunSidebar } from '@/components/reader/LayoutRunSidebar';
 import { TranslateScopeDialog, type TranslationScope } from '@/components/reader/TranslateScopeDialog';
 import { LayoutGenerateScopeDialog } from '@/components/reader/LayoutGenerateScopeDialog';
+import { TextTranslateScopeDialog } from '@/components/reader/TextTranslateScopeDialog';
 import type { StructureOverlayRegion } from '@/components/reader/StructureOverlay';
 import { PdfOutline } from '@/components/reader/PdfOutline';
 import { PdfThumbnails } from '@/components/reader/PdfThumbnails';
@@ -38,7 +39,7 @@ import { useSnippetStore } from '@/stores/snippetStore';
 import { useReaderStore } from '@/stores/readerStore';
 import { useEvidenceStore } from '@/stores/evidenceStore';
 import { useTranslationStore } from '@/stores/translationStore';
-import { useLayoutOpenStore } from '@/stores/taskCenterStore';
+import { useLayoutOpenStore, useTaskCenterStore } from '@/stores/taskCenterStore';
 import {
   readPdfBytes, annotationUpdateTranslation, paperRecordRead,
   exportPdf, openPaperInSystem, paperGetParagraphs,
@@ -210,6 +211,7 @@ function ReaderView({ paperId }: { paperId: string }) {
     () => (localStorage.getItem('siku.reader.compareMode') as CompareDisplayMode) || 'orig',
   );
   const [showTranslateScope, setShowTranslateScope] = useState(false);
+  const [showTextTranslateScope, setShowTextTranslateScope] = useState(false);
   const [showLayoutScope, setShowLayoutScope] = useState(false);
   const [layoutScopeForce, setLayoutScopeForce] = useState(false);
   const [translationScope, setTranslationScope] = useState<TranslationScope>(
@@ -258,6 +260,8 @@ function ReaderView({ paperId }: { paperId: string }) {
   const [textRegionTarget, setTextRegionTarget] = useState<{ page: number; block: PaperLayoutBlock } | null>(null);
   const [rectRegionTarget, setRectRegionTarget] = useState<{ page: number; block: PaperLayoutBlock } | null>(null);
   const pendingLayoutOpen = useLayoutOpenStore((s) => s.paperId);
+  const pendingLayoutRunning = useLayoutOpenStore((s) => s.running);
+  const layoutTask = useTaskCenterStore((s) => s.items[`layout:${paperId}`]);
   useEffect(() => {
     if (!textRegionTarget && !rectRegionTarget) return;
     const onKey = (e: KeyboardEvent) => {
@@ -710,38 +714,37 @@ function ReaderView({ paperId }: { paperId: string }) {
     layoutTransUnlistenRef.current?.();
   }, []);
 
-  const handleTranslateAll = async () => {
+  const handleTranslateAll = async (indices?: number[]) => {
     if (!compareParagraphs) return;
     if (transRunning) {
       void translationCancelBatch(transRequestId);
       return;
     }
-    const total = compareParagraphs.length;
-    const missing = compareParagraphs.filter((_, i) => translations[i] == null).length;
+    const selected = indices ?? compareParagraphs.map((_, i) => i);
+    const items = selected
+      .filter((i) => compareParagraphs[i])
+      .map((i) => ({ index: i, text: compareParagraphs[i].text }));
+    if (items.length === 0) return;
+    const missing = items.filter((item) => translations[item.index] == null).length;
     if (missing === 0) {
       if (transMode === 'orig') setTransMode('bilingual');
       return;
     }
-    const ok = await confirm(
-      `将对 ${missing} 个未翻译段落调用模型（共 ${total} 段），首次翻译会消耗 API 额度；` +
-        '结果缓存在本地，之后打开无需再次翻译。是否继续？',
-      '全文翻译',
-    );
-    if (!ok) return;
 
     setTransRunning(true);
     setTransErrors({});
-    setTransProgress({ done: total - missing, total });
+    setTransProgress({ done: items.length - missing, total: items.length });
     const unlisten = await listen<TranslationBatchEvent>('translation:batch-event', (event) => {
       const e = event.payload;
       if (e.request_id !== transRequestId) return;
-      if (e.type === 'item' && e.index != null) {
-        const idx = e.index;
-        setTranslations((prev) => ({ ...prev, [idx]: e.content ?? '' }));
-        setTransProgress((p) => (p ? { ...p, done: p.done + 1 } : p));
-      } else if (e.type === 'item-error' && e.index != null) {
-        const idx = e.index;
-        setTransErrors((prev) => ({ ...prev, [idx]: e.content ?? '翻译失败' }));
+      if ((e.type === 'item' || e.type === 'item-error') && e.index != null) {
+        const globalIndex = items[e.index]?.index;
+        if (globalIndex == null) return;
+        if (e.type === 'item') {
+          setTranslations((prev) => ({ ...prev, [globalIndex]: e.content ?? '' }));
+        } else {
+          setTransErrors((prev) => ({ ...prev, [globalIndex]: e.content ?? '翻译失败' }));
+        }
         setTransProgress((p) => (p ? { ...p, done: p.done + 1 } : p));
       } else if (e.type === 'done') {
         setTransRunning(false);
@@ -752,7 +755,7 @@ function ReaderView({ paperId }: { paperId: string }) {
     if (transMode === 'orig') setTransMode('bilingual');
     try {
       await translationTranslateBatch(
-        compareParagraphs.map((p) => p.text),
+        items.map((item) => item.text),
         translateTargetLang,
         transRequestId,
       );
@@ -765,6 +768,17 @@ function ReaderView({ paperId }: { paperId: string }) {
       transUnlistenRef.current = null;
     }
   };
+
+  const textTranslateCountFor = useCallback((startPage: number, endPage: number) => (
+    compareParagraphs?.filter((p) => p.page >= startPage && p.page <= endPage).length ?? 0
+  ), [compareParagraphs]);
+
+  const handleStartTextTranslation = useCallback((startPage: number, endPage: number) => {
+    const indices = (compareParagraphs ?? [])
+      .map((p, i) => (p.page >= startPage && p.page <= endPage ? i : -1))
+      .filter((i) => i >= 0);
+    void handleTranslateAll(indices);
+  }, [compareParagraphs, handleTranslateAll]);
 
   const layoutTranslationItems = useMemo(() => {
     if (!layout) return [] as { id: string; text: string }[];
@@ -1270,8 +1284,32 @@ function ReaderView({ paperId }: { paperId: string }) {
     setPanel('compare');
     setCompareView('layout');
     setLayoutRunOpen(true);
+    setLayoutGenerating(pendingLayoutRunning);
     useLayoutOpenStore.getState().consume(paperId);
-  }, [pendingLayoutOpen, paperId]);
+  }, [pendingLayoutOpen, pendingLayoutRunning, paperId]);
+
+  useEffect(() => {
+    if (!layoutTask) return;
+    if (layoutTask.status === 'running') {
+      setLayoutGenerating(true);
+      setLayoutRun((prev) => prev ?? {
+        model: layoutTask.model ?? '',
+        total: layoutTask.total ?? 0,
+        startedAt: layoutTask.startedAt,
+      });
+      setLayoutProgress({ done: layoutTask.done ?? 0, total: layoutTask.total ?? 0 });
+      if (!layout) {
+        void paperLayoutGet(paperId).then((data) => { if (data) setLayout(data); }).catch(() => {});
+      }
+    } else {
+      setLayoutGenerating(false);
+      if (!layout) {
+        void paperLayoutGet(paperId).then((data) => { if (data) setLayout(data); }).catch(() => {});
+      }
+    }
+    // Progress metadata updates frequently; only layout existence matters here.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [layoutTask?.status, layoutTask?.done, layoutTask?.total, paperId]);
 
   // ── Structure overlay from AI layout pages ──
   const buildStructureOverlays = useCallback((data: PaperLayout | null) => {
@@ -1469,6 +1507,14 @@ function ReaderView({ paperId }: { paperId: string }) {
   const effectiveTotalPages = totalPages > 0 ? totalPages : (paper?.page_count ?? 0);
   const hasLayoutHeadings = !!layout?.pages.some((p) => p.blocks.some((b) => b.type === 'heading' && b.visible));
   const tocPinned = readingMode && readingWidth !== 'full' && readingTocOpen;
+  const layoutTaskRunning = layoutTask?.status === 'running';
+  const effectiveLayoutGenerating = layoutGenerating || layoutTaskRunning;
+  const effectiveLayoutProgress = layoutTaskRunning && layoutTask
+    ? { done: layoutTask.done ?? 0, total: layoutTask.total ?? 0 }
+    : layoutProgress;
+  const effectiveLayoutRun = layoutRun ?? (layoutTaskRunning && layoutTask
+    ? { model: layoutTask.model ?? '', total: layoutTask.total ?? 0, startedAt: layoutTask.startedAt }
+    : null);
 
   const updatePageInput = (v: string | null) => {
     pageInputRef.current = v;
@@ -1948,7 +1994,7 @@ function ReaderView({ paperId }: { paperId: string }) {
                       onClick={() => { setReadingMode(false); setCompareView('text'); }}
                       className={`px-2 py-0.5 ${compareView === 'text' ? 'bg-primary/10 text-primary' : 'text-text-secondary hover:bg-surface-hover'}`}
                     >
-                      HTML
+                      文本
                     </button>
                     <button
                       onClick={() => setCompareView('layout')}
@@ -1959,9 +2005,9 @@ function ReaderView({ paperId }: { paperId: string }) {
                   </div>
                   <button
                     onClick={() => {
-                      if (transRunning) { void handleTranslateLayout(); return; }
+                      if (transRunning) { void (compareView === 'layout' ? handleTranslateLayout() : handleTranslateAll()); return; }
                       if (compareView === 'layout') { setShowTranslateScope(true); return; }
-                      void handleTranslateAll();
+                      setShowTextTranslateScope(true);
                     }}
                     disabled={compareView === 'layout' ? !layout : !compareParagraphs}
                     className={`flex items-center gap-1 rounded px-2 py-0.5 text-xs ${transRunning ? 'bg-primary/10 text-primary' : 'text-text-secondary hover:bg-surface-hover disabled:opacity-40'}`}
@@ -2019,13 +2065,13 @@ function ReaderView({ paperId }: { paperId: string }) {
                 compareView === 'layout' ? (
                   <LayoutComparePanel
                     layout={layout}
-                    generating={layoutGenerating}
+                    generating={effectiveLayoutGenerating}
                     loading={layoutLoading && !layout}
                     error={layoutError}
                     onGenerate={handleGenerateLayout}
                     onCancel={handleCancelLayout}
                     cancelling={layoutCancelling}
-                    progress={layoutProgress}
+                    progress={effectiveLayoutProgress}
                     onShowRun={() => { if (readingMode) setReadingMode(false); setLayoutRunOpen(true); }}
                     activeBlockId={activeLayoutBlockId}
                     displayMode={transMode}
@@ -2077,10 +2123,10 @@ function ReaderView({ paperId }: { paperId: string }) {
                   <LayoutRunSidebar
                     paperId={paperId}
                     layout={layout}
-                    run={layoutRun}
+                    run={effectiveLayoutRun}
                     streams={layoutStreams}
-                    progress={layoutProgress}
-                    generating={layoutGenerating}
+                    progress={effectiveLayoutProgress}
+                    generating={effectiveLayoutGenerating}
                     cancelling={layoutCancelling}
                     error={layoutError}
                     onClose={() => setLayoutRunOpen(false)}
@@ -2100,6 +2146,14 @@ function ReaderView({ paperId }: { paperId: string }) {
                 force={layoutScopeForce}
                 detectBodyEnd={detectLayoutBodyEnd}
                 onStart={handleStartLayoutScope}
+              />
+              <TextTranslateScopeDialog
+                isOpen={showTextTranslateScope}
+                onClose={() => setShowTextTranslateScope(false)}
+                currentPage={currentPage}
+                totalPages={effectiveTotalPages}
+                countFor={textTranslateCountFor}
+                onStart={handleStartTextTranslation}
               />
               <TranslateScopeDialog
                 isOpen={showTranslateScope}

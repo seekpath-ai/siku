@@ -171,6 +171,22 @@ export function LayoutComparePanel({
   }, [activeBlockId]);
 
   if (!layout) {
+    if (generating) {
+      return (
+        <div className="h-full flex flex-col items-center justify-center px-6 text-center gap-3">
+          <Loader2 size={22} className="animate-spin text-primary/70" />
+          <div className="text-sm font-medium text-text-primary">AI 版式正在后台生成</div>
+          <p className="text-xs leading-relaxed text-text-secondary/70">
+            {progress ? `已完成 ${progress.done}/${progress.total || '?'} 页` : '等待模型返回第一页…'}
+          </p>
+          {onCancel && (
+            <button onClick={onCancel} className="mt-1 rounded border border-surface-hover px-3 py-1.5 text-xs text-text-secondary hover:text-red-400">
+              中止生成
+            </button>
+          )}
+        </div>
+      );
+    }
     return (
       <div className="h-full flex flex-col items-center justify-center px-6 text-center gap-3">
         <Sparkles size={22} className="text-primary/70" />
@@ -401,7 +417,7 @@ export function LayoutComparePanel({
                       title={canTranslate ? '翻译' : (block.type === 'formula' ? '公式不翻译' : '没有可翻译文本')}
                     >
                       {blockTranslating[block.id] ? <Loader2 size={10} className="animate-spin" /> : <Languages size={10} />}
-                      {blockTranslating[block.id] ? '翻译中' : '翻译'}
+                      {blockTranslating[block.id] ? '翻译中' : translations[block.id] ? '重新翻译' : '翻译'}
                     </button>
                     <button
                       onClick={(e) => { e.stopPropagation(); setEditingId(block.id); setDraft(block.markdown); }}

@@ -116,7 +116,7 @@ export function TaskCenterButton() {
       const tabs = useTabStore.getState();
       if (tabs.findById(tabId)) tabs.activate(tabId);
       else tabs.open({ id: tabId, title: '文献', route: '/reader/$paperId', params: { paperId: entry.paperId } });
-      useLayoutOpenStore.getState().request(entry.paperId);
+      useLayoutOpenStore.getState().request(entry.paperId, entry.status === 'running');
       navigate({ to: '/reader/$paperId', params: { paperId: entry.paperId } });
     }
   };

@@ -25,7 +25,7 @@ export function GlobalAiTasks() {
     const tabs = useTabStore.getState();
     if (tabs.findById(tabId)) tabs.activate(tabId);
     else tabs.open({ id: tabId, title: '文献', route: '/reader/$paperId', params: { paperId } });
-    useLayoutOpenStore.getState().request(paperId);
+    useLayoutOpenStore.getState().request(paperId, useTaskCenterStore.getState().items[`layout:${paperId}`]?.status === 'running');
     navigate({ to: '/reader/$paperId', params: { paperId } });
   };
 

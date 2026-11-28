@@ -500,6 +500,29 @@ export async function paperLayoutExportText(dest: string, content: string): Prom
   return invoke<void>('paper_layout_export_text', { dest, content });
 }
 
+export interface StructureExportResult {
+  dir: string;
+  pages: number[];
+}
+
+export async function paperLayoutExportInput(id: string, pages: number[], destDir: string): Promise<StructureExportResult> {
+  return invoke<StructureExportResult>('paper_layout_export_input', { id, pages, destDir });
+}
+
+export interface PaperLayoutImportResult {
+  imported: number[];
+  skipped: number[];
+  errors: string[];
+}
+
+export async function paperLayoutImportOutput(
+  id: string,
+  payload: unknown,
+  overwrite: boolean,
+): Promise<PaperLayoutImportResult> {
+  return invoke<PaperLayoutImportResult>('paper_layout_import_output', { id, payload, overwrite });
+}
+
 /** Summary first, then page rows; never loads the legacy whole-document blob. */
 export async function paperLayoutGet(id: string): Promise<PaperLayout | null> {
   const summary = await paperLayoutSummary(id);
@@ -1026,9 +1049,7 @@ export interface AppSettings {
   log_max_size_mb: number;
   log_max_files: number;
   log_llm_response_preview_max_chars: number;
-  log_region_detection_preview_max_chars: number;
   graph_node_label_max_chars: number;
-  region_detection_line_max_chars: number;
   rag_chunk_max_chars: number;
   tool_web_fetch_max_chars: number;
   tool_file_read_max_chars: number;
@@ -1673,13 +1694,6 @@ export async function translationClearCache(model?: string): Promise<number> {
 }
 
 // ── Region detection ──
-
-import type { LlmRegionRequest, DetectedRegion } from '@/components/reader/regions';
-
-/** Detect structural regions on a PDF page using LLM layout analysis. */
-export async function detectRegionsLlm(request: LlmRegionRequest): Promise<DetectedRegion[]> {
-  return invoke<DetectedRegion[]>('detect_regions_llm', { request });
-}
 
 // ============================================================
 // Knowledge

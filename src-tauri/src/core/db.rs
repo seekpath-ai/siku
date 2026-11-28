@@ -1628,12 +1628,14 @@ pub async fn init(app_handle: &tauri::AppHandle) -> anyhow::Result<Db> {
             page_json TEXT NOT NULL DEFAULT '{}',
             diagnostics_json TEXT NOT NULL DEFAULT '{}',
             request_json TEXT NOT NULL DEFAULT '{}',
+            origin TEXT NOT NULL DEFAULT 'local-model',
             updated_at TEXT NOT NULL,
             PRIMARY KEY (paper_id, page)
         )",
     )
     .execute(&db)
     .await?;
+    add_column_if_missing(&db, "paper_layout_pages", "origin", "TEXT NOT NULL DEFAULT 'local-model'").await?;
     sqlx::query(
         "CREATE INDEX IF NOT EXISTS idx_paper_layout_pages_paper ON paper_layout_pages(paper_id, page)",
     )

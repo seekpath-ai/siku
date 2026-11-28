@@ -17,11 +17,11 @@ import type { PDFDocumentProxy } from 'pdfjs-dist';
 import { ComparePanel, type CompareDisplayMode } from '@/components/reader/ComparePanel';
 import { LayoutComparePanel } from '@/components/reader/LayoutComparePanel';
 import { LayoutRunSidebar } from '@/components/reader/LayoutRunSidebar';
+import type { StructureOverlayRegion } from '@/components/reader/StructureOverlay';
 import { PdfOutline } from '@/components/reader/PdfOutline';
 import { PdfThumbnails } from '@/components/reader/PdfThumbnails';
-import { ExportLayoutDialog } from '@/components/reader/ExportLayoutDialog';
-import { ImportRegionsDialog } from '@/components/reader/ImportRegionsDialog';
-import { RegionRangeDialog } from '@/components/reader/RegionRangeDialog';
+import { ExportStructureInputDialog } from '@/components/reader/ExportStructureInputDialog';
+import { ImportStructureOutputDialog } from '@/components/reader/ImportStructureOutputDialog';
 import { SelectionToolbar } from '@/components/reader/SelectionToolbar';
 import { ThemePicker } from '@/components/reader/ThemePicker';
 import {
@@ -45,8 +45,6 @@ import {
 } from '@/lib/tauri';
 import { listen } from '@/lib/events';
 import type { PaperParagraph, PaperLayout, PaperLayoutBlock, PaperLayoutPageEvent, PaperLayoutStartEvent, PaperLayoutStreamEvent } from '@/lib/tauri';
-import type { DetectedRegion } from '@/components/reader/regions';
-import { saveCachedRegions, loadCachedRegions, clearPaperCache } from '@/lib/regionCache';
 import type { DrawingTool, Stroke } from '@/components/reader/drawing';
 import { DRAWING_COLORS, DEFAULT_PEN_COLOR, DEFAULT_HIGHLIGHTER_COLOR } from '@/components/reader/drawing';
 
@@ -98,6 +96,7 @@ function ReaderView({ paperId }: { paperId: string }) {
   const [totalPages, setTotalPages] = useState(0);
   const [displayZoom, setDisplayZoom] = useState(savedReaderState.zoom);
   const [panel, setPanel] = useState<'zhisi' | 'notes' | 'compare' | null>(null);
+  const [readingMode, setReadingMode] = useState(false);
   /** Dual-pane sync: PDF and text follow each other while scrolling. */
   /** Which pane is driving the sync right now, and when — the follower's own
    *  scroll events must be ignored or the two panes push each other. */
@@ -151,15 +150,16 @@ function ReaderView({ paperId }: { paperId: string }) {
   const translateTargetLang = useTranslationStore((s) => s.targetLang);
   const [highlightTarget, setHighlightTarget] = useState<PdfViewerProps['highlightTarget']>(null);
   const [clearSelectionSignal, setClearSelectionSignal] = useState(0);
-  const [showRegions, setShowRegions] = useState(false);
-  const [detectedRegions, setDetectedRegions] = useState<DetectedRegion[] | null>(null);
-  const [regionDetecting, setRegionDetecting] = useState(false);
-  const [regionDetectError, setRegionDetectError] = useState<string | null>(null);
-  const regionCacheRef = useRef<Map<number, DetectedRegion[]>>(new Map());
+  const [showStructure, setShowStructure] = useState(false);
+  useEffect(() => {
+    if (!readingMode) return;
+    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') setReadingMode(false); };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [readingMode]);
+  const [structureOverlays, setStructureOverlays] = useState<StructureOverlayRegion[] | null>(null);
   const [showExportDialog, setShowExportDialog] = useState(false);
   const [showImportDialog, setShowImportDialog] = useState(false);
-  const [showRegionRangeDialog, setShowRegionRangeDialog] = useState(false);
-  const [regionDetectProgress, setRegionDetectProgress] = useState('');
   const [moreOpen, setMoreOpen] = useState(false);
   const moreRef = useRef<HTMLDivElement>(null);
   // Left sidebar picker (目录/缩略图) kebab menu.
@@ -1038,94 +1038,49 @@ function ReaderView({ paperId }: { paperId: string }) {
     })();
   };
 
-  // ── Region detection ──
-  const handleToggleRegions = () => {
-    if (showRegions) {
-      setShowRegions(false);
-      setDetectedRegions(null);
-      regionCacheRef.current.clear();
-      clearPaperCache(paperId);
+  // ── Structure overlay from AI layout pages ──
+  const buildStructureOverlays = useCallback((data: PaperLayout | null) => {
+    if (!data) { setStructureOverlays(null); return; }
+    const out: StructureOverlayRegion[] = [];
+    for (const page of data.pages) {
+      for (const block of page.blocks) {
+        const parts = block.parts.length ? block.parts : [block.bbox];
+        for (const [x0, y0, x1, y1] of parts) {
+          out.push({
+            pageIndex: page.page,
+            type: block.type,
+            xRatio: (x0 + x1) / 2 / page.width,
+            yRatio: 1 - (y0 + y1) / 2 / page.height,
+            widthRatio: (x1 - x0) / page.width,
+            heightRatio: (y1 - y0) / page.height,
+            visible: block.visible,
+            label: block.type,
+          });
+        }
+      }
+    }
+    setStructureOverlays(out);
+  }, []);
+
+  const handleToggleStructure = async () => {
+    if (showStructure) {
+      setShowStructure(false);
+      setStructureOverlays(null);
       return;
     }
-    // Open range dialog instead of detecting current page immediately.
-    setShowRegionRangeDialog(true);
-  };
-
-  const handleDetectRange = async (startPage: number, endPage: number) => {
-    setRegionDetecting(true);
-    setRegionDetectError(null);
-    setRegionDetectProgress('');
-    setShowRegions(true);
     try {
-      for (let p = startPage; p <= endPage; p++) {
-        // Skip cached pages
-        if (regionCacheRef.current.has(p)) continue;
-        const persisted = loadCachedRegions(paperId, p);
-        if (persisted) {
-          regionCacheRef.current.set(p, persisted.regions);
-          continue;
-        }
-        setRegionDetectProgress(`${p}/${endPage}`);
-        const result = await pdfViewerRef.current?.detectRegions(p);
-        if (result && result.regions.length > 0) {
-          regionCacheRef.current.set(p, result.regions);
-          saveCachedRegions(paperId, p, result.regions, 'rule');
-        }
-      }
-      // Show regions for current page
-      const cur = regionCacheRef.current.get(currentPage);
-      if (cur) {
-        setDetectedRegions(cur);
-      } else {
-        setRegionDetectError('选定范围内未检测到结构区域');
-        setTimeout(() => setRegionDetectError(null), 8000);
-      }
-      // Low confidence on current page → offer LLM refinement
-      const curResult = regionCacheRef.current.get(currentPage);
-      if (curResult) {
-        const avgConfidence = curResult.reduce((s, r) => s + r.confidence, 0) / curResult.length;
-        if (avgConfidence < 0.55) {
-          const ok = await confirm(
-            `当前页结构检测置信度为 ${(avgConfidence * 100).toFixed(0)}%，规则识别结果可能不够准确。是否使用 LLM 进行精修？`,
-            '检测置信度较低'
-          );
-          if (ok) handleLlmRefine();
-        }
-      }
-    } catch (e: unknown) {
-      setRegionDetectError(`检测失败: ${e instanceof Error ? e.message : String(e)}`);
-      setTimeout(() => setRegionDetectError(null), 8000);
-    } finally {
-      setRegionDetecting(false);
-      setRegionDetectProgress('');
-      setShowRegionRangeDialog(false);
+      const data = await paperLayoutGet(paperId);
+      buildStructureOverlays(data);
+      setShowStructure(true);
+    } catch {
+      setStructureOverlays(null);
+      setShowStructure(true);
     }
   };
 
-  // LLM refinement (user-confirmed)
-  const handleLlmRefine = async () => {
-    const page = currentPage;
-    try {
-      const result = await pdfViewerRef.current?.refineWithLlm(page);
-      if (result && result.regions.length > 0) {
-        regionCacheRef.current.set(page, result.regions);
-        saveCachedRegions(paperId, page, result.regions, 'llm');
-        setDetectedRegions(result.regions);
-      }
-    } catch (e: unknown) {
-      setRegionDetectError(`LLM 精修失败: ${e instanceof Error ? e.message : String(e)}`);
-      setTimeout(() => setRegionDetectError(null), 8000);
-    }
-  };
-
-  // When the user flips pages, show cached regions for the new page.
-  // If the new page has not been detected, clear the overlay instead of
-  // auto-detecting (user explicitly controls the detection range).
   useEffect(() => {
-    if (!showRegions) return;
-    const cached = regionCacheRef.current.get(currentPage);
-    setDetectedRegions(cached ?? null);
-  }, [currentPage, showRegions]);
+    if (showStructure && layout) buildStructureOverlays(layout);
+  }, [layout, showStructure, buildStructureOverlays]);
 
   // ── Resize handle ──
   const resizeStartXRef = useRef(0);
@@ -1434,7 +1389,7 @@ function ReaderView({ paperId }: { paperId: string }) {
         />
 
         <button
-          onClick={() => setPanel((p) => (p === 'zhisi' ? null : 'zhisi'))}
+          onClick={() => { setReadingMode(false); setPanel((p) => (p === 'zhisi' ? null : 'zhisi')); }}
           className={`flex items-center gap-1 px-2 py-0.5 rounded text-xs transition-colors ${
             panel === 'zhisi' ? 'bg-primary/10 text-primary' : 'text-text-secondary hover:bg-surface-hover'
           }`}
@@ -1443,7 +1398,7 @@ function ReaderView({ paperId }: { paperId: string }) {
           智思
         </button>
         <button
-          onClick={() => setPanel((p) => (p === 'notes' ? null : 'notes'))}
+          onClick={() => { setReadingMode(false); setPanel((p) => (p === 'notes' ? null : 'notes')); }}
           className={`flex items-center gap-1 px-2 py-0.5 rounded text-xs transition-colors ${
             panel === 'notes' ? 'bg-primary/10 text-primary' : 'text-text-secondary hover:bg-surface-hover'
           }`}
@@ -1452,7 +1407,7 @@ function ReaderView({ paperId }: { paperId: string }) {
           笔记
         </button>
         <button
-          onClick={() => setPanel((p) => (p === 'compare' ? null : 'compare'))}
+          onClick={() => { setReadingMode(false); setPanel((p) => (p === 'compare' ? null : 'compare')); }}
           title="PDF ↔ 文本双栏对照"
           className={`flex items-center gap-1 px-2 py-0.5 rounded text-xs transition-colors ${
             panel === 'compare' ? 'bg-primary/10 text-primary' : 'text-text-secondary hover:bg-surface-hover'
@@ -1460,6 +1415,23 @@ function ReaderView({ paperId }: { paperId: string }) {
         >
           <Columns2 size={13} />
           对照
+        </button>
+        <button
+          onClick={() => {
+            if (readingMode) { setReadingMode(false); return; }
+            setPanel('compare');
+            setCompareView('layout');
+            setLayoutRunOpen(false);
+            setReadingMode(true);
+          }}
+          disabled={!readingMode && !layout}
+          title={readingMode ? '退出沉浸阅读 (Esc)' : 'Markdown 单栏沉浸阅读'}
+          className={`flex items-center gap-1 px-2 py-0.5 rounded text-xs transition-colors disabled:opacity-30 ${
+            readingMode ? 'bg-primary/10 text-primary' : 'text-text-secondary hover:bg-surface-hover'
+          }`}
+        >
+          <BookOpen size={13} />
+          {readingMode ? '退出阅读' : '沉浸阅读'}
         </button>
         {/* Drawing tools */}
         <div className="flex items-center gap-0.5">
@@ -1526,16 +1498,6 @@ function ReaderView({ paperId }: { paperId: string }) {
           {moreOpen && (
             <div className="absolute right-0 top-full mt-1 z-40 bg-surface border border-surface-hover rounded-lg shadow-xl py-1 min-w-[140px]">
               <button
-                onClick={() => { setMoreOpen(false); handleToggleRegions(); }}
-                disabled={regionDetecting}
-                className={`w-full flex items-center gap-2 px-3 py-1.5 text-xs transition-colors disabled:opacity-30 ${
-                  showRegions ? 'text-primary hover:bg-primary/5' : 'text-text-secondary hover:bg-surface-hover hover:text-text-primary'
-                }`}
-              >
-                {regionDetecting ? <Loader2 size={13} className="animate-spin" /> : <ScanSearch size={13} />}
-                结构
-              </button>
-              <button
                 onClick={() => { setMoreOpen(false); setRotation((r) => (r + 270) % 360); pdfViewerRef.current?.rotateCcw(); }}
                 className="w-full flex items-center gap-2 px-3 py-1.5 text-xs text-text-secondary hover:bg-surface-hover hover:text-text-primary transition-colors"
               >
@@ -1563,19 +1525,30 @@ function ReaderView({ paperId }: { paperId: string }) {
                 <Printer size={13} />
                 打印
               </button>
+              <div className="my-1 border-t border-surface-hover/70" />
+              <div className="px-3 pb-0.5 pt-1 text-[10px] uppercase tracking-wider text-text-secondary/40">AI 标注</div>
+              <button
+                onClick={() => { setMoreOpen(false); void handleToggleStructure(); }}
+                className={`w-full flex items-center gap-2 px-3 py-1.5 text-xs transition-colors ${
+                  showStructure ? 'text-primary hover:bg-primary/5' : 'text-text-secondary hover:bg-surface-hover hover:text-text-primary'
+                }`}
+              >
+                <ScanSearch size={13} />
+                显示标注
+              </button>
               <button
                 onClick={() => { setMoreOpen(false); setShowExportDialog(true); }}
                 className="w-full flex items-center gap-2 px-3 py-1.5 text-xs text-text-secondary hover:bg-surface-hover hover:text-text-primary transition-colors"
               >
                 <Download size={13} />
-                导出
+                导出识别请求
               </button>
               <button
                 onClick={() => { setMoreOpen(false); setShowImportDialog(true); }}
                 className="w-full flex items-center gap-2 px-3 py-1.5 text-xs text-text-secondary hover:bg-surface-hover hover:text-text-primary transition-colors"
               >
                 <Upload size={13} />
-                导入
+                导入识别结果
               </button>
             </div>
           )}
@@ -1585,7 +1558,7 @@ function ReaderView({ paperId }: { paperId: string }) {
       {/* PDF + Sidebars + Snippet Panel */}
       <div ref={layoutRef} className="flex-1 flex min-h-0">
         {/* Left sidebar: outline or thumbnails */}
-        {leftSidebar && (
+        {leftSidebar && !readingMode && (
           <>
             <div className="shrink-0 border-r border-surface-hover bg-surface/20" style={{ width: leftSidebarWidth }}>
               {leftSidebar === 'outline' && pdfDoc && (
@@ -1612,7 +1585,7 @@ function ReaderView({ paperId }: { paperId: string }) {
         )}
 
         {/* PDF area */}
-        <div className="flex-1 min-w-0 relative">
+        <div className={readingMode ? 'hidden' : 'flex-1 min-w-0 relative'}>
           {pdfLoading ? (
             <div className="flex items-center justify-center h-full text-text-secondary">
               <Loader2 size={24} className="animate-spin mr-2" />加载 PDF...
@@ -1633,7 +1606,7 @@ function ReaderView({ paperId }: { paperId: string }) {
                   onSelectionClear={() => setToolbarSelection(null)}
                   clearSelectionSignal={clearSelectionSignal}
                   highlightTarget={highlightTarget}
-                  regionOverlays={showRegions ? detectedRegions : null}
+                  structureOverlays={showStructure ? structureOverlays : null}
                   drawingTool={drawingTool}
                   drawingColor={drawingColor}
                   strokes={strokes}
@@ -1662,40 +1635,22 @@ function ReaderView({ paperId }: { paperId: string }) {
                   onClose={() => setTranslateSel(null)}
                 />
               )}
-              {regionDetectError && (
-                <div className="absolute bottom-4 left-1/2 -translate-x-1/2 px-4 py-2 rounded-lg bg-red-500/90 text-white text-xs shadow-lg z-30">
-                  {regionDetectError}
-                </div>
-              )}
-
-              <ExportLayoutDialog
+              <ExportStructureInputDialog
                 isOpen={showExportDialog}
                 onClose={() => setShowExportDialog(false)}
+                paperId={paperId}
                 totalPages={totalPages}
                 currentPage={currentPage}
-                pdfViewerRef={pdfViewerRef}
               />
-              <ImportRegionsDialog
+              <ImportStructureOutputDialog
                 isOpen={showImportDialog}
                 onClose={() => setShowImportDialog(false)}
-                totalPages={totalPages}
-                currentPage={currentPage}
-                onImport={(regions, pageIndex) => {
-                  regionCacheRef.current.set(pageIndex, regions);
-                  saveCachedRegions(paperId, pageIndex, regions, 'import');
-                  setDetectedRegions(regions);
-                  setShowRegions(true);
-                  pdfViewerRef.current?.jumpToPage(pageIndex);
+                paperId={paperId}
+                onImported={async () => {
+                  const data = await paperLayoutGet(paperId);
+                  setLayout(data);
+                  if (showStructure) buildStructureOverlays(data);
                 }}
-              />
-              <RegionRangeDialog
-                isOpen={showRegionRangeDialog}
-                onClose={() => setShowRegionRangeDialog(false)}
-                totalPages={totalPages}
-                currentPage={currentPage}
-                onDetect={handleDetectRange}
-                detecting={regionDetecting}
-                progress={regionDetectProgress}
               />
             </>
           ) : pdfError ? (
@@ -1725,17 +1680,17 @@ function ReaderView({ paperId }: { paperId: string }) {
         {panel && (
           <>
             {/* Resize handle */}
-            <div
+            {!readingMode && <div
               onMouseDown={onResizeMouseDown}
               className="w-px shrink-0 bg-surface-hover/30 hover:bg-primary/50 active:bg-primary cursor-col-resize transition-colors"
               style={{ userSelect: 'none' }}
-            />
-            <div className="relative flex min-h-0 shrink-0 flex-col overflow-hidden" style={{ width: panelWidth }}>
+            />}
+            <div className={readingMode ? 'relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden' : 'relative flex min-h-0 shrink-0 flex-col overflow-hidden'} style={readingMode ? undefined : { width: panelWidth }}>
               {panel === 'compare' && (
                 <div className="flex shrink-0 flex-wrap items-center gap-2 border-b border-surface-hover px-3 py-1.5">
                   <div className="flex items-center overflow-hidden rounded border border-surface-hover text-xs">
                     <button
-                      onClick={() => setCompareView('text')}
+                      onClick={() => { setReadingMode(false); setCompareView('text'); }}
                       className={`px-2 py-0.5 ${compareView === 'text' ? 'bg-primary/10 text-primary' : 'text-text-secondary hover:bg-surface-hover'}`}
                     >
                       HTML
@@ -1787,7 +1742,7 @@ function ReaderView({ paperId }: { paperId: string }) {
                     onCancel={handleCancelLayout}
                     cancelling={layoutCancelling}
                     progress={layoutProgress}
-                    onShowRun={() => setLayoutRunOpen(true)}
+                    onShowRun={() => { if (readingMode) setReadingMode(false); setLayoutRunOpen(true); }}
                     activeBlockId={activeLayoutBlockId}
                     displayMode={transMode}
                     translations={layoutTranslations}
@@ -1797,6 +1752,7 @@ function ReaderView({ paperId }: { paperId: string }) {
                     blockTranslating={layoutBlockTranslating}
                     onBlockClick={handleLayoutBlockClick}
                     onFieldClick={handleLayoutFieldClick}
+                    immersive={readingMode}
                   />
                 ) : compareError ? (
                   <div className="flex items-center justify-center h-full px-4 text-center text-xs text-red-400">

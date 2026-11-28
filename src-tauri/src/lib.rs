@@ -869,6 +869,10 @@ pub fn run() {
             commands::layout::paper_layout_export,
             commands::layout::paper_layout_export_bundle,
             commands::layout::paper_layout_export_text,
+            commands::layout::paper_layout_export_input,
+            commands::layout::paper_layout_import_output,
+            commands::layout::paper_layout_export_input,
+            commands::layout::paper_layout_import_output,
             commands::layout::paper_layout_generate,
             commands::layout::paper_layout_cancel,
             commands::library::paper_enrich_metadata,
@@ -1076,7 +1080,6 @@ pub fn run() {
             commands::translation::translation_translate_batch,
             commands::translation::translation_cancel_batch,
             // Region detection
-            commands::region::detect_regions_llm,
             // LLM Providers
             commands::llm_provider::llm_provider_list,
             commands::llm_provider::llm_provider_get,

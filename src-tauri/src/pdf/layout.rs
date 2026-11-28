@@ -1056,3 +1056,54 @@ mod tests {
         eprintln!("page blocks: {}", result.blocks.len());
     }
 }
+
+/// Prepare the per-page request bundle for an external chat model.
+/// The page image, prompts and line source are written into `dest/page-XXX/`.
+pub fn prepare_structure_input(
+    pdf_path: &Path,
+    pages: &[u16],
+    parent: &Path,
+    folder_name: &str,
+    model_label: &str,
+) -> Result<(std::path::PathBuf, Vec<u16>)> {
+    let all_pages = extract_layout_pages(pdf_path)?;
+    let dest = parent.join(folder_name);
+    std::fs::create_dir_all(&dest)?;
+    let mut written = Vec::new();
+    for page_num in pages {
+        let Some(page) = all_pages.iter().find(|p| p.page == *page_num) else { continue };
+        let dir = dest.join(format!("page-{:03}", page.page));
+        std::fs::create_dir_all(&dir)?;
+        let image = dir.join("page.png");
+        crate::pdf::renderer::render_page_png(pdf_path, page.page - 1, 150.0, &image)?;
+        let (system, user) = prompt(page);
+        std::fs::write(
+            dir.join("prompt.txt"),
+            format!("=== SYSTEM PROMPT ===\n{system}\n\n=== USER PROMPT ===\n{user}\n"),
+        )?;
+        written.push(page.page);
+    }
+    let readme = format!(
+        "识别请求使用说明\n\n1. 打开外部对话模型。\n2. 上传某一页目录中的 page.png。\n3. 打开同目录 prompt.txt，复制全部内容发送。\n4. 保存模型返回的 JSON。\n5. 回到思库，使用「导入识别结果」。\n\n注意：\n- 只需要 page.png 和 prompt.txt。\n- 一次建议一页，页数多时请分批，避免外部模型上下文不足。\n- 本次导出了 {} 页：{}。\n- 模型：{}\n- 页面图：150 DPI。\n",
+        written.len(),
+        written.iter().map(|p| format!("page-{p:03}")).collect::<Vec<_>>().join(", "),
+        model_label,
+    );
+    std::fs::write(dest.join("README.txt"), readme)?;
+    Ok((dest, written))
+}
+/// Reconcile one externally produced page response against the local source
+/// lines. The external model never gets to replace local text truth.
+pub fn import_structure_page(
+    pdf_path: &Path,
+    page_num: u16,
+    data: &Value,
+    out_dir: &Path,
+) -> Result<LayoutPageResult> {
+    let pages = extract_layout_pages(pdf_path)?;
+    let page = pages.iter().find(|p| p.page == page_num)
+        .ok_or_else(|| SikuError::PdfParse(format!("page {page_num} not found")))?;
+    let image = out_dir.join(format!("page-{page_num:03}.png"));
+    crate::pdf::renderer::render_page_png(pdf_path, page_num - 1, 150.0, &image)?;
+    Ok(reconcile_page(page, data, &image, out_dir))
+}

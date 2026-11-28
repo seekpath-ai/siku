@@ -563,12 +563,8 @@ pub struct AppSettings {
     pub log_max_files: i32,
     #[serde(default = "default_log_llm_response_preview_max_chars")]
     pub log_llm_response_preview_max_chars: i32,
-    #[serde(default = "default_log_region_detection_preview_max_chars")]
-    pub log_region_detection_preview_max_chars: i32,
     #[serde(default = "default_graph_node_label_max_chars")]
     pub graph_node_label_max_chars: i32,
-    #[serde(default = "default_region_detection_line_max_chars")]
-    pub region_detection_line_max_chars: i32,
     #[serde(default = "default_rag_chunk_max_chars")]
     pub rag_chunk_max_chars: i32,
     #[serde(default = "default_tool_web_fetch_max_chars")]
@@ -841,16 +837,8 @@ impl std::fmt::Debug for AppSettings {
                 &self.log_llm_response_preview_max_chars,
             )
             .field(
-                "log_region_detection_preview_max_chars",
-                &self.log_region_detection_preview_max_chars,
-            )
-            .field(
                 "graph_node_label_max_chars",
                 &self.graph_node_label_max_chars,
-            )
-            .field(
-                "region_detection_line_max_chars",
-                &self.region_detection_line_max_chars,
             )
             .field("rag_chunk_max_chars", &self.rag_chunk_max_chars)
             .field("tool_web_fetch_max_chars", &self.tool_web_fetch_max_chars)
@@ -917,14 +905,8 @@ fn default_log_max_files() -> i32 {
 fn default_log_llm_response_preview_max_chars() -> i32 {
     500
 }
-fn default_log_region_detection_preview_max_chars() -> i32 {
-    300
-}
 fn default_graph_node_label_max_chars() -> i32 {
     50
-}
-fn default_region_detection_line_max_chars() -> i32 {
-    200
 }
 fn default_rag_chunk_max_chars() -> i32 {
     800
@@ -972,10 +954,7 @@ impl Default for AppSettings {
             log_max_size_mb: default_log_max_size_mb(),
             log_max_files: default_log_max_files(),
             log_llm_response_preview_max_chars: default_log_llm_response_preview_max_chars(),
-            log_region_detection_preview_max_chars: default_log_region_detection_preview_max_chars(
-            ),
             graph_node_label_max_chars: default_graph_node_label_max_chars(),
-            region_detection_line_max_chars: default_region_detection_line_max_chars(),
             rag_chunk_max_chars: default_rag_chunk_max_chars(),
             tool_web_fetch_max_chars: default_tool_web_fetch_max_chars(),
             tool_file_read_max_chars: default_tool_file_read_max_chars(),

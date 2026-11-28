@@ -7,10 +7,8 @@ import { openInBrowser, routeLink } from '@/lib/externalLinks';
 import { findQuote, matchStrength, quoteNeedles } from '@/lib/quoteMatch';
 import { TextHighlighter } from './TextHighlighter';
 import { PasswordPrompt } from './PasswordPrompt';
-import type { DetectedRegion, PageRegionResult, LlmRegionRequest } from './regions';
-import { detectRegionsLlm } from '@/lib/tauri';
-import { detectPageRegions } from './regionDetector';
-import { createRegionOverlays, cleanupRegionOverlays } from './RegionOverlay';
+import type { StructureOverlayRegion } from './StructureOverlay';
+import { cleanupStructureOverlays, createStructureOverlays } from './StructureOverlay';
 import type { DrawingTool, Stroke } from './drawing';
 import { buildPathD, generateStrokeId, strokeHitByEraser, ERASER_CURSOR, DEFAULT_PEN_COLOR, DEFAULT_PEN_WIDTH, DEFAULT_HIGHLIGHTER_WIDTH } from './drawing';
 // Import the legacy build first so that globalThis.pdfjsLib is defined
@@ -122,8 +120,8 @@ export interface PdfViewerProps {
   anchorHighlight?: { page: number; bbox: [number, number, number, number] } | null;
   /** Increment to clear stored multi-range selection segments. */
   clearSelectionSignal?: number;
-  /** When set, renders region detection overlays on the PDF pages */
-  regionOverlays?: DetectedRegion[] | null;
+  /** AI layout block overlays (Structure mode). */
+  structureOverlays?: StructureOverlayRegion[] | null;
   /** Active drawing tool. When null, the PDF page receives normal interactions. */
   drawingTool?: DrawingTool | null;
   /** Color used for pen / highlighter strokes. */
@@ -153,10 +151,6 @@ export interface PdfViewerHandle {
   /** Locate a verbatim quote near a page hint and return overlay rects
    *  (probes the hinted page and its neighbors). Null when not found. */
   locateQuote: (pageNum: number, exact: string) => Promise<HighlightTargetEntry | null>;
-  /** Run rule-based region detection on a page (fast, offline). Never calls LLM. */
-  detectRegions: (pageNum: number) => Promise<PageRegionResult | null>;
-  /** Refine detection for a page using LLM (requires API key). Returns null on failure. */
-  refineWithLlm: (pageNum: number) => Promise<PageRegionResult | null>;
   /** Extract raw text content + intrinsic dimensions for any page. Used by export. */
   getPageTextContent: (pageNum: number) => Promise<{
     items: { str: string; transform: number[]; height?: number; fontName?: string; width?: number }[];
@@ -437,7 +431,7 @@ export const PdfViewer = forwardRef<PdfViewerHandle, PdfViewerProps>(
   onViewportAnchor,
   anchorHighlight,
     clearSelectionSignal,
-    regionOverlays,
+    structureOverlays,
     drawingTool = null,
     drawingColor = DEFAULT_PEN_COLOR,
     strokes = [],
@@ -2203,74 +2197,6 @@ export const PdfViewer = forwardRef<PdfViewerHandle, PdfViewerProps>(
       const wrapper = wrapperMapRef.current.get(page);
       if (wrapper) wrapper.scrollIntoView({ behavior: 'smooth', block: 'start' });
     },
-    detectRegions: async (pageNum: number): Promise<PageRegionResult | null> => {
-      const doc = pdfDocRef.current;
-      if (!doc) return null;
-      try {
-        const page = await doc.getPage(pageNum);
-        const vp = page.getViewport({ scale: 1 });
-        const tc = await page.getTextContent();
-        if (!tc?.items?.length) return null;
-
-        const result = detectPageRegions(
-          tc.items, pageNum, vp.width, vp.height, doc.numPages || 1,
-        );
-        console.log(
-          '[detectRegions] rule-based:', result.regions.length,
-          'regions, avg confidence', result.avgConfidence.toFixed(2),
-        );
-        return result;
-      } catch (e: any) {
-        console.error('[detectRegions] error:', e);
-        throw e;
-      }
-    },
-    refineWithLlm: async (pageNum: number): Promise<PageRegionResult | null> => {
-      const doc = pdfDocRef.current;
-      if (!doc) return null;
-      try {
-        const page = await doc.getPage(pageNum);
-        const vp = page.getViewport({ scale: 1 });
-        const tc = await page.getTextContent();
-        if (!tc?.items?.length) return null;
-
-        const items: LlmRegionRequest['items'] = [];
-        for (const item of tc.items) {
-          const s: string = item.str;
-          if (!s || !s.trim()) continue;
-          const t: number[] = item.transform;
-          items.push({
-            str: s,
-            x: t[4],
-            y: vp.height - t[5],
-            fontSize: item.height ?? Math.abs(t[3]) ?? 12,
-            fontName: item.fontName ?? '',
-            width: item.width ?? 0,
-          });
-        }
-
-        const request: LlmRegionRequest = {
-          page: pageNum,
-          pageWidth: vp.width,
-          pageHeight: vp.height,
-          totalPages: doc.numPages || 1,
-          items,
-        };
-
-        const llmRegions = await detectRegionsLlm(request);
-        console.log('[refineWithLlm] LLM returned', llmRegions.length, 'regions');
-        return {
-          pageIndex: pageNum,
-          regions: llmRegions,
-          pageWidth: vp.width,
-          pageHeight: vp.height,
-          avgConfidence: 1.0, // LLM results are considered high-confidence
-        };
-      } catch (e: any) {
-        console.error('[refineWithLlm] error:', e);
-        throw e;
-      }
-    },
     getPageTextContent: async (pageNum: number) => {
       const doc = pdfDocRef.current;
       if (!doc) return null;
@@ -2581,36 +2507,28 @@ export const PdfViewer = forwardRef<PdfViewerHandle, PdfViewerProps>(
     anchorOverlayRef.current.push(box);
   }, [anchorHighlight, layoutVersion]);
 
-  // ── Region detection overlays ──
+  // ── AI layout structure overlays ──
   useEffect(() => {
-    // Group regions by page
-    const byPage = new Map<number, DetectedRegion[]>();
-    if (regionOverlays) {
-      for (const r of regionOverlays) {
+    const byPage = new Map<number, StructureOverlayRegion[]>();
+    if (structureOverlays) {
+      for (const r of structureOverlays) {
         const list = byPage.get(r.pageIndex) || [];
         list.push(r);
         byPage.set(r.pageIndex, list);
       }
     }
-
     const cleanups: (() => void)[] = [];
-
     for (const [pageNum, regions] of byPage) {
       const wrapper = wrapperMapRef.current.get(pageNum);
       if (!wrapper) continue;
-      cleanups.push(createRegionOverlays(wrapper, regions));
+      cleanups.push(createStructureOverlays(wrapper, regions));
     }
-
-    // Also clean up wrappers that no longer have regions
     for (const wrapper of wrapperMapRef.current.values()) {
       const pn = parseInt(wrapper.dataset.pageNum || '0', 10);
-      if (!byPage.has(pn)) {
-        cleanupRegionOverlays(wrapper);
-      }
+      if (!byPage.has(pn)) cleanupStructureOverlays(wrapper);
     }
-
-    return () => cleanups.forEach(fn => fn());
-  }, [regionOverlays, layoutVersion]);
+    return () => cleanups.forEach((fn) => fn());
+  }, [structureOverlays, layoutVersion]);
 
   // ── Render ──
   if (loading) return (

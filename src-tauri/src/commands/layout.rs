@@ -11,7 +11,7 @@ use tauri::{Emitter, State};
 use tokio::task::AbortHandle;
 
 use crate::core::{llm_provider_service, paper_service};
-use crate::pdf::layout::{generate_layout, LayoutConfig, LayoutPageEvent, LayoutPageResult, LayoutStartEvent, LayoutStreamEvent, PaperLayout, PROMPT_VERSION};
+use crate::pdf::layout::{generate_layout, import_structure_page, prepare_structure_input, LayoutConfig, LayoutPageEvent, LayoutPageResult, LayoutStartEvent, LayoutStreamEvent, PaperLayout, PROMPT_VERSION};
 
 /// Cheap cache key: metadata only. Never read or hash the PDF on the UI path.
 /// A changed mtime/size invalidates the cache without blocking on a large file.
@@ -44,9 +44,23 @@ pub struct LayoutSummary {
 }
 
 #[derive(Debug, Clone, serde::Serialize)]
+pub struct StructureExportResult {
+    pub dir: String,
+    pub pages: Vec<u16>,
+}
+
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct LayoutImportResult {
+    pub imported: Vec<u16>,
+    pub skipped: Vec<u16>,
+    pub errors: Vec<String>,
+}
+
+#[derive(Debug, Clone, serde::Serialize)]
 pub struct LayoutPageMeta {
     pub page: u16,
     pub status: String,
+    pub origin: String,
 }
 
 async fn migrate_legacy_layout(db: &sqlx::SqlitePool, id: &str) -> Result<(), String> {
@@ -91,20 +105,23 @@ async fn migrate_legacy_layout(db: &sqlx::SqlitePool, id: &str) -> Result<(), St
     Ok(())
 }
 
-async fn load_page_rows(db: &sqlx::SqlitePool, id: &str) -> Result<Vec<LayoutPageResult>, String> {
-    let rows: Vec<(String,)> = sqlx::query_as(
-        "SELECT page_json FROM paper_layout_pages WHERE paper_id = ? ORDER BY page",
+async fn load_page_rows_with_origin(
+    db: &sqlx::SqlitePool,
+    id: &str,
+) -> Result<Vec<(String, LayoutPageResult)>, String> {
+    let rows: Vec<(String, String)> = sqlx::query_as(
+        "SELECT page_json, origin FROM paper_layout_pages WHERE paper_id = ? ORDER BY page",
     )
     .bind(id)
     .fetch_all(db)
     .await
     .map_err(|e| format!("db: {e}"))?;
-    let mut pages = Vec::new();
-    for (json,) in rows {
-        if let Ok(page) = serde_json::from_str::<LayoutPageResult>(&json) { pages.push(page); }
-    }
-    Ok(pages)
+    Ok(rows
+        .into_iter()
+        .filter_map(|(json, origin)| serde_json::from_str::<LayoutPageResult>(&json).ok().map(|p| (origin, p)))
+        .collect())
 }
+
 
 static LAYOUT_ABORTS: Lazy<Mutex<HashMap<String, AbortHandle>>> =
     Lazy::new(|| Mutex::new(HashMap::new()));
@@ -148,14 +165,14 @@ pub async fn paper_layout_summary(
         return Ok(None);
     };
     if prompt_version != PROMPT_VERSION { return Ok(None); }
-    let rows: Vec<(i64, String)> = sqlx::query_as(
-        "SELECT page, status FROM paper_layout_pages WHERE paper_id = ? ORDER BY page",
+    let rows: Vec<(i64, String, String)> = sqlx::query_as(
+        "SELECT page, status, origin FROM paper_layout_pages WHERE paper_id = ? ORDER BY page",
     )
     .bind(&id)
     .fetch_all(&state.db)
     .await
     .map_err(|e| format!("db: {e}"))?;
-    let pages = rows.into_iter().map(|(page, status)| LayoutPageMeta { page: page as u16, status }).collect();
+    let pages = rows.into_iter().map(|(page, status, origin)| LayoutPageMeta { page: page as u16, status, origin }).collect();
     Ok(Some(LayoutSummary {
         paper_id: id,
         model,
@@ -241,17 +258,27 @@ pub async fn paper_layout_generate(
     .fetch_optional(&state.db)
     .await
     .map_err(|e| format!("db: {e}"))?;
-    let meta_matches = meta.as_ref().is_some_and(|(m, v, _, _)| m == &cfg.model && v == PROMPT_VERSION);
-    let mut existing_pages = if meta_matches {
-        load_page_rows(&state.db, &id).await?
-    } else {
-        // Model/prompt changed: stale page rows must not count toward the new
-        // document's done_pages.
+    let prompt_matches = meta.as_ref().is_some_and(|(_, v, _, _)| v == PROMPT_VERSION);
+    let model_matches = meta.as_ref().is_some_and(|(m, _, _, _)| m == &cfg.model);
+    let mut existing_pages = if !prompt_matches {
         let _ = sqlx::query("DELETE FROM paper_layout_pages WHERE paper_id = ?")
             .bind(&id)
             .execute(&state.db)
             .await;
         Vec::new()
+    } else {
+        let rows = load_page_rows_with_origin(&state.db, &id).await?;
+        if model_matches {
+            rows.into_iter().map(|(_, p)| p).collect()
+        } else {
+            let _ = sqlx::query(
+                "DELETE FROM paper_layout_pages WHERE paper_id = ? AND origin != 'external-import'",
+            )
+            .bind(&id)
+            .execute(&state.db)
+            .await;
+            rows.into_iter().filter_map(|(origin, p)| (origin == "external-import").then_some(p)).collect()
+        }
     };
     if force_all {
         existing_pages.clear();
@@ -271,7 +298,7 @@ pub async fn paper_layout_generate(
             .execute(&state.db)
             .await;
     }
-    let complete_cached = meta_matches
+    let complete_cached = prompt_matches && model_matches
         && meta.as_ref().map(|(_, _, c, _)| *c != 0).unwrap_or(false)
         && target_pages.is_none()
         && !force.unwrap_or(false);
@@ -627,4 +654,167 @@ pub async fn paper_layout_export_text(dest: String, content: String) -> Result<(
         std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
     }
     std::fs::write(&dest, content).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn paper_layout_export_input(
+    state: State<'_, crate::AppState>,
+    id: String,
+    pages: Vec<u16>,
+    dest_dir: String,
+) -> Result<StructureExportResult, String> {
+    let paper = paper_service::get_paper(&state.db, &id).await.map_err(|e| e.to_string())?;
+    let rel = paper.file_path.as_deref().ok_or_else(|| "该文献没有关联的 PDF 文件".to_string())?;
+    let path = crate::file_store::resolve_blob_path(&state.app_data_dir, rel);
+    if !path.exists() { return Err(format!("PDF 文件不存在: {path:?}")); }
+    let model = llm_provider_service::load_default_llm_config(&state.db)
+        .await
+        .map(|c| c.model)
+        .unwrap_or_else(|_| "external".to_string());
+    let mut safe: String = paper.title
+        .chars()
+        .map(|c| if c.is_alphanumeric() || c == '-' || c == '_' || c == ' ' { c } else { ' ' })
+        .collect();
+    safe = safe.split_whitespace().collect::<Vec<_>>().join(" ");
+    if safe.is_empty() { safe = "layout-input".into(); }
+    if safe.chars().count() > 80 { safe = safe.chars().take(80).collect(); }
+    let folder = format!("{safe}-识别请求");
+    let (dir, written) = prepare_structure_input(
+        &path,
+        &pages,
+        std::path::Path::new(&dest_dir),
+        &folder,
+        &model,
+    ).map_err(|e| e.to_string())?;
+    Ok(StructureExportResult { dir: dir.to_string_lossy().to_string(), pages: written })
+}
+
+fn import_pages_payload(payload: &serde_json::Value) -> Result<(Vec<(u16, serde_json::Value)>, Option<serde_json::Value>), String> {
+    if let Some(arr) = payload.as_array() {
+        let mut pages = Vec::new();
+        for item in arr {
+            let page = item["page"].as_u64().ok_or_else(|| "页面响应缺少 page".to_string())? as u16;
+            pages.push((page, item.clone()));
+        }
+        return Ok((pages, None));
+    }
+    if let Some(arr) = payload["pages"].as_array() {
+        let frontmatter = payload.get("frontmatter").cloned();
+        let mut pages = Vec::new();
+        for item in arr {
+            let page = item["page"].as_u64().ok_or_else(|| "页面响应缺少 page".to_string())? as u16;
+            pages.push((page, item.clone()));
+        }
+        return Ok((pages, frontmatter));
+    }
+    if let Some(page) = payload["page"].as_u64() {
+        return Ok((vec![(page as u16, payload.clone())], payload.get("frontmatter").cloned()));
+    }
+    Err("无法识别结构输出格式：需要单页、页面数组或 {pages: []} 对象".into())
+}
+
+#[tauri::command]
+pub async fn paper_layout_import_output(
+    state: State<'_, crate::AppState>,
+    id: String,
+    payload: serde_json::Value,
+    overwrite: bool,
+) -> Result<LayoutImportResult, String> {
+    let paper = paper_service::get_paper(&state.db, &id).await.map_err(|e| e.to_string())?;
+    let rel = paper.file_path.as_deref().ok_or_else(|| "该文献没有关联的 PDF 文件".to_string())?;
+    let path = crate::file_store::resolve_blob_path(&state.app_data_dir, rel);
+    if !path.exists() { return Err(format!("PDF 文件不存在: {path:?}")); }
+    let (items, top_frontmatter) = import_pages_payload(&payload)?;
+    if items.is_empty() { return Err("没有可导入的页面".into()); }
+    let out_dir = state.app_data_dir.join("layout_assets").join(&id);
+    std::fs::create_dir_all(&out_dir).map_err(|e| e.to_string())?;
+    let total_pages = crate::pdf::extractor::extract_layout_pages(&path)
+        .map(|p| p.len())
+        .unwrap_or_else(|_| paper.page_count.unwrap_or(0).max(1) as usize);
+    let mut imported = Vec::new();
+    let mut skipped = Vec::new();
+    let mut errors = Vec::new();
+    let existing_front: Option<(String,)> = sqlx::query_as(
+        "SELECT frontmatter_json FROM paper_layouts WHERE paper_id = ?",
+    )
+    .bind(&id)
+    .fetch_optional(&state.db)
+    .await
+    .map_err(|e| format!("db: {e}"))?;
+    let mut frontmatter = top_frontmatter.unwrap_or_else(|| serde_json::json!({}));
+    for (page, data) in items {
+        let exists: Option<(i64,)> = sqlx::query_as(
+            "SELECT page FROM paper_layout_pages WHERE paper_id = ? AND page = ?",
+        )
+        .bind(&id)
+        .bind(page as i64)
+        .fetch_optional(&state.db)
+        .await
+        .map_err(|e| format!("db: {e}"))?;
+        if exists.is_some() && !overwrite {
+            skipped.push(page);
+            continue;
+        }
+        match import_structure_page(&path, page, &data, &out_dir) {
+            Ok(result) => {
+                if frontmatter.as_object().map(|o| o.is_empty()).unwrap_or(true) {
+                    if let Some(fm) = data.get("frontmatter") { frontmatter = fm.clone(); }
+                }
+                let status = if result.error.is_some() { "error" } else { "done" };
+                let page_json = serde_json::to_string(&result).map_err(|e| e.to_string())?;
+                let diagnostics = serde_json::to_string(&serde_json::json!({
+                    "diagnostics": result.diagnostics,
+                    "error": result.error,
+                })).unwrap_or_else(|_| "{}".into());
+                let now = crate::core::time::now_iso();
+                sqlx::query(
+                    "INSERT INTO paper_layout_pages
+                       (paper_id, page, status, page_json, diagnostics_json, request_json, origin, updated_at)
+                     VALUES (?, ?, ?, ?, ?, '{}', 'external-import', ?)
+                     ON CONFLICT(paper_id, page) DO UPDATE SET
+                       status=excluded.status, page_json=excluded.page_json,
+                       diagnostics_json=excluded.diagnostics_json,
+                       origin='external-import', updated_at=excluded.updated_at",
+                )
+                .bind(&id).bind(page as i64).bind(status).bind(page_json).bind(diagnostics).bind(&now)
+                .execute(&state.db).await.map_err(|e| format!("db: {e}"))?;
+                imported.push(page);
+            }
+            Err(e) => errors.push(format!("第 {page} 页导入失败: {e}")),
+        }
+    }
+    let done_pages: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM paper_layout_pages WHERE paper_id = ? AND status = 'done'",
+    )
+    .bind(&id).fetch_one(&state.db).await.unwrap_or(0);
+    if frontmatter.as_object().map(|o| o.is_empty()).unwrap_or(true) {
+        if let Some((json,)) = existing_front {
+            frontmatter = serde_json::from_str(&json).unwrap_or_else(|_| serde_json::json!({}));
+        }
+    }
+    let error_pages: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM paper_layout_pages WHERE paper_id = ? AND status = 'error'",
+    )
+    .bind(&id).fetch_one(&state.db).await.unwrap_or(0);
+    let complete = done_pages == total_pages as i64 && error_pages == 0;
+    let front = serde_json::to_string(&frontmatter).unwrap_or_else(|_| "{}".into());
+    let now = crate::core::time::now_iso();
+    sqlx::query(
+        "INSERT INTO paper_layouts
+           (paper_id, source_hash, model, prompt_version, layout_json, complete,
+            total_pages, done_pages, frontmatter_json, updated_at, created_at)
+         VALUES (?, '', 'external-import', ?, '{}', ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(paper_id) DO UPDATE SET
+           prompt_version=excluded.prompt_version,
+           complete=excluded.complete,
+           total_pages=excluded.total_pages,
+           done_pages=excluded.done_pages,
+           frontmatter_json=excluded.frontmatter_json,
+           updated_at=excluded.updated_at",
+    )
+    .bind(&id).bind(PROMPT_VERSION).bind(if complete {1i32} else {0i32})
+    .bind(total_pages as i64).bind(done_pages).bind(front)
+    .bind(&now).bind(&now)
+    .execute(&state.db).await.map_err(|e| format!("db: {e}"))?;
+    Ok(LayoutImportResult { imported, skipped, errors })
 }

@@ -23,7 +23,6 @@ const LOG_FIELDS: LimitField[] = [
   { key: 'log_max_size_mb', label: '日志文件大小上限', unit: 'MB', min: 1 },
   { key: 'log_max_files', label: '日志备份数量', unit: '个', min: 0 },
   { key: 'log_llm_response_preview_max_chars', label: 'LLM 响应日志预览长度', unit: '字符', min: 1 },
-  { key: 'log_region_detection_preview_max_chars', label: '区域识别日志预览长度', unit: '字符', min: 1 },
 ];
 
 const DISPLAY_FIELDS: LimitField[] = [
@@ -31,7 +30,6 @@ const DISPLAY_FIELDS: LimitField[] = [
 ];
 
 const PROMPT_FIELDS: LimitField[] = [
-  { key: 'region_detection_line_max_chars', label: '区域识别单行文本长度', unit: '字符', min: 1 },
   { key: 'rag_chunk_max_chars', label: 'RAG 检索片段长度', unit: '字符', min: 1 },
   { key: 'rag_max_context_tokens', label: 'RAG 上下文容量', unit: 'tokens', min: 500 },
 ];
@@ -58,9 +56,7 @@ const DEFAULT_VALUES: AppSettings = {
   log_max_size_mb: 10,
   log_max_files: 5,
   log_llm_response_preview_max_chars: 500,
-  log_region_detection_preview_max_chars: 300,
   graph_node_label_max_chars: 50,
-  region_detection_line_max_chars: 200,
   rag_chunk_max_chars: 800,
   tool_web_fetch_max_chars: 10000,
   tool_file_read_max_chars: 8000,

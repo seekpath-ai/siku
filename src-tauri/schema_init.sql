@@ -536,6 +536,7 @@ CREATE TABLE IF NOT EXISTS paper_layout_pages (
     page_json TEXT NOT NULL DEFAULT '{}',
     diagnostics_json TEXT NOT NULL DEFAULT '{}',
     request_json TEXT NOT NULL DEFAULT '{}',
+    origin TEXT NOT NULL DEFAULT 'local-model',
     updated_at TEXT NOT NULL,
     PRIMARY KEY (paper_id, page)
 );

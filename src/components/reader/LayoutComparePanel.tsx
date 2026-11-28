@@ -24,6 +24,7 @@ interface Props {
   blockTranslating?: Record<string, boolean>;
   onBlockClick: (block: PaperLayoutBlock, pageWidth: number, pageHeight: number) => void;
   onFieldClick?: (field: string, bbox: [number, number, number, number] | null, page: number, width: number, height: number) => void;
+  immersive?: boolean;
 }
 
 function fmText(fm: PaperLayout['frontmatter'], key: string): string {
@@ -81,6 +82,7 @@ export function LayoutComparePanel({
   blockTranslating = {},
   onBlockClick,
   onFieldClick,
+  immersive = false,
 }: Props) {
   const containerRef = useRef<HTMLDivElement>(null);
   const pages = useMemo(() => {
@@ -165,7 +167,7 @@ export function LayoutComparePanel({
   const titleText = translatedTitle && displayMode !== 'orig' ? translatedTitle : title;
 
   return (
-    <div ref={containerRef} className="h-full min-w-0 overflow-y-auto overflow-x-hidden px-5 py-5 text-[13px] leading-7 text-text-primary">
+    <div ref={containerRef} className="h-full min-w-0 overflow-y-auto overflow-x-hidden px-5 py-5 text-[13px] leading-7 text-text-primary" style={immersive ? { maxWidth: '72ch', margin: '0 auto' } : undefined}>
       <div className="flex items-center justify-between gap-2 mb-4">
         <div className="text-[11px] text-text-secondary/50">
           {layout.model} · {layout.prompt_version} · {layout.pages.length} 页

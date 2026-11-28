@@ -11,7 +11,7 @@ use tauri::{Emitter, State};
 use tokio::task::AbortHandle;
 
 use crate::core::{llm_provider_service, paper_service};
-use crate::pdf::layout::{generate_layout, import_structure_page, prepare_structure_input, LayoutConfig, LayoutPageEvent, LayoutPageResult, LayoutStartEvent, LayoutStreamEvent, LayoutBlock, PaperLayout, PROMPT_VERSION};
+use crate::pdf::layout::{generate_layout, import_structure_page, prepare_structure_input, LayoutConfig, LayoutEndEvent, LayoutPageEvent, LayoutPageResult, LayoutStartEvent, LayoutStreamEvent, LayoutBlock, PaperLayout, PROMPT_VERSION};
 
 /// Cheap cache key: metadata only. Never read or hash the PDF on the UI path.
 /// A changed mtime/size invalidates the cache without blocking on a large file.
@@ -343,6 +343,7 @@ pub async fn paper_layout_generate(
         "paper:layout-start",
         LayoutStartEvent {
             paper_id: id.clone(),
+            title: paper.title.clone(),
             model: cfg.model.clone(),
             prompt_version: PROMPT_VERSION.to_string(),
             total: total_pages,
@@ -452,6 +453,7 @@ pub async fn paper_layout_generate(
         );
     };
     let page_tx = partial_tx.clone();
+    let end_app = app.clone();
     let mut on_page = move |layout: crate::pdf::layout::LayoutPageResult, done: usize, total: usize, frontmatter: serde_json::Value| {
         let _ = page_tx.send((layout.clone(), done, total, frontmatter.clone()));
         let _ = app.emit(
@@ -499,6 +501,32 @@ pub async fn paper_layout_generate(
     let _ = writer.await;
     LAYOUT_ABORTS.lock().unwrap().remove(&id);
     state.cancel_tokens.lock().await.remove(&cancel_key);
+    let done_pages: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM paper_layout_pages WHERE paper_id = ? AND status = 'done'",
+    )
+    .bind(&id)
+    .fetch_one(&state.db)
+    .await
+    .unwrap_or(0);
+    let (end_status, end_error) = match &layout_result {
+        Ok(layout) => (if layout.complete { "done" } else { "partial" }, None),
+        Err(e) => {
+            let msg = e.to_string();
+            let cancelled = msg.contains("cancelled") || msg.contains("aborted");
+            (if cancelled { "cancelled" } else { "error" }, Some(msg))
+        }
+    };
+    let _ = end_app.emit(
+        "paper:layout-end",
+        LayoutEndEvent {
+            paper_id: id.clone(),
+            model: cfg.model.clone(),
+            status: end_status.to_string(),
+            total: total_pages,
+            done: done_pages as usize,
+            error: end_error,
+        },
+    );
     let layout = layout_result.map_err(|e| e.to_string())?;
     let now = crate::core::time::now_iso();
     let front = serde_json::to_string(&layout.frontmatter).unwrap_or_else(|_| "{}".into());

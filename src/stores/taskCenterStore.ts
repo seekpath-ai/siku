@@ -5,67 +5,92 @@ import {
   type AiTableProgress,
   type ClassifyProgress,
   type ReviewProgress,
+  type PaperLayoutStartEvent,
+  type PaperLayoutPageEvent,
+  type PaperLayoutEndEvent,
 } from '@/lib/tauri';
 
-/** 全局任务中心：汇总本次会话的长时间 AI 任务（综述 / 表格列 / 分类）。
- *  监听逻辑从 GlobalAiTasks 提升到本 store，标题栏 chips 与侧栏任务面板
- *  共用同一份状态。会话级内存状态，不持久化。批量导入由消费方直接订阅
- *  useBatchImportStore 合并展示（其 store 已镜像后端进度事件）。 */
+/** 全局任务中心：汇总本次会话的长时间 AI 任务。 */
 
-export type TaskKind = 'review' | 'table' | 'classify';
+export type TaskKind = 'review' | 'table' | 'classify' | 'layout';
 export type TaskStatus = 'running' | 'done' | 'partial' | 'cancelled' | 'error' | 'stopped';
 
 export interface TaskCenterItem {
+  /** 唯一任务 ID。layout 使用 layout:<paperId>，其它沿用 kind。 */
+  id: string;
   kind: TaskKind;
   /** 任务名，如 "AI 综述"。 */
   title: string;
-  /** 状态行，如 "综述 2/5" / "综述 已完成"。 */
+  /** 状态行，如 "综述 2/5" / "版式 3/20"。 */
   label: string;
   status: TaskStatus;
   startedAt: number;
   updatedAt: number;
+  /** layout 任务用于恢复文献。 */
+  paperId?: string;
 }
 
 interface TaskCenterState {
-  items: Partial<Record<TaskKind, TaskCenterItem>>;
-  /** 打开对应对话框时移除记录（chip 同时消失）；新进度事件会重新建立记录。 */
-  dismiss: (kind: TaskKind) => void;
+  items: Record<string, TaskCenterItem>;
+  dismiss: (id: string) => void;
   clearFinished: () => void;
 }
 
 export const useTaskCenterStore = create<TaskCenterState>((set) => ({
   items: {},
-  dismiss: (kind) =>
+  dismiss: (id) =>
     set((s) => {
       const items = { ...s.items };
-      delete items[kind];
+      delete items[id];
       return { items };
     }),
   clearFinished: () =>
     set((s) => {
-      const items: typeof s.items = {};
-      for (const [kind, item] of Object.entries(s.items)) {
-        if (item.status === 'running') items[kind as TaskKind] = item;
+      const items: Record<string, TaskCenterItem> = {};
+      for (const [id, item] of Object.entries(s.items)) {
+        if (item.status === 'running') items[id] = item;
       }
       return { items };
     }),
 }));
 
-function upsert(kind: TaskKind, title: string, label: string, status: TaskStatus) {
+/** 由任务中心点击 layout 条目时写入，Reader 挂载或收到后打开 Markdown 面板。 */
+interface LayoutOpenState {
+  paperId: string | null;
+  request: (paperId: string) => void;
+  consume: (paperId: string) => void;
+}
+
+export const useLayoutOpenStore = create<LayoutOpenState>((set) => ({
+  paperId: null,
+  request: (paperId) => set({ paperId }),
+  consume: (paperId) => set((s) => (s.paperId === paperId ? { paperId: null } : s)),
+}));
+
+function upsert(
+  id: string,
+  kind: TaskKind,
+  title: string,
+  label: string,
+  status: TaskStatus,
+  paperId?: string,
+) {
   useTaskCenterStore.setState((s) => {
-    const prev = s.items[kind];
+    const prev = s.items[id];
     const now = Date.now();
     const continuing = prev?.status === 'running' && status === 'running';
     return {
       items: {
         ...s.items,
-        [kind]: {
+        [id]: {
+          id,
           kind,
           title,
           label,
           status,
           startedAt: continuing ? prev.startedAt : now,
           updatedAt: now,
+          paperId,
         },
       },
     };
@@ -76,7 +101,7 @@ const REVIEW_TERMINAL_STAGES = new Set(['done', 'partial', 'cancelled', 'error']
 
 let listenersReady = false;
 
-/** 幂等安装三个 AI 进度事件监听；GlobalAiTasks 与任务面板挂载时各调一次。 */
+/** 幂等安装 AI 进度事件监听；GlobalAiTasks 与任务面板挂载时各调一次。 */
 export function ensureTaskCenterListeners() {
   if (listenersReady) return;
   listenersReady = true;
@@ -87,6 +112,7 @@ export function ensureTaskCenterListeners() {
       const status: TaskStatus =
         p.stage === 'done' ? 'done' : p.stage === 'partial' ? 'partial' : p.stage === 'cancelled' ? 'cancelled' : 'error';
       upsert(
+        'review',
         'review',
         'AI 综述',
         status === 'done'
@@ -100,42 +126,28 @@ export function ensureTaskCenterListeners() {
       );
       return;
     }
-    // Streaming delta/reasoning beats carry no counters (Default::default());
-    // keep the last real progress instead of degrading to "综述 进行中" for
-    // the whole writing phase.
     if (p.delta || p.reasoning) return;
     const done = p.donePapers ?? p.doneSections ?? null;
     const total = p.totalPapers ?? (p.totalSections || null);
-    upsert('review', 'AI 综述', done != null && total ? `综述 ${done}/${total}` : '综述 进行中', 'running');
+    upsert('review', 'review', 'AI 综述', done != null && total ? `综述 ${done}/${total}` : '综述 进行中', 'running');
   }).catch(() => {});
 
   listen<AiTableProgress>('library:ai-table-progress', (e) => {
     const p = e.payload;
-    // Reasoning beats carry placeholder counters — keep the real progress.
     if (p.reasoning) return;
     if (p.finished) {
       const status: TaskStatus = p.finished === 'done' ? 'done' : p.finished === 'cancelled' ? 'cancelled' : 'stopped';
-      upsert(
-        'table',
-        'AI 表格列',
-        status === 'done' ? '表格 已完成' : status === 'cancelled' ? '表格 已取消' : '表格 已停止',
-        status
-      );
+      upsert('table', 'table', 'AI 表格列', status === 'done' ? '表格 已完成' : status === 'cancelled' ? '表格 已取消' : '表格 已停止', status);
       return;
     }
-    upsert('table', 'AI 表格列', `表格 ${p.done + p.failed}/${p.total}`, 'running');
+    upsert('table', 'table', 'AI 表格列', `表格 ${p.done + p.failed}/${p.total}`, 'running');
   }).catch(() => {});
 
   listen<ClassifyProgress>(AI_CLASSIFY_PROGRESS_EVENT, (e) => {
     const p = e.payload;
     if (p.finished) {
       const status: TaskStatus = p.finished === 'done' ? 'done' : p.finished === 'cancelled' ? 'cancelled' : 'error';
-      upsert(
-        'classify',
-        'AI 文献分类',
-        status === 'done' ? '分类 已完成 · 待审阅' : status === 'cancelled' ? '分类 已取消' : '分类 失败',
-        status
-      );
+      upsert('classify', 'classify', 'AI 文献分类', status === 'done' ? '分类 已完成 · 待审阅' : status === 'cancelled' ? '分类 已取消' : '分类 失败', status);
       return;
     }
     const label =
@@ -146,6 +158,34 @@ export function ensureTaskCenterListeners() {
           : p.stage === 'hierarchize'
             ? '分类归纳层级中'
             : `分类起草 ${p.done}/${p.total}`;
-    upsert('classify', 'AI 文献分类', label, 'running');
+    upsert('classify', 'classify', 'AI 文献分类', label, 'running');
+  }).catch(() => {});
+
+  listen<PaperLayoutStartEvent>('paper:layout-start', (e) => {
+    const p = e.payload;
+    const id = `layout:${p.paper_id}`;
+    upsert(id, 'layout', p.title ? `AI 版式 · ${p.title}` : 'AI 版式', `版式 ${p.done}/${p.total || '?'}`, 'running', p.paper_id);
+  }).catch(() => {});
+
+  listen<PaperLayoutPageEvent>('paper:layout-page', (e) => {
+    const p = e.payload;
+    const id = `layout:${p.paper_id}`;
+    const prev = useTaskCenterStore.getState().items[id];
+    upsert(id, 'layout', prev?.title ?? 'AI 版式', `版式 ${p.done}/${p.total || '?'}`, 'running', p.paper_id);
+  }).catch(() => {});
+
+  listen<PaperLayoutEndEvent>('paper:layout-end', (e) => {
+    const p = e.payload;
+    const id = `layout:${p.paper_id}`;
+    const prev = useTaskCenterStore.getState().items[id];
+    const status: TaskStatus = p.status === 'done' ? 'done' : p.status === 'partial' ? 'partial' : p.status === 'cancelled' ? 'cancelled' : 'error';
+    upsert(
+      id,
+      'layout',
+      prev?.title ?? 'AI 版式',
+      status === 'done' ? '版式 已完成' : status === 'partial' ? '版式 部分完成' : status === 'cancelled' ? '版式 已停止' : '版式 失败',
+      status,
+      p.paper_id,
+    );
   }).catch(() => {});
 }

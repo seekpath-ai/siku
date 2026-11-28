@@ -11,7 +11,7 @@ import { MarkdownCode, MarkdownPre } from '@/components/chat/CodeBlock';
 import { openInBrowser } from '@/lib/externalLinks';
 import { resolveImageUrl } from '@/lib/imageCache';
 import { parseReaderUrl } from '@/lib/evidence';
-import { normalizeMathDelimiters } from '@/lib/mathDelimiters';
+import { normalizeDisplayMathBlocks, normalizeMathDelimiters } from '@/lib/mathDelimiters';
 import { rehypeReferenceAnchors, toReferenceCitations } from '@/lib/noteCitations';
 import { rewritePasswordTokens } from '@/lib/passwordToken';
 import type { PluggableList } from 'unified';
@@ -292,6 +292,7 @@ export function WikiMarkdown({
     });
     // 4. LLM-style math delimiters \(...\) / \[...\] → remark-math's $..$.
     text = normalizeMathDelimiters(text);
+    text = normalizeDisplayMathBlocks(text);
     // 5. Export only: citations jump to the note's own 参考文献 instead of the
     //    reader (the deep link is dead in a printed PDF).
     return citations === 'reference' ? toReferenceCitations(text) : text;

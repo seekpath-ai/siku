@@ -10,6 +10,9 @@ import { notesCreate, bookmarksCreate } from '@/lib/tauri';
 import { openNoteTab } from '@/lib/openNote';
 import { GlobalAiTasks } from './GlobalAiTasks';
 import { ContextMenu } from '@/components/ui/ContextMenu';
+import { Modal } from '@/components/ui/Modal';
+import { useTaskCenterStore, ensureTaskCenterListeners } from '@/stores/taskCenterStore';
+import { paperLayoutCancel } from '@/lib/tauri';
 
 function isTauri(): boolean {
   return typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
@@ -49,6 +52,7 @@ export function TitleBar() {
   const [openMenu, setOpenMenu] = useState<string | null>(null);
   const [tabContextMenu, setTabContextMenu] = useState<{ x: number; y: number; tabId: string } | null>(null);
   const [helpOpen, setHelpOpen] = useState(false);
+  const [pendingClose, setPendingClose] = useState<{ papers: string[]; run: () => void } | null>(null);
   const [appVersion, setAppVersion] = useState('0.1.0');
   const menuBarRef = useRef<HTMLDivElement>(null);
   const helpBtnRef = useRef<HTMLButtonElement>(null);
@@ -62,6 +66,7 @@ export function TitleBar() {
   const navigate = useNavigate();
 
   useEffect(() => {
+    ensureTaskCenterListeners();
     setInTauri(isTauri());
     if (!isTauri()) return;
     let unlisten: (() => void) | undefined;
@@ -165,8 +170,7 @@ export function TitleBar() {
     tabRefs.current.get(activeTabId)?.scrollIntoView({ inline: 'nearest', block: 'nearest' });
   }, [activeTabId]);
 
-  const handleCloseTab = useCallback((e: React.MouseEvent, tabId: string) => {
-    e.stopPropagation();
+  const closeTabNow = useCallback((tabId: string) => {
     close(tabId);
     const { activeTabId: nextId, tabs: remaining } = useTabStore.getState();
     if (nextId) {
@@ -178,12 +182,31 @@ export function TitleBar() {
     }
   }, [close, navigate]);
 
+  const requestCloseTabs = useCallback((tabIds: string[], run: () => void) => {
+    const papers = [...new Set(tabIds.map((tabId) => useTabStore.getState().findById(tabId)?.params?.paperId).filter((v): v is string => !!v))];
+    const running = papers.filter((paperId) => useTaskCenterStore.getState().items[`layout:${paperId}`]?.status === 'running');
+    if (running.length > 0) {
+      setPendingClose({ papers: running, run });
+      return;
+    }
+    run();
+  }, []);
+
+  const requestCloseTab = useCallback((tabId: string) => {
+    requestCloseTabs([tabId], () => closeTabNow(tabId));
+  }, [closeTabNow, requestCloseTabs]);
+
+  const handleCloseTab = useCallback((e: React.MouseEvent, tabId: string) => {
+    e.stopPropagation();
+    requestCloseTab(tabId);
+  }, [requestCloseTab]);
+
   const handleTabContextMenu = useCallback((e: React.MouseEvent, tabId: string) => {
     e.preventDefault();
     setTabContextMenu({ x: e.clientX, y: e.clientY, tabId });
   }, []);
 
-  const runContextAction = useCallback((action: () => void, targetTabId: string) => {
+  const finishContextClose = useCallback((targetTabId: string, action: () => void) => {
     action();
     setTabContextMenu(null);
     const { activeTabId: nextId, tabs: remaining } = useTabStore.getState();
@@ -525,11 +548,11 @@ export function TitleBar() {
           y={tabContextMenu.y}
           onClose={() => setTabContextMenu(null)}
           items={[
-            { label: '关闭', onClick: () => runContextAction(() => close(tabContextMenu.tabId), tabContextMenu.tabId) },
-            { label: '关闭其他', separatorBefore: true, onClick: () => runContextAction(() => closeOthers(tabContextMenu.tabId), tabContextMenu.tabId) },
-            { label: '关闭右侧', separatorBefore: true, onClick: () => runContextAction(() => closeToRight(tabContextMenu.tabId), tabContextMenu.tabId) },
-            { label: '关闭左侧', separatorBefore: true, onClick: () => runContextAction(() => closeToLeft(tabContextMenu.tabId), tabContextMenu.tabId) },
-            { label: '全部关闭', separatorBefore: true, onClick: () => runContextAction(() => closeAll(), tabContextMenu.tabId) },
+            { label: '关闭', onClick: () => { setTabContextMenu(null); requestCloseTab(tabContextMenu.tabId); } },
+            { label: '关闭其他', separatorBefore: true, onClick: () => { const keep = tabContextMenu.tabId; const ids = useTabStore.getState().tabs.filter((t) => t.id !== keep && t.closable !== false).map((t) => t.id); requestCloseTabs(ids, () => finishContextClose(keep, () => closeOthers(keep))); setTabContextMenu(null); } },
+            { label: '关闭右侧', separatorBefore: true, onClick: () => { const id = tabContextMenu.tabId; const list = useTabStore.getState().tabs; const idx = list.findIndex((t) => t.id === id); const ids = list.slice(idx + 1).filter((t) => t.closable !== false).map((t) => t.id); requestCloseTabs(ids, () => finishContextClose(id, () => closeToRight(id))); setTabContextMenu(null); } },
+            { label: '关闭左侧', separatorBefore: true, onClick: () => { const id = tabContextMenu.tabId; const list = useTabStore.getState().tabs; const idx = list.findIndex((t) => t.id === id); const ids = list.slice(0, idx).filter((t) => t.closable !== false).map((t) => t.id); requestCloseTabs(ids, () => finishContextClose(id, () => closeToLeft(id))); setTabContextMenu(null); } },
+            { label: '全部关闭', separatorBefore: true, onClick: () => { const ids = useTabStore.getState().tabs.filter((t) => t.closable !== false).map((t) => t.id); requestCloseTabs(ids, () => finishContextClose(activeTabId ?? '', () => closeAll())); setTabContextMenu(null); } },
           ]}
         />
       )}
@@ -551,6 +574,32 @@ export function TitleBar() {
           </button>
         </div>
       )}
+      {pendingClose && (
+        <Modal onClose={() => setPendingClose(null)} zTier="workspaceModal">
+          <div className="w-full max-w-sm rounded-lg border border-surface-hover bg-background p-4 shadow-2xl">
+            <div className="mb-2 text-sm font-medium text-text-primary">AI 版式仍在后台生成</div>
+            <p className="mb-4 text-xs leading-relaxed text-text-secondary/70">
+              关闭标签页不会停止生成。任务会继续显示在任务中心，完成后可以重新打开文献查看。
+            </p>
+            <div className="flex justify-end gap-2">
+              <button onClick={() => setPendingClose(null)} className="rounded border border-surface-hover px-3 py-1.5 text-xs text-text-secondary hover:bg-surface-hover">取消</button>
+              <button
+                onClick={() => { const papers = pendingClose.papers; setPendingClose(null); void Promise.all(papers.map((id) => paperLayoutCancel(id).catch(() => {}))); pendingClose.run(); }}
+                className="rounded border border-red-500/30 bg-red-500/10 px-3 py-1.5 text-xs text-red-400 hover:bg-red-500/20"
+              >
+                停止并关闭
+              </button>
+              <button
+                onClick={() => { const run = pendingClose.run; setPendingClose(null); run(); }}
+                className="rounded bg-primary px-3 py-1.5 text-xs text-white hover:bg-primary/90"
+              >
+                继续后台生成
+              </button>
+            </div>
+          </div>
+        </Modal>
+      )}
+
     </div>
   );
 }

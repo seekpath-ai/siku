@@ -22,7 +22,7 @@ import {
   assistantRemarkPlugins,
   markdownUrlTransform,
 } from './markdownConfig';
-import { normalizeMathDelimiters } from '@/lib/mathDelimiters';
+import { normalizeDisplayMathBlocks, normalizeMathDelimiters } from '@/lib/mathDelimiters';
 import { ContextMenu } from '@/components/ui/ContextMenu';
 import { CollapsibleText } from '@/components/ui/CollapsibleText';
 import { splitArtifactSection } from '@/lib/artifactSection';
@@ -214,7 +214,7 @@ function MessageBubbleInner({ message, agentSteps = [], prevUserMessage, highlig
     [isUser, displayContent],
   );
   const normalizedContent = useMemo(
-    () => (isUser ? splitContent.body : normalizeMathDelimiters(splitContent.body)),
+    () => (isUser ? splitContent.body : normalizeDisplayMathBlocks(normalizeMathDelimiters(splitContent.body))),
     [isUser, splitContent.body]
   );
 

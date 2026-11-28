@@ -38,6 +38,32 @@ function convertSegment(text: string): string {
  *  of GPT-/DeepSeek-style models) into the `$...$` / `$$...$$` that
  *  remark-math understands. Code blocks and inline code are located with the
  *  real parser and copied byte-for-byte, so normal content is not corrupted. */
+/** remark-math treats `$$x$$` on one line as inline math, not display math.
+ *  Normalize a standalone same-line `$$...$$` line into a real block:
+ *  `$$\nx\n$$`. Code blocks/inline code are left untouched. */
+export function normalizeDisplayMathBlocks(src: string): string {
+  if (!src.includes('$$')) return src;
+  const ranges = codeRanges(src);
+  const convert = (text: string) => text.replace(
+    /(^|\n)([ \t]*)\$\$([^\n]*?)\$\$([ \t]*)(?=\n|$)/g,
+    (match, lead: string, indent: string, inner: string) => {
+      const body = inner.trim();
+      if (!body) return match;
+      return `${lead}${indent}$$\n${body}\n${indent}$$`;
+    },
+  );
+  let out = '';
+  let pos = 0;
+  for (const [s, e] of ranges) {
+    if (s < pos) continue;
+    out += convert(src.slice(pos, s));
+    out += src.slice(s, e);
+    pos = e;
+  }
+  out += convert(src.slice(pos));
+  return out;
+}
+
 export function normalizeMathDelimiters(src: string): string {
   if (!src.includes('\\(') && !src.includes('\\[')) return src;
   const ranges = codeRanges(src);

@@ -1,6 +1,6 @@
 import { useMemo } from 'react';
 import ReactMarkdown from 'react-markdown';
-import { normalizeMathDelimiters } from '@/lib/mathDelimiters';
+import { normalizeDisplayMathBlocks, normalizeMathDelimiters } from '@/lib/mathDelimiters';
 import { splitArtifactSection } from '@/lib/artifactSection';
 import { ArtifactSection } from './ArtifactSection';
 import {
@@ -16,7 +16,7 @@ interface Props {
 
 export function StreamingContent({ content }: Props) {
   const split = useMemo(() => splitArtifactSection(content), [content]);
-  const normalized = useMemo(() => normalizeMathDelimiters(split.body), [split.body]);
+  const normalized = useMemo(() => normalizeDisplayMathBlocks(normalizeMathDelimiters(split.body)), [split.body]);
   return (
     <>
       <div className="prose prose-sm prose-invert max-w-none [&>*:first-child]:mt-0 [overflow-wrap:anywhere]">

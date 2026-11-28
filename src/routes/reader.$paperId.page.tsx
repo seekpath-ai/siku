@@ -17,6 +17,8 @@ import type { PDFDocumentProxy } from 'pdfjs-dist';
 import { ComparePanel, type CompareDisplayMode } from '@/components/reader/ComparePanel';
 import { LayoutComparePanel } from '@/components/reader/LayoutComparePanel';
 import { LayoutRunSidebar } from '@/components/reader/LayoutRunSidebar';
+import { TranslateScopeDialog, type TranslationScope } from '@/components/reader/TranslateScopeDialog';
+import { LayoutGenerateScopeDialog } from '@/components/reader/LayoutGenerateScopeDialog';
 import type { StructureOverlayRegion } from '@/components/reader/StructureOverlay';
 import { PdfOutline } from '@/components/reader/PdfOutline';
 import { PdfThumbnails } from '@/components/reader/PdfThumbnails';
@@ -36,6 +38,7 @@ import { useSnippetStore } from '@/stores/snippetStore';
 import { useReaderStore } from '@/stores/readerStore';
 import { useEvidenceStore } from '@/stores/evidenceStore';
 import { useTranslationStore } from '@/stores/translationStore';
+import { useLayoutOpenStore } from '@/stores/taskCenterStore';
 import {
   readPdfBytes, annotationUpdateTranslation, paperRecordRead,
   exportPdf, openPaperInSystem, paperGetParagraphs,
@@ -66,6 +69,72 @@ const ZOOM_MODE_LABELS: Record<ZoomMode, string> = {
 };
 
 const routeApi = getRouteApi('/reader/$paperId');
+
+function layoutTranslationItemsFor(
+  layout: PaperLayout | null,
+  scope: TranslationScope,
+  skipReferences: boolean,
+  skipAppendix: boolean,
+  currentPage: number,
+  selectedSectionIds: string[] = [],
+): { id: string; text: string }[] {
+  if (!layout) return [];
+  const skipTypes = new Set(['code', 'formula', 'metadata', 'page-header', 'page-footer']);
+  const refsRe = /^(references|bibliography|works cited|参考文献)(?:\s|$)/i;
+  const appendixRe = /^(appendix|appendices|附录)(?:\s|$)/i;
+  const ordered = layout.pages.flatMap((page) => page.blocks
+    .filter((b) => b.visible && !skipTypes.has(b.type) && b.source_text.trim().length > 0)
+    .map((b) => ({ ...b, page: page.page })))
+    .sort((a, b) => a.page - b.page || a.order - b.order);
+  const headingIndexes = ordered
+    .map((b, i) => (b.type === 'heading' ? i : -1))
+    .filter((i) => i >= 0);
+  const sectionForIndex = new Map<number, string>();
+  for (let h = 0; h < headingIndexes.length; h++) {
+    const start = headingIndexes[h];
+    const end = headingIndexes[h + 1] ?? ordered.length;
+    const heading = ordered[start];
+    for (let i = start; i < end; i++) sectionForIndex.set(i, heading.id);
+  }
+  const selectedSections = new Set(selectedSectionIds);
+  let inReferences = false;
+  let inAppendix = false;
+  const items: { id: string; text: string }[] = [];
+  for (const b of ordered) {
+    if (b.type === 'heading' || b.type === 'abstract') {
+      const label = (b.source_text || b.markdown).replace(/^#+\s*/, '').trim();
+      if (refsRe.test(label)) { inReferences = true; inAppendix = false; }
+      else if (appendixRe.test(label)) { inAppendix = true; inReferences = false; }
+    }
+    if (scope === 'current' && b.page !== currentPage) continue;
+    if (scope === 'sections') {
+      const sectionId = sectionForIndex.get(ordered.indexOf(b));
+      if (sectionId && !selectedSections.has(sectionId)) continue;
+    }
+    if (scope === 'body' && (inReferences || inAppendix || b.type === 'reference')) continue;
+    if (scope !== 'body') {
+      if (skipReferences && (inReferences || b.type === 'reference')) continue;
+      if (skipAppendix && inAppendix) continue;
+    }
+    items.push({ id: b.id, text: b.source_text });
+  }
+  const title = layout.frontmatter.title?.raw?.trim();
+  if (title && scope !== 'current') items.unshift({ id: '__title__', text: title });
+  return items;
+}
+
+function getLayoutSections(layout: PaperLayout | null): { id: string; label: string; level: number; page: number }[] {
+  if (!layout) return [];
+  return layout.pages.flatMap((page) => page.blocks
+    .filter((b) => b.type === 'heading' && b.visible)
+    .map((b) => ({
+      id: b.id,
+      label: (b.source_text || b.markdown.replace(/^#+\s*/, '')).trim(),
+      level: Math.max(1, Math.min(3, b.level ?? 1)),
+      page: page.page,
+    })))
+    .filter((s) => s.label.length > 0);
+}
 
 function ReaderView({ paperId }: { paperId: string }) {
   const navigate = routeApi.useNavigate();
@@ -106,7 +175,6 @@ function ReaderView({ paperId }: { paperId: string }) {
   const [readingMode, setReadingMode] = useState(false);
   const [readingWidth, setReadingWidth] = useState<ReadingWidth>(loadReadingWidth);
   const [readingTocOpen, setReadingTocOpen] = useState(() => localStorage.getItem('siku_reading_toc') !== '0');
-  const [windowWidth, setWindowWidth] = useState(() => window.innerWidth);
   /** Dual-pane sync: PDF and text follow each other while scrolling. */
   /** Which pane is driving the sync right now, and when — the follower's own
    *  scroll events must be ignored or the two panes push each other. */
@@ -141,6 +209,12 @@ function ReaderView({ paperId }: { paperId: string }) {
   const [transMode, setTransMode] = useState<CompareDisplayMode>(
     () => (localStorage.getItem('siku.reader.compareMode') as CompareDisplayMode) || 'orig',
   );
+  const [showTranslateScope, setShowTranslateScope] = useState(false);
+  const [showLayoutScope, setShowLayoutScope] = useState(false);
+  const [layoutScopeForce, setLayoutScopeForce] = useState(false);
+  const [translationScope, setTranslationScope] = useState<TranslationScope>(
+    () => (localStorage.getItem('siku_translation_scope') as TranslationScope) || 'body',
+  );
   const [translations, setTranslations] = useState<Record<number, string>>({});
   const [transErrors, setTransErrors] = useState<Record<number, string>>({});
   const [layoutTranslations, setLayoutTranslations] = useState<Record<string, string>>({});
@@ -173,18 +247,17 @@ function ReaderView({ paperId }: { paperId: string }) {
   }, [readingWidth]);
 
   useEffect(() => {
-    localStorage.setItem('siku_reading_toc', readingTocOpen ? '1' : '0');
-  }, [readingTocOpen]);
+    localStorage.setItem('siku_translation_scope', translationScope);
+  }, [translationScope]);
 
   useEffect(() => {
-    const onResize = () => setWindowWidth(window.innerWidth);
-    window.addEventListener('resize', onResize);
-    return () => window.removeEventListener('resize', onResize);
-  }, []);
+    localStorage.setItem('siku_reading_toc', readingTocOpen ? '1' : '0');
+  }, [readingTocOpen]);
 
   const [structureOverlays, setStructureOverlays] = useState<StructureOverlayRegion[] | null>(null);
   const [textRegionTarget, setTextRegionTarget] = useState<{ page: number; block: PaperLayoutBlock } | null>(null);
   const [rectRegionTarget, setRectRegionTarget] = useState<{ page: number; block: PaperLayoutBlock } | null>(null);
+  const pendingLayoutOpen = useLayoutOpenStore((s) => s.paperId);
   useEffect(() => {
     if (!textRegionTarget && !rectRegionTarget) return;
     const onKey = (e: KeyboardEvent) => {
@@ -474,18 +547,43 @@ function ReaderView({ paperId }: { paperId: string }) {
     };
   }, [paperId]);
 
-  const handleGenerateLayout = useCallback(async () => {
-    const resume = !!layout && layout.complete !== true;
+  const detectLayoutBodyEnd = useCallback(async (): Promise<number | null> => {
+    const total = totalPages > 0 ? totalPages : (paper?.page_count ?? 0);
+    if (total <= 0) return null;
+    const first = Math.max(1, Math.floor(total * 0.3));
+    for (let page = first; page <= total; page++) {
+      const content = await pdfViewerRef.current?.getPageTextContent(page);
+      if (!content) continue;
+      const text = content.items.map((item) => item.str).join(' ').toLowerCase();
+      const head = text.slice(0, 900);
+      if (/(^|\s)(references|bibliography|参考文献)(\s|$)/.test(head) || /(^|\s)(appendix|appendices|附录)(\s|$)/.test(head)) {
+        return page - 1;
+      }
+    }
+    return null;
+  }, [totalPages, paper?.page_count]);
+
+  const openLayoutScope = useCallback((force: boolean) => {
+    setLayoutScopeForce(force);
+    setShowLayoutScope(true);
+  }, []);
+
+  const handleGenerateLayout = useCallback(() => {
+    openLayoutScope(false);
+  }, [openLayoutScope]);
+
+  const handleStartLayoutScope = useCallback(async (pages: number[]) => {
+    setShowLayoutScope(false);
     setLayoutGenerating(true);
     setLayoutCancelling(false);
     setLayoutError(null);
-    setLayoutProgress({ done: layout?.pages.length ?? 0, total: layoutRun?.total ?? 0 });
+    setLayoutProgress({ done: 0, total: pages.length });
     setLayoutRun(null);
     setLayoutStreams({});
     setLayoutRunOpen(true);
     setActiveLayoutBlockId(null);
     try {
-      const value = await paperLayoutGenerate(paperId, !resume);
+      const value = await paperLayoutGenerate(paperId, layoutScopeForce, pages);
       setLayout(value);
     } catch (e) {
       const msg = String(e).replace(/^Error:\s*/, '');
@@ -494,26 +592,15 @@ function ReaderView({ paperId }: { paperId: string }) {
       setLayoutGenerating(false);
       setLayoutCancelling(false);
     }
-  }, [paperId, layout, layoutRun?.total]);
+  }, [paperId, layoutScopeForce]);
 
   const handleRegenerateAll = useCallback(async () => {
     if (layout?.pages.some((p) => p.blocks.some((b) => b.edited))) {
       const ok = await confirm('当前版式包含手动修改，重新生成会覆盖这些修改。是否继续？', '重新生成全部');
       if (!ok) return;
     }
-    setLayoutGenerating(true);
-    setLayoutCancelling(false);
-    setLayoutError(null);
-    setLayoutRunOpen(true);
-    setLayoutProgress({ done: 0, total: layoutRun?.total ?? layout?.pages.length ?? 0 });
-    try {
-      setLayout(await paperLayoutGenerate(paperId, true));
-    } catch (e) {
-      setLayoutError(String(e).replace(/^Error:\s*/, ''));
-    } finally {
-      setLayoutGenerating(false);
-    }
-  }, [paperId, layoutRun?.total, layout?.pages.length, layout, confirm]);
+    openLayoutScope(true);
+  }, [layout, confirm, openLayoutScope]);
 
   const handleRegeneratePage = useCallback(async (page: number) => {
     const target = layout?.pages.find((p) => p.page === page);
@@ -692,6 +779,11 @@ function ReaderView({ paperId }: { paperId: string }) {
     return items;
   }, [layout]);
 
+  const translationSections = useMemo(() => getLayoutSections(layout), [layout]);
+  const translationCountFor = useCallback((scope: TranslationScope, skipReferences: boolean, skipAppendix: boolean, selectedSections: string[] = []) => (
+    layoutTranslationItemsFor(layout, scope, skipReferences, skipAppendix, currentPage, selectedSections).length
+  ), [layout, currentPage]);
+
   // 译文/双语模式下预热 Markdown block 的本地缓存，不调用模型。
   useEffect(() => {
     if (panel !== 'compare' || compareView !== 'layout' || transMode === 'orig' || layoutTranslationItems.length === 0) return;
@@ -712,13 +804,13 @@ function ReaderView({ paperId }: { paperId: string }) {
     return () => { stale = true; };
   }, [panel, compareView, transMode, translateTargetLang, layoutTranslationItems]);
 
-  const handleTranslateLayout = async () => {
+  const handleTranslateLayout = async (itemsArg?: { id: string; text: string }[]) => {
     if (!layout) return;
     if (transRunning) {
       void translationCancelBatch(layoutTransRequestId);
       return;
     }
-    const items = layoutTranslationItems;
+    const items = itemsArg ?? layoutTranslationItems;
     if (items.length === 0) return;
     let known = layoutTranslations;
     const missingNow = items.filter((item) => known[item.id] == null);
@@ -738,12 +830,6 @@ function ReaderView({ paperId }: { paperId: string }) {
       if (transMode === 'orig') setTransMode('bilingual');
       return;
     }
-    const ok = await confirm(
-      `将对 ${missing.length} 个 Markdown 条目调用模型（共 ${items.length} 条），结果缓存在本地。是否继续？`,
-      'Markdown 翻译',
-    );
-    if (!ok) return;
-
     const texts = items.map((item) => item.text);
     setTransRunning(true);
     setLayoutTransErrors({});
@@ -777,6 +863,17 @@ function ReaderView({ paperId }: { paperId: string }) {
       layoutTransUnlistenRef.current?.();
       layoutTransUnlistenRef.current = null;
     }
+  };
+
+  const handleStartScopeTranslation = (
+    scope: TranslationScope,
+    skipReferences: boolean,
+    skipAppendix: boolean,
+    selectedSections: string[],
+  ) => {
+    setTranslationScope(scope);
+    const items = layoutTranslationItemsFor(layout, scope, skipReferences, skipAppendix, currentPage, selectedSections);
+    void handleTranslateLayout(items);
   };
 
   const handleTranslateParagraph = async (index: number, force: boolean) => {
@@ -1168,6 +1265,14 @@ function ReaderView({ paperId }: { paperId: string }) {
     await handleUpdateBlock(target.page, target.block, { parts, bbox });
   }, [textRegionTarget, layout, handleUpdateBlock]);
 
+  useEffect(() => {
+    if (pendingLayoutOpen !== paperId) return;
+    setPanel('compare');
+    setCompareView('layout');
+    setLayoutRunOpen(true);
+    useLayoutOpenStore.getState().consume(paperId);
+  }, [pendingLayoutOpen, paperId]);
+
   // ── Structure overlay from AI layout pages ──
   const buildStructureOverlays = useCallback((data: PaperLayout | null) => {
     if (!data) { setStructureOverlays(null); return; }
@@ -1363,7 +1468,7 @@ function ReaderView({ paperId }: { paperId: string }) {
   // paper.page_count metadata is only a fallback (it may be missing/stale).
   const effectiveTotalPages = totalPages > 0 ? totalPages : (paper?.page_count ?? 0);
   const hasLayoutHeadings = !!layout?.pages.some((p) => p.blocks.some((b) => b.type === 'heading' && b.visible));
-  const tocPinned = readingMode && readingWidth !== 'full' && windowWidth >= (readingWidth === 'wide' ? 1688 : 1448);
+  const tocPinned = readingMode && readingWidth !== 'full' && readingTocOpen;
 
   const updatePageInput = (v: string | null) => {
     pageInputRef.current = v;
@@ -1853,7 +1958,11 @@ function ReaderView({ paperId }: { paperId: string }) {
                     </button>
                   </div>
                   <button
-                    onClick={compareView === 'layout' ? handleTranslateLayout : handleTranslateAll}
+                    onClick={() => {
+                      if (transRunning) { void handleTranslateLayout(); return; }
+                      if (compareView === 'layout') { setShowTranslateScope(true); return; }
+                      void handleTranslateAll();
+                    }}
                     disabled={compareView === 'layout' ? !layout : !compareParagraphs}
                     className={`flex items-center gap-1 rounded px-2 py-0.5 text-xs ${transRunning ? 'bg-primary/10 text-primary' : 'text-text-secondary hover:bg-surface-hover disabled:opacity-40'}`}
                     title={transRunning ? '取消翻译（已完成结果会保留在缓存）' : '翻译当前视图，结果缓存到本地'}
@@ -1983,6 +2092,25 @@ function ReaderView({ paperId }: { paperId: string }) {
             )}
           </>
         )}
+              <LayoutGenerateScopeDialog
+                isOpen={showLayoutScope}
+                onClose={() => setShowLayoutScope(false)}
+                totalPages={effectiveTotalPages}
+                currentPage={currentPage}
+                force={layoutScopeForce}
+                detectBodyEnd={detectLayoutBodyEnd}
+                onStart={handleStartLayoutScope}
+              />
+              <TranslateScopeDialog
+                isOpen={showTranslateScope}
+                onClose={() => setShowTranslateScope(false)}
+                currentPage={currentPage}
+                countFor={translationCountFor}
+                sections={translationSections}
+                initialScope={translationScope}
+                onStart={handleStartScopeTranslation}
+              />
+
       </div>
     </div>
   );

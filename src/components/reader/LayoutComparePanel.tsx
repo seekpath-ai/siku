@@ -510,7 +510,7 @@ export function LayoutComparePanel({
             {headings.map((h) => (
               <button
                 key={h.id}
-                onClick={() => { scrollToHeading(h.id); onCloseToc?.(); }}
+                onClick={() => scrollToHeading(h.id)}
                 className={`block w-full truncate rounded px-2 py-1 text-left text-[11px] transition-colors ${
                   activeHeading === h.id ? 'bg-primary/10 text-primary' : 'text-text-secondary/70 hover:bg-surface-hover hover:text-text-primary'
                 }`}

@@ -120,6 +120,8 @@ pub struct PaperLayout {
 #[derive(Debug, Clone, Serialize)]
 pub struct LayoutStartEvent {
     pub paper_id: String,
+    #[serde(default)]
+    pub title: String,
     pub model: String,
     pub prompt_version: String,
     pub total: usize,
@@ -136,6 +138,17 @@ pub struct LayoutStreamEvent {
     pub kind: String,
     pub delta: String,
     pub elapsed_ms: u64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct LayoutEndEvent {
+    pub paper_id: String,
+    pub model: String,
+    pub status: String,
+    pub total: usize,
+    pub done: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -211,6 +224,17 @@ pub fn recrop_asset(
 ) -> Result<String> {
     crop_asset(page_png, out_dir, id, bbox, width, height)
         .ok_or_else(|| SikuError::PdfParse("框选区域太小，无法截图".into()))
+}
+
+fn normalize_formula_markdown(md: &str) -> String {
+    let trimmed = md.trim();
+    if trimmed.starts_with("$$") && trimmed.ends_with("$$") && trimmed.len() > 4 {
+        let inner = &trimmed[2..trimmed.len() - 2];
+        if !inner.contains('\n') {
+            return format!("$$\n{}\n$$", inner.trim());
+        }
+    }
+    md.to_string()
 }
 
 fn prompt(page: &LayoutPage) -> (String, String) {
@@ -680,8 +704,8 @@ fn reconcile_page(page: &LayoutPage, data: &Value, page_png: &Path, out_dir: &Pa
                     if md.contains('|') { md.to_string() } else { asset.as_ref().map(|a| format!("![]({a})")).unwrap_or(source_text.clone()) }
                 }
                 "formula" => {
-                    let md = rb["markdown"].as_str().unwrap_or("");
-                    if md.contains('$') { md.to_string() } else { asset.as_ref().map(|a| format!("![]({a})")).unwrap_or(source_text.clone()) }
+                    let md = normalize_formula_markdown(rb["markdown"].as_str().unwrap_or(""));
+                    if md.contains('$') { md } else { asset.as_ref().map(|a| format!("![]({a})")).unwrap_or(source_text.clone()) }
                 }
                 "metadata" | "page-header" | "page-footer" | "reference" => source_text.clone(),
                 _ => source_text.clone(),

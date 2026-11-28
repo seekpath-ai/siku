@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { CheckCircle2, ListChecks, Loader2, MinusCircle, XCircle } from 'lucide-react';
+import { CheckCircle2, ListChecks, Loader2, MinusCircle, XCircle, Square } from 'lucide-react';
+import { useNavigate } from '@tanstack/react-router';
 import {
   ensureTaskCenterListeners,
   useTaskCenterStore,
@@ -10,16 +11,21 @@ import { useBatchImportStore } from '@/stores/batchImportStore';
 import { useAiTableStore } from '@/stores/aiTableStore';
 import { useReviewStore } from '@/stores/reviewStore';
 import { useAiClassifyStore } from '@/stores/aiClassifyStore';
+import { useTabStore } from '@/stores/tabStore';
+import { useLayoutOpenStore } from '@/stores/taskCenterStore';
+import { paperLayoutCancel } from '@/lib/tauri';
 
-type PanelKind = 'review' | 'table' | 'classify' | 'batchImport';
+type PanelKind = 'review' | 'table' | 'classify' | 'layout' | 'batchImport';
 
 interface PanelEntry {
+  id: string;
   kind: PanelKind;
   title: string;
   label: string;
   status: TaskStatus;
   updatedAt: number;
   disabled?: boolean;
+  paperId?: string;
 }
 
 function StatusIcon({ status }: { status: TaskStatus }) {
@@ -38,6 +44,7 @@ export function TaskCenterButton() {
   const panelRef = useRef<HTMLDivElement>(null);
 
   const items = useTaskCenterStore((s) => s.items);
+  const navigate = useNavigate();
   const bi = useBatchImportStore();
   const tableRestorable = useAiTableStore((s) => s.paperIds.length > 0);
 
@@ -71,6 +78,7 @@ export function TaskCenterButton() {
       bi.total > 0 || bi.running
         ? [
             {
+              id: 'batchImport',
               kind: 'batchImport' as const,
               title: bi.label,
               label: bi.running
@@ -99,13 +107,18 @@ export function TaskCenterButton() {
       useBatchImportStore.getState().reopen();
       return;
     }
-    // Same rule as the title-bar chips: only terminal records are dismissed,
-    // a running task keeps its record so it reappears the moment the dialog
-    // closes again.
-    if (entry.status !== 'running') useTaskCenterStore.getState().dismiss(entry.kind);
+    if (entry.status !== 'running') useTaskCenterStore.getState().dismiss(entry.id);
     if (entry.kind === 'review') useReviewStore.getState().reopen();
     else if (entry.kind === 'table') useAiTableStore.getState().reopen();
-    else useAiClassifyStore.setState({ open: true });
+    else if (entry.kind === 'classify') useAiClassifyStore.setState({ open: true });
+    else if (entry.kind === 'layout' && entry.paperId) {
+      const tabId = `reader-${entry.paperId}`;
+      const tabs = useTabStore.getState();
+      if (tabs.findById(tabId)) tabs.activate(tabId);
+      else tabs.open({ id: tabId, title: '文献', route: '/reader/$paperId', params: { paperId: entry.paperId } });
+      useLayoutOpenStore.getState().request(entry.paperId);
+      navigate({ to: '/reader/$paperId', params: { paperId: entry.paperId } });
+    }
   };
 
   const clearFinished = () => {
@@ -164,20 +177,30 @@ export function TaskCenterButton() {
                 </div>
               ) : (
                 entries.map((entry) => (
-                  <button
-                    key={entry.kind}
-                    data-testid={`task-center-item-${entry.kind}`}
-                    disabled={entry.disabled}
-                    onClick={() => restore(entry)}
-                    title={entry.disabled ? '该任务无法恢复（文献集已清空）' : '点击打开对应任务窗口'}
-                    className="flex w-full items-center gap-2.5 px-3 py-2 text-left transition-colors hover:bg-surface-hover disabled:opacity-40 disabled:cursor-not-allowed"
-                  >
-                    <StatusIcon status={entry.status} />
-                    <span className="min-w-0 flex-1">
-                      <span className="block text-xs text-text-primary truncate">{entry.title}</span>
-                      <span className="block text-[11px] text-text-secondary truncate">{entry.label}</span>
-                    </span>
-                  </button>
+                  <div key={entry.id} className="flex items-center gap-1 pr-2 hover:bg-surface-hover">
+                    <button
+                      data-testid={`task-center-item-${entry.kind}`}
+                      disabled={entry.disabled}
+                      onClick={() => restore(entry)}
+                      title={entry.disabled ? '该任务无法恢复（文献集已清空）' : '点击打开对应任务窗口'}
+                      className="flex min-w-0 flex-1 items-center gap-2.5 px-3 py-2 text-left transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
+                    >
+                      <StatusIcon status={entry.status} />
+                      <span className="min-w-0 flex-1">
+                        <span className="block text-xs text-text-primary truncate">{entry.title}</span>
+                        <span className="block text-[11px] text-text-secondary truncate">{entry.label}</span>
+                      </span>
+                    </button>
+                    {entry.kind === 'layout' && entry.status === 'running' && entry.paperId && (
+                      <button
+                        onClick={(e) => { e.stopPropagation(); void paperLayoutCancel(entry.paperId!); }}
+                        className="p-1 text-text-secondary/50 hover:text-red-400"
+                        title="停止任务"
+                      >
+                        <Square size={11} />
+                      </button>
+                    )}
+                  </div>
                 ))
               )}
             </div>

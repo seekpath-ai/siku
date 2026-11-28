@@ -1,19 +1,16 @@
 import { useEffect } from 'react';
 import { Check, Loader2 } from 'lucide-react';
+import { useNavigate } from '@tanstack/react-router';
 import { useAiTableStore } from '@/stores/aiTableStore';
 import { useReviewStore } from '@/stores/reviewStore';
 import { useAiClassifyStore } from '@/stores/aiClassifyStore';
-import { ensureTaskCenterListeners, useTaskCenterStore, type TaskKind } from '@/stores/taskCenterStore';
+import { useTabStore } from '@/stores/tabStore';
+import { ensureTaskCenterListeners, useLayoutOpenStore, useTaskCenterStore, type TaskKind } from '@/stores/taskCenterStore';
 
-/** Global entry point for long-running library AI tasks (综述 / 表格列 /
- *  分类). The dialogs live in AppShell and the backend keeps working after
- *  they are closed, so this strip — mounted in the TitleBar — reports every
- *  in-flight run and reopens its dialog on click. A finished run keeps its
- *  chip ("已完成") until the user opens the dialog: otherwise finishing
- *  while the user is on another page would go unnoticed. Progress state lives
- *  in taskCenterStore, shared with the sidebar task-center panel. */
+/** Global entry point for long-running AI tasks. */
 export function GlobalAiTasks() {
   const items = useTaskCenterStore((s) => s.items);
+  const navigate = useNavigate();
 
   const reviewOpen = useReviewStore((s) => s.open);
   const tableOpen = useAiTableStore((s) => s.open);
@@ -23,29 +20,32 @@ export function GlobalAiTasks() {
     ensureTaskCenterListeners();
   }, []);
 
-  const openTask = (kind: TaskKind) => {
-    // Only a terminal record is dismissed on open. A running task keeps its
-    // record: the chip hides via dialogOpen and must reappear on close without
-    // waiting for the next non-reasoning progress beat (thinking models can
-    // go a whole paper without one).
-    const item = useTaskCenterStore.getState().items[kind];
-    if (item && item.status !== 'running') useTaskCenterStore.getState().dismiss(kind);
+  const openLayout = (paperId: string) => {
+    const tabId = `reader-${paperId}`;
+    const tabs = useTabStore.getState();
+    if (tabs.findById(tabId)) tabs.activate(tabId);
+    else tabs.open({ id: tabId, title: '文献', route: '/reader/$paperId', params: { paperId } });
+    useLayoutOpenStore.getState().request(paperId);
+    navigate({ to: '/reader/$paperId', params: { paperId } });
+  };
+
+  const openTask = (id: string, kind: TaskKind) => {
+    const item = useTaskCenterStore.getState().items[id];
+    if (item && item.status !== 'running') useTaskCenterStore.getState().dismiss(id);
     if (kind === 'review') useReviewStore.getState().reopen();
     else if (kind === 'table') useAiTableStore.getState().reopen();
-    // The classify dialog owns its own session state; re-open it without
-    // touching that state (no openWith — that would need the paper set and
-    // reset the run).
-    else useAiClassifyStore.setState({ open: true });
+    else if (kind === 'classify') useAiClassifyStore.setState({ open: true });
+    else if (item?.paperId) openLayout(item.paperId);
   };
 
   const dialogOpen: Record<TaskKind, boolean> = {
     review: reviewOpen,
     table: tableOpen,
     classify: classifyOpen,
+    layout: false,
   };
 
-  const chips = (Object.entries(items) as [TaskKind, (typeof items)[TaskKind]][])
-    .filter((e): e is [TaskKind, NonNullable<(typeof items)[TaskKind]>] => e[1] != null && !dialogOpen[e[0]]);
+  const chips = Object.values(items).filter((item) => item != null && !dialogOpen[item.kind]);
   if (chips.length === 0) return null;
 
   return (
@@ -55,11 +55,11 @@ export function GlobalAiTasks() {
       className="flex items-center gap-1 px-1 shrink-0"
       aria-label="AI 任务"
     >
-      {chips.map(([key, item]) => (
+      {chips.map((item) => (
         <button
-          key={key}
-          data-testid={`ai-task-chip-${key}`}
-          onClick={() => openTask(key)}
+          key={item.id}
+          data-testid={`ai-task-chip-${item.kind}`}
+          onClick={() => openTask(item.id, item.kind)}
           title="点击打开对应任务窗口"
           className={`flex items-center gap-1 px-2 h-[22px] rounded-full border text-[11px] whitespace-nowrap transition-colors ${
             item.status === 'running'
@@ -67,9 +67,6 @@ export function GlobalAiTasks() {
               : 'border-emerald-500/40 bg-emerald-500/10 text-emerald-400 hover:bg-emerald-500/20'
           }`}
         >
-          {/* No infinite CSS animation here: in a transparent frameless window
-              every spinner frame forces a full-window alpha recomposite, which
-              freezes the Win11 DWM path. Static icon + progress text instead. */}
           {item.status === 'running' ? <Loader2 size={10} /> : <Check size={10} />}
           {item.label}
         </button>

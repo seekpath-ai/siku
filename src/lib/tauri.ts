@@ -444,6 +444,7 @@ export interface PaperLayout {
 /** Emitted before the first page request, while the first page is still in flight. */
 export interface PaperLayoutStartEvent {
   paper_id: string;
+  title?: string;
   model: string;
   prompt_version: string;
   total: number;
@@ -461,6 +462,15 @@ export interface PaperLayoutStreamEvent {
 }
 
 /** One page emitted by paper_layout_generate while the rest is still running. */
+export interface PaperLayoutEndEvent {
+  paper_id: string;
+  model: string;
+  status: 'done' | 'partial' | 'cancelled' | 'error';
+  total: number;
+  done: number;
+  error?: string | null;
+}
+
 export interface PaperLayoutPageEvent {
   paper_id: string;
   page: number;

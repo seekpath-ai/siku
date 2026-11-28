@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { Languages, Loader2, RefreshCw, Sparkles } from 'lucide-react';
+import { Languages, Loader2, RefreshCw, Sparkles, ListTree, X } from 'lucide-react';
 import { convertFileSrc } from '@tauri-apps/api/core';
 import { WikiMarkdown } from '@/components/notes/WikiMarkdown';
 import type { PaperLayout, PaperLayoutBlock } from '@/lib/tauri';
@@ -26,6 +26,9 @@ interface Props {
   onFieldClick?: (field: string, bbox: [number, number, number, number] | null, page: number, width: number, height: number) => void;
   immersive?: boolean;
   readingWidth?: 'standard' | 'wide' | 'full';
+  tocOpen?: boolean;
+  tocPinned?: boolean;
+  onCloseToc?: () => void;
   regionTargetId?: string | null;
   onUpdateBlock?: (page: number, block: PaperLayoutBlock, patch: { markdown?: string; source_text?: string; parts?: [number, number, number, number][]; bbox?: [number, number, number, number] }) => Promise<void>;
   onSaveBlockImage?: (page: number, block: PaperLayoutBlock, bytes: number[], ext: string) => Promise<void>;
@@ -89,6 +92,9 @@ export function LayoutComparePanel({
   onFieldClick,
   immersive = false,
   readingWidth = 'standard',
+  tocOpen = false,
+  tocPinned = false,
+  onCloseToc,
   regionTargetId,
   onUpdateBlock,
   onSaveBlockImage,
@@ -98,6 +104,49 @@ export function LayoutComparePanel({
   const [editingId, setEditingId] = useState<string | null>(null);
   const [draft, setDraft] = useState('');
   const [savingEdit, setSavingEdit] = useState(false);
+  const [activeHeading, setActiveHeading] = useState<string | null>(null);
+
+  const headings = useMemo(() => {
+    if (!layout) return [] as { id: string; label: string; level: number; page: number }[];
+    return layout.pages.flatMap((page) =>
+      page.blocks
+        .filter((b) => b.type === 'heading' && b.visible && (b.source_text || b.markdown))
+        .map((b) => ({
+          id: b.id,
+          label: (b.source_text || b.markdown.replace(/^#+\s*/, '')).trim(),
+          level: Math.max(1, Math.min(3, b.level ?? 1)),
+          page: page.page,
+        })),
+    );
+  }, [layout]);
+
+  useEffect(() => {
+    const container = containerRef.current;
+    if (!container || !tocOpen || headings.length === 0) return;
+    const onScroll = () => {
+      const top = container.getBoundingClientRect().top;
+      let current = headings[0]?.id ?? null;
+      for (const h of headings) {
+        const el = container.querySelector<HTMLElement>(`[data-layout-block="${CSS.escape(h.id)}"]`);
+        if (el && el.getBoundingClientRect().top - top <= 96) current = h.id;
+      }
+      setActiveHeading((prev) => (prev === current ? prev : current));
+    };
+    onScroll();
+    container.addEventListener('scroll', onScroll, { passive: true });
+    return () => container.removeEventListener('scroll', onScroll);
+  }, [tocOpen, headings]);
+
+  const scrollToHeading = (id: string) => {
+    const container = containerRef.current;
+    if (!container) return;
+    const el = container.querySelector<HTMLElement>(`[data-layout-block="${CSS.escape(id)}"]`);
+    if (!el) return;
+    const cr = container.getBoundingClientRect();
+    const er = el.getBoundingClientRect();
+    container.scrollTo({ top: container.scrollTop + er.top - cr.top - 20, behavior: 'smooth' });
+    setActiveHeading(id);
+  };
   const pages = useMemo(() => {
     const m = new Map<number, { width: number; height: number }>();
     layout?.pages.forEach((p) => m.set(p.page, { width: p.width, height: p.height }));
@@ -180,12 +229,36 @@ export function LayoutComparePanel({
   const titleText = translatedTitle && displayMode !== 'orig' ? translatedTitle : title;
 
   return (
-    <div ref={containerRef} className={`h-full min-w-0 overflow-y-auto overflow-x-hidden py-6 text-text-primary ${immersive ? 'text-[15px] leading-[1.95]' : 'px-5 text-[13px] leading-7'}`} style={immersive ? {
-      maxWidth: readingWidth === 'standard' ? 'min(960px, 100%)' : readingWidth === 'wide' ? 'min(1200px, 100%)' : '100%',
-      margin: '0 auto',
-      paddingLeft: readingWidth === 'full' ? '64px' : '32px',
-      paddingRight: readingWidth === 'full' ? '64px' : '32px',
-    } : undefined}>
+    <div className="relative flex h-full min-h-0">
+      {immersive && tocOpen && tocPinned && headings.length > 0 && (
+        <aside className="flex w-[220px] shrink-0 flex-col border-r border-surface-hover bg-background/50">
+          <div className="flex items-center justify-between border-b border-surface-hover/60 px-3 py-2">
+            <span className="flex items-center gap-1.5 text-[11px] text-text-secondary"><ListTree size={12} />目录</span>
+            {onCloseToc && <button onClick={onCloseToc} className="text-text-secondary/50 hover:text-text-primary" title="关闭目录"><X size={12} /></button>}
+          </div>
+          <div className="min-h-0 flex-1 overflow-y-auto px-2 py-2">
+            {headings.map((h) => (
+              <button
+                key={h.id}
+                onClick={() => scrollToHeading(h.id)}
+                className={`block w-full truncate rounded px-2 py-1 text-left text-[11px] transition-colors ${
+                  activeHeading === h.id ? 'bg-primary/10 text-primary' : 'text-text-secondary/70 hover:bg-surface-hover hover:text-text-primary'
+                }`}
+                style={{ paddingLeft: `${8 + (h.level - 1) * 12}px` }}
+                title={`第 ${h.page} 页 · ${h.label}`}
+              >
+                {h.label}
+              </button>
+            ))}
+          </div>
+        </aside>
+      )}
+      <div ref={containerRef} className={`h-full min-w-0 flex-1 overflow-y-auto overflow-x-hidden py-6 text-text-primary ${immersive ? 'text-[15px] leading-[1.95]' : 'px-5 text-[13px] leading-7'}`} style={immersive ? {
+        maxWidth: readingWidth === 'standard' ? 'min(960px, 100%)' : readingWidth === 'wide' ? 'min(1200px, 100%)' : '100%',
+        margin: '0 auto',
+        paddingLeft: readingWidth === 'full' ? '64px' : '32px',
+        paddingRight: readingWidth === 'full' ? '64px' : '32px',
+      } : undefined}>
       <div className="flex items-center justify-between gap-2 mb-4">
         <div className="text-[11px] text-text-secondary/50">
           {layout.model} · {layout.prompt_version} · {layout.pages.length} 页
@@ -426,6 +499,29 @@ export function LayoutComparePanel({
         </div>
       )}
       {error && <div className="mt-3 text-[11px] text-red-400">{error}</div>}
+      </div>
+      {immersive && tocOpen && !tocPinned && headings.length > 0 && (
+        <aside className="absolute inset-y-0 left-0 z-30 flex w-[240px] flex-col border-r border-surface-hover bg-background shadow-xl">
+          <div className="flex items-center justify-between border-b border-surface-hover/60 px-3 py-2">
+            <span className="flex items-center gap-1.5 text-[11px] text-text-secondary"><ListTree size={12} />目录</span>
+            {onCloseToc && <button onClick={onCloseToc} className="text-text-secondary/50 hover:text-text-primary" title="关闭目录"><X size={12} /></button>}
+          </div>
+          <div className="min-h-0 flex-1 overflow-y-auto px-2 py-2">
+            {headings.map((h) => (
+              <button
+                key={h.id}
+                onClick={() => { scrollToHeading(h.id); onCloseToc?.(); }}
+                className={`block w-full truncate rounded px-2 py-1 text-left text-[11px] transition-colors ${
+                  activeHeading === h.id ? 'bg-primary/10 text-primary' : 'text-text-secondary/70 hover:bg-surface-hover hover:text-text-primary'
+                }`}
+                style={{ paddingLeft: `${8 + (h.level - 1) * 12}px` }}
+              >
+                {h.label}
+              </button>
+            ))}
+          </div>
+        </aside>
+      )}
     </div>
   );
 }

@@ -8,7 +8,7 @@ import { useState, useEffect, useRef, useMemo, useCallback } from 'react';
 import {
   Loader2, FileQuestion, ArrowLeft, ZoomIn, ZoomOut, StickyNote, FileText,
   ScanSearch, Download, Upload, MoreVertical, Pencil, Highlighter, Eraser,
-  BookOpen, LayoutGrid, RotateCw, RotateCcw, Printer, Check, Columns2, ChevronDown,
+  BookOpen, LayoutGrid, RotateCw, RotateCcw, Printer, Check, Columns2, ChevronDown, ListTree,
   Languages, Sparkles,
 } from 'lucide-react';
 import { PdfViewer } from '@/components/reader/PdfViewer';
@@ -105,6 +105,8 @@ function ReaderView({ paperId }: { paperId: string }) {
   const [panel, setPanel] = useState<'zhisi' | 'notes' | 'compare' | null>(null);
   const [readingMode, setReadingMode] = useState(false);
   const [readingWidth, setReadingWidth] = useState<ReadingWidth>(loadReadingWidth);
+  const [readingTocOpen, setReadingTocOpen] = useState(() => localStorage.getItem('siku_reading_toc') !== '0');
+  const [windowWidth, setWindowWidth] = useState(() => window.innerWidth);
   /** Dual-pane sync: PDF and text follow each other while scrolling. */
   /** Which pane is driving the sync right now, and when — the follower's own
    *  scroll events must be ignored or the two panes push each other. */
@@ -165,6 +167,20 @@ function ReaderView({ paperId }: { paperId: string }) {
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
   }, [readingMode]);
+
+  useEffect(() => {
+    localStorage.setItem('siku_reading_width', readingWidth);
+  }, [readingWidth]);
+
+  useEffect(() => {
+    localStorage.setItem('siku_reading_toc', readingTocOpen ? '1' : '0');
+  }, [readingTocOpen]);
+
+  useEffect(() => {
+    const onResize = () => setWindowWidth(window.innerWidth);
+    window.addEventListener('resize', onResize);
+    return () => window.removeEventListener('resize', onResize);
+  }, []);
 
   const [structureOverlays, setStructureOverlays] = useState<StructureOverlayRegion[] | null>(null);
   const [textRegionTarget, setTextRegionTarget] = useState<{ page: number; block: PaperLayoutBlock } | null>(null);
@@ -1346,6 +1362,8 @@ function ReaderView({ paperId }: { paperId: string }) {
   // Real page count reported by PdfViewer once the document loads; the
   // paper.page_count metadata is only a fallback (it may be missing/stale).
   const effectiveTotalPages = totalPages > 0 ? totalPages : (paper?.page_count ?? 0);
+  const hasLayoutHeadings = !!layout?.pages.some((p) => p.blocks.some((b) => b.type === 'heading' && b.visible));
+  const tocPinned = readingMode && readingWidth !== 'full' && windowWidth >= (readingWidth === 'wide' ? 1688 : 1448);
 
   const updatePageInput = (v: string | null) => {
     pageInputRef.current = v;
@@ -1855,7 +1873,18 @@ function ReaderView({ paperId }: { paperId: string }) {
                     ))}
                   </div>
                   {readingMode && (
-                    <div className="ml-auto flex items-center overflow-hidden rounded border border-surface-hover text-xs">
+                    <button
+                      onClick={() => setReadingTocOpen((v) => !v)}
+                      disabled={!hasLayoutHeadings}
+                      className={`ml-auto flex items-center gap-1 rounded border px-1.5 py-0.5 text-xs transition-colors disabled:opacity-30 ${readingTocOpen ? 'border-primary/30 bg-primary/10 text-primary' : 'border-surface-hover text-text-secondary hover:bg-surface-hover'}`}
+                      title={hasLayoutHeadings ? '显示/隐藏目录' : '当前文档没有标题'}
+                    >
+                      <ListTree size={12} />
+                      目录
+                    </button>
+                  )}
+                  {readingMode && (
+                    <div className={`${hasLayoutHeadings ? '' : 'ml-auto'} flex items-center overflow-hidden rounded border border-surface-hover text-xs`}>
                       <span className="px-1.5 py-0.5 text-[10px] text-text-secondary/40">宽度</span>
                       {([['standard', '标准'], ['wide', '宽'], ['full', '全宽']] as const).map(([id, label]) => (
                         <button
@@ -1900,6 +1929,9 @@ function ReaderView({ paperId }: { paperId: string }) {
                     onFieldClick={handleLayoutFieldClick}
                     immersive={readingMode}
                     readingWidth={readingWidth}
+                    tocOpen={readingMode && readingTocOpen}
+                    tocPinned={tocPinned}
+                    onCloseToc={() => setReadingTocOpen(false)}
                     regionTargetId={textRegionTarget?.block.id ?? rectRegionTarget?.block.id ?? null}
                     onUpdateBlock={handleUpdateBlock}
                     onSaveBlockImage={handleSaveBlockImage}

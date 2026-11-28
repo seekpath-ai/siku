@@ -11,7 +11,7 @@
 [![pnpm](https://img.shields.io/badge/pnpm-9.0+-F69220?logo=pnpm)](https://pnpm.io)
 [![Release](https://github.com/seekpath-ai/siku/actions/workflows/release.yml/badge.svg)](https://github.com/seekpath-ai/siku/actions/workflows/release.yml)
 
-[下载安装](#1-下载安装) · [5 分钟上手](#5-分钟上手) · [架构](#架构) · [功能状态](#功能状态) · [适用场景](#适用场景)
+[下载安装](#1-下载安装) · [5 分钟上手](#5-分钟上手) · [架构](#架构) · [自建中继](#自建中继) · [功能状态](#功能状态) · [适用场景](#适用场景)
 
 <img src="docs/media/siku-hero.gif" alt="思库：AI 总结有据，引用可回原文" width="900" />
 
@@ -76,6 +76,7 @@
 
 - 数据默认存本地 SQLite（WAL）+ 本地 blob
 - 可选 WebRTC P2P + 中继邮箱做多设备同步，端到端加密
+- 支持自建同步中继，部署与配置见 [siku-sync-relay](src-tauri/crates/sync-relay/README.md)
 - 不登录同步账号也可以单机使用
 
 ### 远程接入（Beta）
@@ -150,10 +151,26 @@ cargo clippy
 - **模型**：设置 → 模型，支持 OpenAI / Anthropic / DeepSeek / SiliconFlow / Ollama / Qwen / Zhipu / Kimi / Gemini
 - **检索**：FTS5 开箱即用；语义检索可选，配置 OpenAI 兼容 `/v1` 端点后与关键词按 RRF 融合
 - **网络搜索**：Bing / DuckDuckGo 默认回退，可加 Tavily / Brave / SearXNG
+- **多设备同步 / 自建中继**：部署与配置见 [siku-sync-relay README](src-tauri/crates/sync-relay/README.md)
 - **远程接入**：微信 iLink、飞书机器人，详见 [远程接入](docs/remote-channels.md)
 - **日志**：`SIKU_LOG=debug pnpm tauri dev`，输出到 `~/.siku/logs/`
 
 完整配置项见 [docs/configuration.md](docs/configuration.md)。
+
+## 自建中继
+
+多设备同步不依赖官方中继。开发者和私有部署用户可以直接自建：
+
+- 部署说明、环境变量、Docker Compose、Caddy TLS、账户/邮箱数据库配置：
+  [siku-sync-relay README](src-tauri/crates/sync-relay/README.md)
+- 本地开发最小启动：
+  ```bash
+  cd src-tauri/crates/sync-relay
+  cargo run
+  ```
+- 生产推荐使用根目录 `docker/docker-compose.yml`，包含持久化卷和 Caddy TLS profile。
+
+中继只负责 WebRTC 信令、账户和加密邮箱；具体协议版本、配额、TLS 和运维配置以中继 README 为准。
 
 ## 架构
 

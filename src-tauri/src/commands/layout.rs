@@ -63,7 +63,7 @@ pub struct LayoutPageMeta {
     pub origin: String,
 }
 
-async fn migrate_legacy_layout(db: &sqlx::SqlitePool, id: &str) -> Result<(), String> {
+async fn migrate_legacy_layout(db: &sqlx::SqlitePool, app_data: &std::path::Path, id: &str) -> Result<(), String> {
     let pages_count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM paper_layout_pages WHERE paper_id = ?")
         .bind(id)
         .fetch_one(db)
@@ -83,15 +83,19 @@ async fn migrate_legacy_layout(db: &sqlx::SqlitePool, id: &str) -> Result<(), St
     let total = layout.pages.len();
     let mut done = 0usize;
     for page in &layout.pages {
-        let page_json = serde_json::to_string(page).map_err(|e| e.to_string())?;
+        let page_json = serde_json::to_string(&page_for_storage(page, app_data)).map_err(|e| e.to_string())?;
+        let diagnostics = serde_json::to_string(&serde_json::json!({
+            "diagnostics": page.diagnostics,
+            "error": page.error,
+        })).unwrap_or_else(|_| "{}".into());
         let status = if page.error.is_some() { "error" } else { "done" };
         if status == "done" { done += 1; }
         sqlx::query(
             "INSERT INTO paper_layout_pages (paper_id,page,status,page_json,diagnostics_json,request_json,updated_at)
-             VALUES (?,?,?,?, '{}', '{}', ?)
-             ON CONFLICT(paper_id,page) DO UPDATE SET status=excluded.status,page_json=excluded.page_json,updated_at=excluded.updated_at",
+             VALUES (?,?,?,?,?, '{}', ?)
+             ON CONFLICT(paper_id,page) DO UPDATE SET status=excluded.status,page_json=excluded.page_json,diagnostics_json=excluded.diagnostics_json,updated_at=excluded.updated_at",
         )
-        .bind(id).bind(page.page as i64).bind(status).bind(page_json)
+        .bind(id).bind(page.page as i64).bind(status).bind(page_json).bind(diagnostics)
         .bind(crate::core::time::now_iso())
         .execute(db).await.map_err(|e| format!("db: {e}"))?;
     }
@@ -152,7 +156,7 @@ pub async fn paper_layout_summary(
     id: String,
 ) -> Result<Option<LayoutSummary>, String> {
     let paper = paper_service::get_paper(&state.db, &id).await.map_err(|e| e.to_string())?;
-    migrate_legacy_layout(&state.db, &id).await?;
+    migrate_legacy_layout(&state.db, &state.app_data_dir, &id).await?;
     let meta: Option<(String, String, i64, i64, i64, String)> = sqlx::query_as(
         "SELECT model, prompt_version, total_pages, done_pages, complete, frontmatter_json
          FROM paper_layouts WHERE paper_id = ?",
@@ -185,15 +189,101 @@ pub async fn paper_layout_summary(
     }))
 }
 
+fn asset_relative(app_data: &std::path::Path, asset: &str) -> String {
+    let path = std::path::Path::new(asset);
+    if path.is_absolute() {
+        if let Ok(rel) = path.strip_prefix(app_data) {
+            return rel.to_string_lossy().replace('\\', "/");
+        }
+    }
+    asset.replace('\\', "/")
+}
+
+fn page_for_storage(page: &LayoutPageResult, app_data: &std::path::Path) -> LayoutPageResult {
+    let mut out = page.clone();
+    // Diagnostics and request data are device-local; page_json is synced.
+    out.diagnostics = None;
+    out.error = None;
+    for block in &mut out.blocks {
+        if let Some(asset) = block.asset.clone() {
+            let rel = asset_relative(app_data, &asset);
+            if rel != asset {
+                block.markdown = block.markdown.replace(&asset, &rel);
+            }
+            block.asset = Some(rel);
+        }
+    }
+    out
+}
+
+fn resolve_block_assets(page: &mut LayoutPageResult, app_data: &std::path::Path) {
+    for block in &mut page.blocks {
+        let Some(asset) = block.asset.clone() else { continue };
+        let path = std::path::Path::new(&asset);
+        let abs = if path.is_absolute() { path.to_path_buf() } else { app_data.join(path) };
+        if abs.exists() {
+            if asset != abs.to_string_lossy() {
+                block.markdown = block.markdown.replace(&asset, &abs.to_string_lossy());
+            }
+            block.asset = Some(abs.to_string_lossy().to_string());
+        } else if block.asset_origin.as_deref() == Some("pasted") {
+            block.asset = None;
+            if block.markdown.contains("![") {
+                block.markdown = "*[图片未同步]*".to_string();
+            }
+        }
+    }
+}
+
+
+async fn hydrate_missing_assets(
+    state: &crate::AppState,
+    id: &str,
+    page: &mut LayoutPageResult,
+) -> Result<(), String> {
+    let missing: Vec<(usize, String, [f32; 4])> = page.blocks.iter().enumerate()
+        .filter_map(|(i, b)| {
+            if b.asset_origin.as_deref() == Some("pasted") { return None; }
+            let asset = b.asset.as_ref()?;
+            let path = std::path::Path::new(asset);
+            if path.is_absolute() && path.exists() { return None; }
+            if !path.is_absolute() && state.app_data_dir.join(path).exists() { return None; }
+            Some((i, asset.clone(), b.bbox))
+        })
+        .collect();
+    if missing.is_empty() { return Ok(()); }
+    let paper = paper_service::get_paper(&state.db, id).await.map_err(|e| e.to_string())?;
+    let Some(rel) = paper.file_path.as_deref() else { return Ok(()); };
+    let pdf = crate::file_store::resolve_blob_path(&state.app_data_dir, rel);
+    if !pdf.exists() { return Ok(()); }
+    let dir = artifact_dir(state, id);
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let page_png = dir.join(format!("page-{:03}.png", page.page));
+    if !page_png.exists() {
+        crate::pdf::renderer::render_page_png(&pdf, page.page - 1, 150.0, &page_png).map_err(|e| e.to_string())?;
+    }
+    for (index, old_asset, bbox) in missing {
+        let block_id = page.blocks[index].id.clone();
+        let asset_id = format!("{}-sync", block_id);
+        if let Ok(abs) = crate::pdf::layout::recrop_asset(&page_png, &dir, &asset_id, bbox, page.width, page.height) {
+            let block = &mut page.blocks[index];
+            block.asset = Some(abs.clone());
+            block.asset_origin = Some("pdf-crop".into());
+            block.markdown = block.markdown.replace(&old_asset, &abs);
+        }
+    }
+    Ok(())
+}
+
 #[tauri::command]
 pub async fn paper_layout_page(
     state: State<'_, crate::AppState>,
     id: String,
     page: u16,
 ) -> Result<Option<LayoutPageResult>, String> {
-    migrate_legacy_layout(&state.db, &id).await?;
-    let row: Option<(String,)> = sqlx::query_as(
-        "SELECT page_json FROM paper_layout_pages WHERE paper_id = ? AND page = ?",
+    migrate_legacy_layout(&state.db, &state.app_data_dir, &id).await?;
+    let row: Option<(String, String)> = sqlx::query_as(
+        "SELECT page_json, diagnostics_json FROM paper_layout_pages WHERE paper_id = ? AND page = ?",
     )
     .bind(&id)
     .bind(page as i64)
@@ -201,7 +291,20 @@ pub async fn paper_layout_page(
     .await
     .map_err(|e| format!("db: {e}"))?;
     match row {
-        Some((json,)) => serde_json::from_str(&json).map(Some).map_err(|e| format!("layout page: {e}")),
+        Some((json, diagnostics)) => {
+            let mut result: LayoutPageResult = serde_json::from_str(&json).map_err(|e| format!("layout page: {e}"))?;
+            if let Ok(diag) = serde_json::from_str::<serde_json::Value>(&diagnostics) {
+                if result.diagnostics.is_none() {
+                    result.diagnostics = diag.get("diagnostics").and_then(|v| serde_json::from_value(v.clone()).ok());
+                }
+                if result.error.is_none() {
+                    result.error = diag.get("error").and_then(|v| serde_json::from_value(v.clone()).ok());
+                }
+            }
+            resolve_block_assets(&mut result, &state.app_data_dir);
+            hydrate_missing_assets(&state, &id, &mut result).await?;
+            Ok(Some(result))
+        }
         None => Ok(None),
     }
 }
@@ -245,7 +348,7 @@ pub async fn paper_layout_generate(
     let cfg = layout_config(&state.db).await?;
     let hash = source_hash(&path, &cfg.model);
 
-    migrate_legacy_layout(&state.db, &id).await?;
+    migrate_legacy_layout(&state.db, &state.app_data_dir, &id).await?;
     let target_pages: Option<std::collections::HashSet<u16>> = pages
         .as_ref()
         .map(|v| v.iter().copied().collect::<std::collections::HashSet<_>>());
@@ -365,6 +468,7 @@ pub async fn paper_layout_generate(
     // whole document JSON after every page; the page table removes that write
     // amplification and keeps cache reads layered.
     let partial_db = state.db.clone();
+    let partial_app_data = state.app_data_dir.clone();
     let partial_id = id.clone();
     let partial_hash = hash.clone();
     let partial_model = cfg.model.clone();
@@ -376,7 +480,7 @@ pub async fn paper_layout_generate(
                 frontmatter = fm;
             }
             let status = if page.error.is_some() { "error" } else { "done" };
-            let page_json = serde_json::to_string(&page).unwrap_or_else(|_| "{}".into());
+            let page_json = serde_json::to_string(&page_for_storage(&page, &partial_app_data)).unwrap_or_else(|_| "{}".into());
             let diagnostics = serde_json::to_string(&serde_json::json!({
                 "diagnostics": page.diagnostics,
                 "error": page.error,
@@ -789,7 +893,7 @@ pub async fn paper_layout_import_output(
                     if let Some(fm) = data.get("frontmatter") { frontmatter = fm.clone(); }
                 }
                 let status = if result.error.is_some() { "error" } else { "done" };
-                let page_json = serde_json::to_string(&result).map_err(|e| e.to_string())?;
+                let page_json = serde_json::to_string(&page_for_storage(&result, &state.app_data_dir)).map_err(|e| e.to_string())?;
                 let diagnostics = serde_json::to_string(&serde_json::json!({
                     "diagnostics": result.diagnostics,
                     "error": result.error,
@@ -872,10 +976,11 @@ async fn load_page_for_edit(
 
 async fn save_page_for_edit(
     db: &sqlx::SqlitePool,
+    app_data: &std::path::Path,
     id: &str,
     page: &LayoutPageResult,
 ) -> Result<(), String> {
-    let json = serde_json::to_string(page).map_err(|e| e.to_string())?;
+    let json = serde_json::to_string(&page_for_storage(page, app_data)).map_err(|e| e.to_string())?;
     sqlx::query(
         "UPDATE paper_layout_pages SET page_json = ?, updated_at = ? WHERE paper_id = ? AND page = ?",
     )
@@ -898,6 +1003,7 @@ pub async fn paper_layout_update_block(
     patch: serde_json::Value,
 ) -> Result<LayoutBlock, String> {
     let mut data = load_page_for_edit(&state.db, &id, page).await?;
+    resolve_block_assets(&mut data, &state.app_data_dir);
     let block = data.blocks.iter_mut().find(|b| b.id == block_id)
         .ok_or_else(|| "没有找到这个 block".to_string())?;
     if let Some(md) = patch.get("markdown").and_then(|v| v.as_str()) { block.markdown = md.to_string(); }
@@ -911,7 +1017,7 @@ pub async fn paper_layout_update_block(
     if let Some(asset) = patch.get("asset").and_then(|v| v.as_str()) { block.asset = Some(asset.to_string()); }
     block.edited = true;
     let updated = block.clone();
-    save_page_for_edit(&state.db, &id, &data).await?;
+    save_page_for_edit(&state.db, &state.app_data_dir, &id, &data).await?;
     Ok(updated)
 }
 
@@ -940,6 +1046,7 @@ pub async fn paper_layout_recrop_block(
         .map_err(|e| e.to_string())?;
     let old_asset = block.asset.clone();
     block.asset = Some(asset.clone());
+    block.asset_origin = Some("pdf-crop".into());
     block.parts = vec![bbox];
     block.bbox = bbox;
     block.edited = true;
@@ -952,7 +1059,7 @@ pub async fn paper_layout_recrop_block(
         block.markdown = format!("![]({asset})");
     }
     let updated = block.clone();
-    save_page_for_edit(&state.db, &id, &data).await?;
+    save_page_for_edit(&state.db, &state.app_data_dir, &id, &data).await?;
     Ok(updated)
 }
 
@@ -978,6 +1085,7 @@ pub async fn paper_layout_save_block_image(
     let asset = path.to_string_lossy().to_string();
     let old = block.asset.clone();
     block.asset = Some(asset.clone());
+    block.asset_origin = Some("pasted".into());
     block.markdown = if let Some(old) = old {
         block.markdown.replace(&old, &asset)
     } else {
@@ -985,6 +1093,6 @@ pub async fn paper_layout_save_block_image(
     };
     block.edited = true;
     let updated = block.clone();
-    save_page_for_edit(&state.db, &id, &data).await?;
+    save_page_for_edit(&state.db, &state.app_data_dir, &id, &data).await?;
     Ok(updated)
 }

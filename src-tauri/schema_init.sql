@@ -522,8 +522,8 @@ CREATE TABLE IF NOT EXISTS paper_layouts (
     total_pages INTEGER NOT NULL DEFAULT 0,
     done_pages INTEGER NOT NULL DEFAULT 0,
     frontmatter_json TEXT NOT NULL DEFAULT '{}',
-    updated_at TEXT,
-    created_at TEXT NOT NULL
+    updated_at TEXT DEFAULT '',
+    created_at TEXT NOT NULL DEFAULT ''
 );
 
 -- paper_layout_pages: one row per generated page. This replaces the legacy
@@ -537,7 +537,7 @@ CREATE TABLE IF NOT EXISTS paper_layout_pages (
     diagnostics_json TEXT NOT NULL DEFAULT '{}',
     request_json TEXT NOT NULL DEFAULT '{}',
     origin TEXT NOT NULL DEFAULT 'local-model',
-    updated_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL DEFAULT '',
     PRIMARY KEY (paper_id, page)
 );
 CREATE INDEX IF NOT EXISTS idx_paper_layout_pages_paper ON paper_layout_pages(paper_id, page);

@@ -368,6 +368,7 @@ export interface PaperLayoutBlock {
   field: string | null;
   confidence: number | null;
   asset: string | null;
+  asset_origin?: 'pdf-crop' | 'pasted' | null;
   edited?: boolean;
 }
 

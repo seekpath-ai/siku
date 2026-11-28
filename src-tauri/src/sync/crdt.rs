@@ -34,6 +34,10 @@ fn non_syncable_column(table: &str, cid: &str) -> bool {
         || (table == "projects" && cid == "path")
         // Default model and proxy are machine-specific choices.
         || (table == "llm_providers" && (cid == "is_default" || cid == "proxy"))
+        // AI layout: diagnostics/request artifacts and legacy document blob
+        // stay device-local. page_json contains only synced structure.
+        || (table == "paper_layout_pages" && matches!(cid, "diagnostics_json" | "request_json"))
+        || (table == "paper_layouts" && cid == "layout_json")
 }
 
 /// Whether the optional sync tables (chat_sessions, chat_messages, settings)

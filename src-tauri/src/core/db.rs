@@ -94,6 +94,11 @@ pub(crate) const OPTIONAL_SYNC_TABLES: &[&str] = &[
     // id 是确定性内容寻址（source_hash:model，见下方迁移与 cache::store），
     // 两台设备各自翻译同一段文字产生同一主键，CRDT 按行合并无唯一索引冲突。
     "translation_cache",
+    // AI 版式：只同步结构化页面（Markdown/block/bbox），不同步诊断、
+    // 请求包或本地资产。资产路径在 page_json 中保存为相对路径，缺失时
+    // 由本机按 bbox 从 PDF 重新裁剪；粘贴图片缺失时显示占位。
+    "paper_layouts",
+    "paper_layout_pages",
 ];
 
 /// Fixed uuid of the default vault: every device seeds the same id so the
@@ -629,6 +634,108 @@ async fn migrate_chunk_bigram_index(db: &Db) -> anyhow::Result<()> {
             .map_err(|e| anyhow::anyhow!("failed to rebuild chunks_fts_bi: {e}"))?;
     }
 
+    Ok(())
+}
+
+async fn migrate_layout_tables_for_crr(db: &Db) -> anyhow::Result<()> {
+    let layouts_sql: Option<(String,)> = sqlx::query_as(
+        "SELECT sql FROM sqlite_master WHERE type='table' AND name='paper_layouts'",
+    ).fetch_optional(db).await?;
+    if let Some((sql,)) = layouts_sql {
+        if !sql.contains("created_at TEXT NOT NULL DEFAULT ''") {
+            sqlx::query("CREATE TABLE paper_layouts_new (
+                paper_id TEXT PRIMARY KEY NOT NULL,
+                source_hash TEXT NOT NULL DEFAULT '',
+                model TEXT NOT NULL DEFAULT '',
+                prompt_version TEXT NOT NULL DEFAULT '',
+                layout_json TEXT NOT NULL DEFAULT '{}',
+                complete INTEGER NOT NULL DEFAULT 1,
+                total_pages INTEGER NOT NULL DEFAULT 0,
+                done_pages INTEGER NOT NULL DEFAULT 0,
+                frontmatter_json TEXT NOT NULL DEFAULT '{}',
+                updated_at TEXT DEFAULT '',
+                created_at TEXT NOT NULL DEFAULT ''
+            )").execute(db).await?;
+            sqlx::query("INSERT INTO paper_layouts_new (paper_id,source_hash,model,prompt_version,layout_json,complete,total_pages,done_pages,frontmatter_json,updated_at,created_at)
+                SELECT paper_id,source_hash,model,prompt_version,layout_json,complete,total_pages,done_pages,frontmatter_json,COALESCE(updated_at,''),created_at FROM paper_layouts").execute(db).await?;
+            sqlx::query("DROP TABLE paper_layouts").execute(db).await?;
+            sqlx::query("ALTER TABLE paper_layouts_new RENAME TO paper_layouts").execute(db).await?;
+        }
+    }
+    let pages_sql: Option<(String,)> = sqlx::query_as(
+        "SELECT sql FROM sqlite_master WHERE type='table' AND name='paper_layout_pages'",
+    ).fetch_optional(db).await?;
+    if let Some((sql,)) = pages_sql {
+        if !sql.contains("updated_at TEXT NOT NULL DEFAULT ''") {
+            sqlx::query("CREATE TABLE paper_layout_pages_new (
+                paper_id TEXT NOT NULL,
+                page INTEGER NOT NULL,
+                status TEXT NOT NULL DEFAULT 'pending',
+                page_json TEXT NOT NULL DEFAULT '{}',
+                diagnostics_json TEXT NOT NULL DEFAULT '{}',
+                request_json TEXT NOT NULL DEFAULT '{}',
+                origin TEXT NOT NULL DEFAULT 'local-model',
+                updated_at TEXT NOT NULL DEFAULT '',
+                PRIMARY KEY (paper_id, page)
+            )").execute(db).await?;
+            sqlx::query("INSERT INTO paper_layout_pages_new (paper_id,page,status,page_json,diagnostics_json,request_json,origin,updated_at)
+                SELECT paper_id,page,status,page_json,diagnostics_json,request_json,origin,COALESCE(updated_at,'') FROM paper_layout_pages").execute(db).await?;
+            sqlx::query("DROP TABLE paper_layout_pages").execute(db).await?;
+            sqlx::query("ALTER TABLE paper_layout_pages_new RENAME TO paper_layout_pages").execute(db).await?;
+            sqlx::query("CREATE INDEX IF NOT EXISTS idx_paper_layout_pages_paper ON paper_layout_pages(paper_id, page)").execute(db).await?;
+        }
+    }
+    Ok(())
+}
+
+async fn migrate_layout_page_storage(db: &Db, app_data_dir: &Path) -> anyhow::Result<()> {
+    let rows: Vec<(String, i64, String, String)> = sqlx::query_as(
+        "SELECT paper_id, page, page_json, diagnostics_json FROM paper_layout_pages",
+    )
+    .fetch_all(db)
+    .await?;
+    for (paper_id, page, json, diagnostics) in rows {
+        let Ok(mut result) = serde_json::from_str::<crate::pdf::layout::LayoutPageResult>(&json) else {
+            continue;
+        };
+        let needs_diagnostics = result.diagnostics.is_some() || result.error.is_some();
+        let mut changed = needs_diagnostics;
+        for block in &mut result.blocks {
+            let Some(asset) = block.asset.clone() else { continue };
+            let path = std::path::Path::new(&asset);
+            if path.is_absolute() {
+                if let Ok(rel) = path.strip_prefix(app_data_dir) {
+                    let rel = rel.to_string_lossy().replace('\\', "/");
+                    block.markdown = block.markdown.replace(&asset, &rel);
+                    block.asset = Some(rel);
+                    changed = true;
+                }
+            }
+        }
+        if !changed {
+            continue;
+        }
+        let diagnostics = if needs_diagnostics {
+            serde_json::to_string(&serde_json::json!({
+                "diagnostics": result.diagnostics,
+                "error": result.error,
+            })).unwrap_or_else(|_| diagnostics.clone())
+        } else {
+            diagnostics
+        };
+        result.diagnostics = None;
+        result.error = None;
+        let page_json = serde_json::to_string(&result)?;
+        sqlx::query(
+            "UPDATE paper_layout_pages SET page_json = ?, diagnostics_json = ? WHERE paper_id = ? AND page = ?",
+        )
+        .bind(page_json)
+        .bind(diagnostics)
+        .bind(&paper_id)
+        .bind(page)
+        .execute(db)
+        .await?;
+    }
     Ok(())
 }
 
@@ -1609,8 +1716,8 @@ pub async fn init(app_handle: &tauri::AppHandle) -> anyhow::Result<Db> {
             total_pages INTEGER NOT NULL DEFAULT 0,
             done_pages INTEGER NOT NULL DEFAULT 0,
             frontmatter_json TEXT NOT NULL DEFAULT '{}',
-            updated_at TEXT,
-            created_at TEXT NOT NULL
+            updated_at TEXT DEFAULT '',
+            created_at TEXT NOT NULL DEFAULT ''
         )",
     )
     .execute(&db)
@@ -1629,7 +1736,7 @@ pub async fn init(app_handle: &tauri::AppHandle) -> anyhow::Result<Db> {
             diagnostics_json TEXT NOT NULL DEFAULT '{}',
             request_json TEXT NOT NULL DEFAULT '{}',
             origin TEXT NOT NULL DEFAULT 'local-model',
-            updated_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL DEFAULT '',
             PRIMARY KEY (paper_id, page)
         )",
     )
@@ -1970,6 +2077,7 @@ pub async fn init(app_handle: &tauri::AppHandle) -> anyhow::Result<Db> {
     // the final table schemas. If columns are added after registration, the
     // triggers become stale and UPDATEs fail with "expected N values, got M".
     register_crr_tables(&db, CORE_SYNC_TABLES).await?;
+    migrate_layout_tables_for_crr(&db).await?;
 
     // Provision (or converge) the system "我的图书馆" folder for the default
     // vault. Must run AFTER CRR registration so the folder row is tracked as a
@@ -2037,6 +2145,7 @@ pub async fn init(app_handle: &tauri::AppHandle) -> anyhow::Result<Db> {
     } else {
         info!("optional sync disabled");
     }
+    migrate_layout_page_storage(&db, &app_data_dir).await?;
 
     // Providers may have arrived from a peer without a local default star
     // (`is_default` is device-local). Star the first one when none is set.

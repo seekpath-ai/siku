@@ -48,6 +48,9 @@ pub struct LayoutBlock {
     pub field: Option<String>,
     pub confidence: Option<f32>,
     pub asset: Option<String>,
+    /// pdf-crop | pasted. Missing assets are only re-cropped for pdf-crop.
+    #[serde(default)]
+    pub asset_origin: Option<String>,
     /// Set when the user manually edits this block.
     #[serde(default)]
     pub edited: bool,
@@ -725,6 +728,7 @@ fn reconcile_page(page: &LayoutPage, data: &Value, page_png: &Path, out_dir: &Pa
                 field: rb["field"].as_str().map(str::to_string),
                 confidence: rb["confidence"].as_f64().map(|v| v as f32),
                 asset,
+                asset_origin: Some("pdf-crop".into()),
                 edited: false,
             });
         }
@@ -758,6 +762,7 @@ fn reconcile_page(page: &LayoutPage, data: &Value, page_png: &Path, out_dir: &Pa
                 field: None,
                 confidence: None,
                 asset: None,
+                asset_origin: None,
                 edited: false,
             });
             continue;
@@ -777,6 +782,7 @@ fn reconcile_page(page: &LayoutPage, data: &Value, page_png: &Path, out_dir: &Pa
             field: None,
             confidence: None,
             asset: None,
+            asset_origin: None,
             edited: false,
         };
         // Insert at the source line's reading position instead of appending

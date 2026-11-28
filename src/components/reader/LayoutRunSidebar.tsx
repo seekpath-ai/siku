@@ -1,7 +1,32 @@
-import { X } from 'lucide-react';
-import type { PaperLayout, PaperLayoutResultPage } from '@/lib/tauri';
+import { useState } from 'react';
+import { Loader2, RefreshCw, X } from 'lucide-react';
+import { convertFileSrc } from '@tauri-apps/api/core';
+import { paperLayoutRequest, type PaperLayout, type PaperLayoutRequest, type PaperLayoutResultPage } from '@/lib/tauri';
+
+async function copyText(text: string) {
+  try { await navigator.clipboard.writeText(text); } catch { /* ignore */ }
+}
+
+function downloadText(filename: string, text: string) {
+  const url = URL.createObjectURL(new Blob([text], { type: 'text/plain;charset=utf-8' }));
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  a.click();
+  URL.revokeObjectURL(url);
+}
+
+function TextActions({ text, filename }: { text: string; filename: string }) {
+  return (
+    <span className="ml-2 inline-flex items-center gap-1.5">
+      <button onClick={() => void copyText(text)} className="text-text-secondary/60 hover:text-primary" title="复制">复制</button>
+      <button onClick={() => downloadText(filename, text)} className="text-text-secondary/60 hover:text-primary" title="下载">下载</button>
+    </span>
+  );
+}
 
 export interface LayoutRunSidebarProps {
+  paperId: string;
   layout: PaperLayout | null;
   run: { model: string; total: number; startedAt: number } | null;
   streams?: Record<number, { reasoning: string; content: string; kind: string; elapsedMs: number }>;
@@ -10,6 +35,8 @@ export interface LayoutRunSidebarProps {
   cancelling?: boolean;
   error: string | null;
   onClose: () => void;
+  onRegenerateAll: () => void;
+  onRegeneratePage: (page: number) => void;
 }
 
 function statusLabel(kind: string | undefined): string {
@@ -31,12 +58,8 @@ function pageNumbers(layout: PaperLayout | null, run: LayoutRunSidebarProps['run
   return Array.from({ length: max }, (_, i) => i + 1);
 }
 
-/**
- * Dedicated, independently scrollable diagnostics sidebar. It deliberately
- * sits outside the Markdown flow so long reasoning/JSON never widens or
- * overlaps the reading pane.
- */
 export function LayoutRunSidebar({
+  paperId,
   layout,
   run,
   streams,
@@ -45,22 +68,49 @@ export function LayoutRunSidebar({
   cancelling,
   error,
   onClose,
+  onRegenerateAll,
+  onRegeneratePage,
 }: LayoutRunSidebarProps) {
+  const [requestPage, setRequestPage] = useState<number | null>(null);
+  const [request, setRequest] = useState<PaperLayoutRequest | null>(null);
+  const [requestLoading, setRequestLoading] = useState(false);
   const pages = pageNumbers(layout, run, streams);
   const byPage = new Map<number, PaperLayoutResultPage>();
   layout?.pages.forEach((p) => byPage.set(p.page, p));
+
+  const openRequest = async (page: number) => {
+    setRequestPage(page);
+    setRequest(null);
+    setRequestLoading(true);
+    try {
+      setRequest(await paperLayoutRequest(paperId, page));
+    } finally {
+      setRequestLoading(false);
+    }
+  };
+
   return (
-    <aside className="flex h-full min-h-0 w-full flex-col bg-background">
-      <div className="flex shrink-0 items-center justify-between border-b border-surface-hover px-3 py-2.5">
-        <div>
+    <aside className="relative flex h-full min-h-0 w-full flex-col bg-background">
+      <div className="flex shrink-0 items-start justify-between gap-2 border-b border-surface-hover px-3 py-2.5">
+        <div className="min-w-0">
           <div className="text-xs font-medium text-text-primary">运行详情</div>
-          <div className="mt-0.5 font-mono text-[10px] text-text-secondary/50">
+          <div className="mt-0.5 truncate font-mono text-[10px] text-text-secondary/50">
             {run?.model ?? '等待模型信息'} · {progress ? `${progress.done}/${progress.total || run?.total || '?'}` : '尚未开始'}
           </div>
         </div>
-        <button onClick={onClose} className="p-1 text-text-secondary hover:text-text-primary" title="收起运行详情">
-          <X size={15} />
-        </button>
+        <div className="flex shrink-0 items-center gap-1">
+          <button
+            onClick={onRegenerateAll}
+            disabled={generating}
+            className="inline-flex items-center gap-1 rounded border border-surface-hover px-1.5 py-1 text-[10px] text-text-secondary hover:text-primary disabled:opacity-40"
+            title="重新生成全部页面"
+          >
+            <RefreshCw size={11} /> 全部
+          </button>
+          <button onClick={onClose} className="p-1 text-text-secondary hover:text-text-primary" title="收起运行详情">
+            <X size={15} />
+          </button>
+        </div>
       </div>
 
       <div className="min-h-0 flex-1 overflow-y-auto px-3 py-3 text-[11px]">
@@ -69,18 +119,31 @@ export function LayoutRunSidebar({
           {pages.map((page) => {
             const s = streams?.[page];
             const done = byPage.get(page);
-            const status = done?.error
-              ? `失败 · ${done.error.stage}`
-              : done
-                ? '已完成'
-                : statusLabel(s?.kind);
+            const status = done?.error ? `失败 · ${done.error.stage}` : done ? '已完成' : statusLabel(s?.kind);
             return (
               <section key={page} className="rounded-lg border border-surface-hover/70 bg-surface/40 p-2.5">
                 <div className="flex items-center justify-between gap-2">
                   <span className="font-medium text-text-secondary">第 {page} 页</span>
-                  <span className={`font-mono text-[10px] ${done?.error ? 'text-red-400' : s?.kind === 'heartbeat' ? 'text-amber-400/80' : 'text-text-secondary/50'}`}>
-                    {status}{s ? ` · ${(s.elapsedMs / 1000).toFixed(1)}s` : ''}
-                  </span>
+                  <div className="flex items-center gap-1.5">
+                    <span className={`font-mono text-[10px] ${done?.error ? 'text-red-400' : s?.kind === 'heartbeat' ? 'text-amber-400/80' : 'text-text-secondary/50'}`}>
+                      {status}{s ? ` · ${(s.elapsedMs / 1000).toFixed(1)}s` : ''}
+                    </span>
+                    <button
+                      onClick={() => onRegeneratePage(page)}
+                      disabled={generating}
+                      className="text-text-secondary/60 hover:text-primary disabled:opacity-30"
+                      title="只重新生成这一页"
+                    >
+                      <RefreshCw size={11} />
+                    </button>
+                    <button
+                      onClick={() => void openRequest(page)}
+                      className="text-text-secondary/60 hover:text-primary"
+                      title="查看发给模型的 prompt 和截图"
+                    >
+                      请求
+                    </button>
+                  </div>
                 </div>
 
                 {done?.error && (
@@ -91,13 +154,19 @@ export function LayoutRunSidebar({
 
                 {s?.reasoning && (
                   <div className="mt-2">
-                    <div className="mb-1 text-[10px] text-text-secondary/50">推理</div>
+                    <div className="mb-1 flex items-center text-[10px] text-text-secondary/50">
+                      推理
+                      <TextActions text={s.reasoning} filename={`reasoning-${page}.txt`} />
+                    </div>
                     <pre className="max-h-56 overflow-y-auto whitespace-pre-wrap break-words rounded bg-background/70 p-2 text-[10px] leading-4 text-text-secondary/80">{s.reasoning}</pre>
                   </div>
                 )}
                 {s?.content && (
                   <div className="mt-2">
-                    <div className="mb-1 text-[10px] text-text-secondary/50">最终回复（原始流）</div>
+                    <div className="mb-1 flex items-center text-[10px] text-text-secondary/50">
+                      最终回复（原始流）
+                      <TextActions text={s.content} filename={`response-${page}-stream.txt`} />
+                    </div>
                     <pre className="max-h-40 overflow-y-auto whitespace-pre-wrap break-words rounded bg-background/70 p-2 text-[10px] leading-4 text-text-secondary/80">{s.content}</pre>
                   </div>
                 )}
@@ -121,9 +190,21 @@ export function LayoutRunSidebar({
                     {done.diagnostics.reasoning && (
                       <details className="mt-1">
                         <summary className="cursor-pointer text-[10px] text-text-secondary/60">模型推理</summary>
+                        <div className="mt-1 flex justify-end">
+                          <TextActions text={done.diagnostics.reasoning} filename={`reasoning-${page}.txt`} />
+                        </div>
                         <pre className="mt-1 max-h-48 overflow-y-auto whitespace-pre-wrap break-words text-[10px] text-text-secondary/70">{done.diagnostics.reasoning}</pre>
                       </details>
                     )}
+                  </details>
+                )}
+                {done?.diagnostics?.response_text && (
+                  <details className="mt-1 border-t border-surface-hover/60 pt-1.5">
+                    <summary className="cursor-pointer text-[10px] text-text-secondary/60">最终回复原文</summary>
+                    <div className="mt-1 flex justify-end">
+                      <TextActions text={done.diagnostics.response_text} filename={`response-${page}.txt`} />
+                    </div>
+                    <pre className="mt-1 max-h-48 overflow-y-auto whitespace-pre-wrap break-words text-[10px] text-text-secondary/70">{done.diagnostics.response_text}</pre>
                   </details>
                 )}
               </section>
@@ -132,6 +213,58 @@ export function LayoutRunSidebar({
         </div>
         {cancelling && <div className="mt-3 text-center text-[10px] text-amber-400/80">正在中止…</div>}
       </div>
+
+      {requestPage != null && (
+        <div className="absolute inset-0 z-50 flex flex-col bg-background/95 p-3">
+          <div className="mb-2 flex items-center justify-between">
+            <div className="text-xs font-medium text-text-primary">第 {requestPage} 页请求</div>
+            <button onClick={() => setRequestPage(null)} className="p-1 text-text-secondary hover:text-text-primary"><X size={14} /></button>
+          </div>
+          {requestLoading ? (
+            <div className="flex items-center gap-2 text-xs text-text-secondary"><Loader2 size={13} className="animate-spin" /> 读取请求…</div>
+          ) : !request ? (
+            <div className="text-xs text-text-secondary/60">没有保存的请求记录。</div>
+          ) : (
+            <div className="min-h-0 flex-1 overflow-y-auto space-y-3">
+              <div className="font-mono text-[10px] text-text-secondary/60">
+                {request.model} · {request.dpi} DPI · {request.image_width}×{request.image_height}px
+              </div>
+              <div className="relative">
+                <img src={convertFileSrc(request.image_path)} alt="page" className="w-full rounded border border-surface-hover" />
+                <a
+                  href={convertFileSrc(request.image_path)}
+                  download={`page-${requestPage}.png`}
+                  className="absolute right-2 top-2 rounded bg-background/90 px-2 py-1 text-[10px] text-text-secondary hover:text-primary"
+                >
+                  下载截图
+                </a>
+              </div>
+              <details open>
+                <summary className="flex cursor-pointer items-center text-[11px] text-text-secondary">
+                  System prompt
+                  <TextActions text={request.system_prompt} filename={`system-prompt-${requestPage}.txt`} />
+                </summary>
+                <pre className="mt-1 max-h-48 overflow-y-auto whitespace-pre-wrap break-words rounded bg-surface p-2 text-[10px] text-text-secondary/80">{request.system_prompt}</pre>
+              </details>
+              <details>
+                <summary className="flex cursor-pointer items-center text-[11px] text-text-secondary">
+                  User prompt
+                  <TextActions text={request.user_prompt} filename={`user-prompt-${requestPage}.txt`} />
+                </summary>
+                <pre className="mt-1 max-h-72 overflow-y-auto whitespace-pre-wrap break-words rounded bg-surface p-2 text-[10px] text-text-secondary/80">{request.user_prompt}</pre>
+              </details>
+              <div className="flex justify-end">
+                <button
+                  onClick={() => downloadText(`request-${requestPage}.json`, JSON.stringify(request, null, 2))}
+                  className="rounded border border-surface-hover px-2 py-1 text-[10px] text-text-secondary hover:text-primary"
+                >
+                  下载请求 JSON
+                </button>
+              </div>
+            </div>
+          )}
+        </div>
+      )}
     </aside>
   );
 }

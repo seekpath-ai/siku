@@ -347,7 +347,7 @@ function ReaderView({ paperId }: { paperId: string }) {
     setLayoutLoading(true);
     setLayoutError(null);
     const timeout = new Promise<never>((_, reject) => {
-      timer = window.setTimeout(() => reject(new Error('读取缓存超时（3 秒）')), 3000);
+      timer = window.setTimeout(() => reject(new Error('读取缓存超时（8 秒）')), 8000);
     });
     Promise.race([paperLayoutGet(paperId), timeout])
       .then((value) => {
@@ -460,6 +460,36 @@ function ReaderView({ paperId }: { paperId: string }) {
       setLayoutCancelling(false);
     }
   }, [paperId, layout, layoutRun?.total]);
+
+  const handleRegenerateAll = useCallback(async () => {
+    setLayoutGenerating(true);
+    setLayoutCancelling(false);
+    setLayoutError(null);
+    setLayoutRunOpen(true);
+    setLayoutProgress({ done: 0, total: layoutRun?.total ?? layout?.pages.length ?? 0 });
+    try {
+      setLayout(await paperLayoutGenerate(paperId, true));
+    } catch (e) {
+      setLayoutError(String(e).replace(/^Error:\s*/, ''));
+    } finally {
+      setLayoutGenerating(false);
+    }
+  }, [paperId, layoutRun?.total, layout?.pages.length]);
+
+  const handleRegeneratePage = useCallback(async (page: number) => {
+    setLayoutGenerating(true);
+    setLayoutCancelling(false);
+    setLayoutError(null);
+    setLayoutRunOpen(true);
+    setLayoutProgress({ done: 0, total: 1 });
+    try {
+      setLayout(await paperLayoutGenerate(paperId, true, [page]));
+    } catch (e) {
+      setLayoutError(String(e).replace(/^Error:\s*/, ''));
+    } finally {
+      setLayoutGenerating(false);
+    }
+  }, [paperId]);
 
   const handleCancelLayout = useCallback(async () => {
     setLayoutCancelling(true);
@@ -1048,7 +1078,7 @@ function ReaderView({ paperId }: { paperId: string }) {
         setDetectedRegions(cur);
       } else {
         setRegionDetectError('选定范围内未检测到结构区域');
-        setTimeout(() => setRegionDetectError(null), 3000);
+        setTimeout(() => setRegionDetectError(null), 8000);
       }
       // Low confidence on current page → offer LLM refinement
       const curResult = regionCacheRef.current.get(currentPage);
@@ -1064,7 +1094,7 @@ function ReaderView({ paperId }: { paperId: string }) {
       }
     } catch (e: unknown) {
       setRegionDetectError(`检测失败: ${e instanceof Error ? e.message : String(e)}`);
-      setTimeout(() => setRegionDetectError(null), 3000);
+      setTimeout(() => setRegionDetectError(null), 8000);
     } finally {
       setRegionDetecting(false);
       setRegionDetectProgress('');
@@ -1084,7 +1114,7 @@ function ReaderView({ paperId }: { paperId: string }) {
       }
     } catch (e: unknown) {
       setRegionDetectError(`LLM 精修失败: ${e instanceof Error ? e.message : String(e)}`);
-      setTimeout(() => setRegionDetectError(null), 3000);
+      setTimeout(() => setRegionDetectError(null), 8000);
     }
   };
 
@@ -1105,6 +1135,16 @@ function ReaderView({ paperId }: { paperId: string }) {
   // Max panel width captured at drag start: half the app width, so the
   // snippet panel can grow to be as wide as the document (50/50 split).
   const maxPanelWidthRef = useRef(0);
+  const compareSplitInitializedRef = useRef(false);
+
+  // First time the comparison pane is opened, start at an equal split. The
+  // user can still drag from there; reopening keeps their chosen width.
+  useEffect(() => {
+    if (panel !== 'compare' || compareSplitInitializedRef.current) return;
+    compareSplitInitializedRef.current = true;
+    const total = layoutRef.current?.clientWidth ?? window.innerWidth;
+    setPanelWidth(Math.max(280, Math.floor(total / 2)));
+  }, [panel]);
 
   const onResizeMouseDown = (e: React.MouseEvent) => {
     e.preventDefault();
@@ -1787,6 +1827,7 @@ function ReaderView({ paperId }: { paperId: string }) {
                 <div className="w-px shrink-0 bg-surface-hover/30" />
                 <div className="h-full w-[360px] shrink-0 border-l border-surface-hover bg-background">
                   <LayoutRunSidebar
+                    paperId={paperId}
                     layout={layout}
                     run={layoutRun}
                     streams={layoutStreams}
@@ -1795,6 +1836,8 @@ function ReaderView({ paperId }: { paperId: string }) {
                     cancelling={layoutCancelling}
                     error={layoutError}
                     onClose={() => setLayoutRunOpen(false)}
+                    onRegenerateAll={handleRegenerateAll}
+                    onRegeneratePage={handleRegeneratePage}
                   />
                 </div>
               </>

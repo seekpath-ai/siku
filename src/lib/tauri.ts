@@ -379,6 +379,8 @@ export interface PaperLayoutDiagnostic {
   completion_tokens: number | null;
   total_tokens: number | null;
   reasoning: string | null;
+  response_text?: string | null;
+  request_path?: string | null;
 }
 
 export interface PaperLayoutPageError {
@@ -395,6 +397,31 @@ export interface PaperLayoutResultPage {
   blocks: PaperLayoutBlock[];
   diagnostics?: PaperLayoutDiagnostic | null;
   error?: PaperLayoutPageError | null;
+}
+
+export interface PaperLayoutSummary {
+  paper_id: string;
+  model: string;
+  prompt_version: string;
+  total_pages: number;
+  done_pages: number;
+  complete: boolean;
+  frontmatter: PaperLayout['frontmatter'];
+  pages: { page: number; status: string }[];
+}
+
+export interface PaperLayoutRequest {
+  page: number;
+  model: string;
+  base_url: string;
+  dpi: number;
+  image_path: string;
+  image_width: number | null;
+  image_height: number | null;
+  page_width: number;
+  page_height: number;
+  system_prompt: string;
+  user_prompt: string;
 }
 
 export interface PaperLayout {
@@ -444,12 +471,41 @@ export interface PaperLayoutPageEvent {
   layout: PaperLayoutResultPage;
 }
 
-export async function paperLayoutGet(id: string): Promise<PaperLayout | null> {
-  return invoke<PaperLayout | null>('paper_layout_get', { id });
+export async function paperLayoutSummary(id: string): Promise<PaperLayoutSummary | null> {
+  return invoke<PaperLayoutSummary | null>('paper_layout_summary', { id });
 }
 
-export async function paperLayoutGenerate(id: string, force = false): Promise<PaperLayout> {
-  return invoke<PaperLayout>('paper_layout_generate', { id, force });
+export async function paperLayoutPage(id: string, page: number): Promise<PaperLayoutResultPage | null> {
+  return invoke<PaperLayoutResultPage | null>('paper_layout_page', { id, page });
+}
+
+export async function paperLayoutRequest(id: string, page: number): Promise<PaperLayoutRequest | null> {
+  return invoke<PaperLayoutRequest | null>('paper_layout_request', { id, page });
+}
+
+/** Summary first, then page rows; never loads the legacy whole-document blob. */
+export async function paperLayoutGet(id: string): Promise<PaperLayout | null> {
+  const summary = await paperLayoutSummary(id);
+  if (!summary) return null;
+  const pages = (
+    await Promise.all(summary.pages.map((meta) => paperLayoutPage(id, meta.page)))
+  ).filter((page): page is PaperLayoutResultPage => page != null);
+  return {
+    paper_id: summary.paper_id,
+    model: summary.model,
+    prompt_version: summary.prompt_version,
+    frontmatter: summary.frontmatter,
+    pages: pages.sort((a, b) => a.page - b.page),
+    complete: summary.complete,
+  };
+}
+
+export async function paperLayoutGenerate(
+  id: string,
+  force = false,
+  pages?: number[],
+): Promise<PaperLayout> {
+  return invoke<PaperLayout>('paper_layout_generate', { id, force, pages });
 }
 
 export async function paperLayoutCancel(id: string): Promise<void> {

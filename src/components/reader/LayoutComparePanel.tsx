@@ -232,6 +232,23 @@ export function LayoutComparePanel({
             {venue && <span>{venue}</span>}{venue && doi ? ' · ' : ''}{doi && <span>DOI: {doi}</span>}
           </div>
           {keywords && <div className="text-[11px] text-text-secondary/60 mt-2"><strong>Keywords:</strong> {keywords}</div>}
+          {(fmText(layout.frontmatter, 'affiliations') || fmText(layout.frontmatter, 'corresponding') ||
+            fmText(layout.frontmatter, 'emails') || fmText(layout.frontmatter, 'dates') ||
+            fmText(layout.frontmatter, 'license') || fmText(layout.frontmatter, 'page_metadata')) && (
+            <details className="mt-2 text-[11px] text-text-secondary/70">
+              <summary className="cursor-pointer select-none">作者与出版信息</summary>
+              <div className="mt-1 space-y-1 border-t border-surface-hover/60 pt-1.5">
+                {fmText(layout.frontmatter, 'affiliations') && <p>{fmText(layout.frontmatter, 'affiliations')}</p>}
+                {fmText(layout.frontmatter, 'corresponding') && <p>通讯作者：{fmText(layout.frontmatter, 'corresponding')}</p>}
+                {fmText(layout.frontmatter, 'emails') && <p className="break-all">邮箱：{fmText(layout.frontmatter, 'emails')}</p>}
+                {fmText(layout.frontmatter, 'dates') && <p>{fmText(layout.frontmatter, 'dates')}</p>}
+                {fmText(layout.frontmatter, 'license') && <p>{fmText(layout.frontmatter, 'license')}</p>}
+                {fmText(layout.frontmatter, 'page_metadata') && (
+                  <p className="whitespace-pre-wrap text-text-secondary/50">{fmText(layout.frontmatter, 'page_metadata')}</p>
+                )}
+              </div>
+            </details>
+          )}
         </header>
       )}
 

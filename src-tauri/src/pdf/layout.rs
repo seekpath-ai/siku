@@ -15,7 +15,7 @@ use tokio_util::sync::CancellationToken;
 use crate::core::error::{Result, SikuError};
 use crate::pdf::extractor::{extract_layout_pages, LayoutLine, LayoutPage};
 
-pub const PROMPT_VERSION: &str = "layout-v5";
+pub const PROMPT_VERSION: &str = "layout-v9";
 
 fn default_complete() -> bool { false }
 
@@ -70,6 +70,12 @@ pub struct LayoutDiagnostic {
     /// into the Markdown body.
     #[serde(default)]
     pub reasoning: Option<String>,
+    /// Raw final assistant content (the JSON stream), kept for diagnostics.
+    #[serde(default)]
+    pub response_text: Option<String>,
+    /// Path to the saved request artifact (prompts + image metadata).
+    #[serde(default)]
+    pub request_path: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -225,6 +231,7 @@ struct ModelResponse {
     completion_tokens: Option<i64>,
     total_tokens: Option<i64>,
     reasoning: Option<String>,
+    raw_content: String,
 }
 
 #[derive(Debug)]
@@ -377,6 +384,7 @@ async fn call_model(
         completion_tokens,
         total_tokens,
         reasoning: if reasoning.is_empty() { None } else { Some(reasoning) },
+        raw_content: content,
     })
 }
 
@@ -457,15 +465,47 @@ async fn call_model_non_streaming(
         completion_tokens: body["usage"]["completion_tokens"].as_i64(),
         total_tokens: body["usage"]["total_tokens"].as_i64(),
         reasoning,
+        raw_content: content.to_string(),
     })
 }
 
+fn normalized_match_text(text: &str) -> String {
+    text.to_lowercase()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+fn infer_field_ids(page: &LayoutPage, raw: &str) -> Vec<String> {
+    if raw.trim().len() < 4 { return Vec::new(); }
+    let raw_norm = normalized_match_text(raw);
+    page.lines
+        .iter()
+        .enumerate()
+        .filter_map(|(i, line)| {
+            let line_norm = normalized_match_text(&line.text);
+            if line_norm.len() >= 3 && raw_norm.contains(&line_norm) {
+                Some(line_id(page.page, i))
+            } else {
+                None
+            }
+        })
+        .collect()
+}
+
+fn first_source_index(_page: &LayoutPage, ids: &[String]) -> Option<usize> {
+    ids.iter().filter_map(|id| {
+        let n = id.rsplit_once('l')?.1.parse::<usize>().ok()?;
+        (n > 0).then_some(n - 1)
+    }).min()
+}
+
 fn parse_field(page: &LayoutPage, spec: &Value) -> Option<Value> {
-    let ids: Vec<String> = spec["source_ids"]
+    let mut ids: Vec<String> = spec["source_ids"]
         .as_array()
         .map(|a| a.iter().filter_map(|v| v.as_str().map(str::to_string)).collect())
         .unwrap_or_default();
-    let raw = if ids.is_empty() {
+    let mut raw = if ids.is_empty() {
         spec["raw"].as_str().unwrap_or("").trim().to_string()
     } else {
         ids.iter()
@@ -474,6 +514,19 @@ fn parse_field(page: &LayoutPage, spec: &Value) -> Option<Value> {
             .collect::<Vec<_>>()
             .join(" ")
     };
+    if ids.is_empty() && !raw.is_empty() {
+        // The model often returns a correct `raw` for emails/affiliations but
+        // no source IDs. Claim the matching visual lines back so they cannot
+        // fall through into a visible fallback paragraph at the end of the page.
+        ids = infer_field_ids(page, &raw);
+        if !ids.is_empty() {
+            raw = ids.iter()
+                .filter_map(|id| chapter_line(page, id))
+                .map(|l| l.text.as_str())
+                .collect::<Vec<_>>()
+                .join(" ");
+        }
+    }
     if raw.is_empty() && spec["values"].as_array().map(|a| a.is_empty()).unwrap_or(true) {
         return None;
     }
@@ -574,10 +627,14 @@ fn reconcile_page(page: &LayoutPage, data: &Value, page_png: &Path, out_dir: &Pa
             };
             let visual_only = ids.is_empty() && matches!(kind, "figure" | "table" | "formula");
             let bbox_raw = rb["bbox"].as_array().map(|a| a.iter().filter_map(|v| v.as_f64()).collect::<Vec<_>>()).unwrap_or_default();
-            let bbox = if bbox_raw.len() == 4 {
-                norm_to_pdf(&bbox_raw, page.width, page.height)
-            } else if !ids.is_empty() {
+            // Text blocks: the extracted source lines are the truth for the
+            // highlight. A model bbox can be off on a single page (observed on
+            // page 2 of a 4-page PDF); only visual-only blocks (no source IDs)
+            // use the model bbox.
+            let bbox = if !ids.is_empty() {
                 lines_bbox(page, &ids)
+            } else if bbox_raw.len() == 4 {
+                norm_to_pdf(&bbox_raw, page.width, page.height)
             } else {
                 continue;
             };
@@ -632,15 +689,43 @@ fn reconcile_page(page: &LayoutPage, data: &Value, page_png: &Path, out_dir: &Pa
             });
         }
     }
-    // Preserve source lines the model omitted as visible paragraphs.
+    blocks.sort_by_key(|b| (b.order, b.id.clone()));
+    let abstract_idx = blocks
+        .iter()
+        .filter(|b| b.kind == "abstract" || (b.kind == "heading" && normalize_label(&b.source_text) == "abstract"))
+        .filter_map(|b| first_source_index(page, &b.source_ids))
+        .min();
+
+    // On page 1, unused lines above Abstract are page furniture (emails,
+    // affiliations, corresponding author). Keep them out of the body entirely.
+    let mut top_meta: Vec<LayoutBlock> = Vec::new();
     for (i, line) in page.lines.iter().enumerate() {
         let id = line_id(page.page, i);
         if used.contains(&id) { continue; }
-        blocks.push(LayoutBlock {
+        if page.page == 1 && abstract_idx.is_some_and(|idx| i < idx) {
+            top_meta.push(LayoutBlock {
+                id: format!("p{}-topmeta-{i}", page.page),
+                page: page.page,
+                kind: "metadata".into(),
+                order: 0,
+                level: None,
+                bbox: line.bbox,
+                parts: vec![line.bbox],
+                source_ids: vec![id],
+                source_text: line.text.clone(),
+                markdown: String::new(),
+                visible: false,
+                field: None,
+                confidence: None,
+                asset: None,
+            });
+            continue;
+        }
+        let fallback = LayoutBlock {
             id: format!("p{}-fallback-{i}", page.page),
             page: page.page,
             kind: "paragraph".into(),
-            order: (blocks.len() + 1) as i32,
+            order: 0,
             level: None,
             bbox: line.bbox,
             parts: vec![line.bbox],
@@ -651,7 +736,20 @@ fn reconcile_page(page: &LayoutPage, data: &Value, page_png: &Path, out_dir: &Pa
             field: None,
             confidence: None,
             asset: None,
-        });
+        };
+        // Insert at the source line's reading position instead of appending
+        // every omitted line after all model blocks.
+        let pos = blocks
+            .iter()
+            .position(|b| first_source_index(page, &b.source_ids).is_some_and(|j| j > i))
+            .unwrap_or(blocks.len());
+        blocks.insert(pos, fallback);
+    }
+    if !top_meta.is_empty() {
+        blocks.splice(0..0, top_meta);
+    }
+    for (i, block) in blocks.iter_mut().enumerate() {
+        block.order = (i + 1) as i32;
     }
     blocks.sort_by_key(|b| (b.order, b.id.clone()));
     let mut blocks = merge_adjacent_lists(blocks);
@@ -673,6 +771,37 @@ fn reconcile_page(page: &LayoutPage, data: &Value, page_png: &Path, out_dir: &Pa
         diagnostics: None,
         error: None,
     }
+}
+
+fn extract_page_emails(page: &LayoutPage) -> Option<Value> {
+    if page.page != 1 { return None; }
+    let abstract_idx = page.lines.iter().position(|line| {
+        let normalized = line.text.chars().filter(|c| c.is_ascii_alphabetic()).collect::<String>().to_lowercase();
+        normalized == "abstract"
+    });
+    let limit = abstract_idx.unwrap_or(page.lines.len());
+    let mut ids = Vec::new();
+    let mut values = Vec::new();
+    for (i, line) in page.lines.iter().enumerate().take(limit) {
+        if !line.text.contains('@') { continue; }
+        ids.push(line_id(page.page, i));
+        for token in line.text.split(|c: char| c == ',' || c == ';' || c.is_whitespace()) {
+            let token = token.trim();
+            if token.contains('@') { values.push(token.to_string()); }
+        }
+    }
+    if ids.is_empty() { return None; }
+    let raw = ids.iter()
+        .filter_map(|id| chapter_line(page, id))
+        .map(|line| line.text.as_str())
+        .collect::<Vec<_>>()
+        .join(" ");
+    Some(json!({
+        "source_ids": ids,
+        "bbox": lines_bbox(page, &ids),
+        "raw": raw,
+        "values": values,
+    }))
 }
 
 /// Generate a full layout. Page rendering and model requests are sequential;
@@ -750,6 +879,22 @@ pub async fn generate_layout(
             continue;
         }
         let (system, user) = prompt(page);
+        let image_size = image::image_dimensions(&page_png).ok();
+        let request_artifact = json!({
+            "page": page.page,
+            "model": cfg.model,
+            "base_url": cfg.base_url,
+            "dpi": cfg.dpi,
+            "image_path": page_png.to_string_lossy(),
+            "image_width": image_size.map(|(w, _)| w),
+            "image_height": image_size.map(|(_, h)| h),
+            "page_width": page.width,
+            "page_height": page.height,
+            "system_prompt": system,
+            "user_prompt": user,
+        });
+        let request_path = out_dir.join(format!("request-{:03}.json", page.page));
+        let _ = std::fs::write(&request_path, serde_json::to_string_pretty(&request_artifact).unwrap_or_default());
         let response = call_model(
             &client,
             cfg,
@@ -808,7 +953,19 @@ pub async fn generate_layout(
             completion_tokens: response.completion_tokens,
             total_tokens: response.total_tokens,
             reasoning: response.reasoning.clone(),
+            response_text: Some(response.raw_content.clone()),
+            request_path: Some(request_path.to_string_lossy().to_string()),
         });
+        let _ = std::fs::write(
+            out_dir.join(format!("response-{:03}.txt", page.page)),
+            &response.raw_content,
+        );
+        if let Some(reasoning) = &response.reasoning {
+            let _ = std::fs::write(
+                out_dir.join(format!("reasoning-{:03}.txt", page.page)),
+                reasoning,
+            );
+        }
         if frontmatter.is_empty() {
             if let Some(fm) = data["frontmatter"].as_object() {
                 for (k, v) in fm {
@@ -816,6 +973,26 @@ pub async fn generate_layout(
                         frontmatter.insert(k.clone(), parsed);
                     }
                 }
+            }
+        }
+        if page.page == 1 {
+            if let Some(emails) = extract_page_emails(page) {
+                frontmatter.insert("emails".to_string(), emails);
+            }
+            let metadata_raw = page_result
+                .blocks
+                .iter()
+                .filter(|b| b.kind == "metadata" && !b.visible)
+                .flat_map(|b| b.source_text.lines())
+                .map(str::trim)
+                .filter(|line| !line.is_empty() && !line.contains('@'))
+                .collect::<Vec<_>>()
+                .join("\n");
+            if !metadata_raw.is_empty() {
+                frontmatter.insert(
+                    "page_metadata".to_string(),
+                    json!({ "raw": metadata_raw, "source_ids": [] }),
+                );
             }
         }
         info!(

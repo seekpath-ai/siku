@@ -519,8 +519,27 @@ CREATE TABLE IF NOT EXISTS paper_layouts (
     prompt_version TEXT NOT NULL DEFAULT '',
     layout_json TEXT NOT NULL DEFAULT '{}',
     complete INTEGER NOT NULL DEFAULT 1,
+    total_pages INTEGER NOT NULL DEFAULT 0,
+    done_pages INTEGER NOT NULL DEFAULT 0,
+    frontmatter_json TEXT NOT NULL DEFAULT '{}',
+    updated_at TEXT,
     created_at TEXT NOT NULL
 );
+
+-- paper_layout_pages: one row per generated page. This replaces the legacy
+-- single layout_json blob for reads/writes; diagnostics and prompt/request
+-- artifacts are kept separate so opening Markdown does not parse reasoning.
+CREATE TABLE IF NOT EXISTS paper_layout_pages (
+    paper_id TEXT NOT NULL,
+    page INTEGER NOT NULL,
+    status TEXT NOT NULL DEFAULT 'pending',
+    page_json TEXT NOT NULL DEFAULT '{}',
+    diagnostics_json TEXT NOT NULL DEFAULT '{}',
+    request_json TEXT NOT NULL DEFAULT '{}',
+    updated_at TEXT NOT NULL,
+    PRIMARY KEY (paper_id, page)
+);
+CREATE INDEX IF NOT EXISTS idx_paper_layout_pages_paper ON paper_layout_pages(paper_id, page);
 
 -- paper_figure_scans: which papers have had a figure-index attempt and what it
 -- produced. Separates "the index was never built" (backfill it) from "this paper

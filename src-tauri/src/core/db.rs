@@ -1606,12 +1606,39 @@ pub async fn init(app_handle: &tauri::AppHandle) -> anyhow::Result<Db> {
             prompt_version TEXT NOT NULL DEFAULT '',
             layout_json TEXT NOT NULL DEFAULT '{}',
             complete INTEGER NOT NULL DEFAULT 1,
+            total_pages INTEGER NOT NULL DEFAULT 0,
+            done_pages INTEGER NOT NULL DEFAULT 0,
+            frontmatter_json TEXT NOT NULL DEFAULT '{}',
+            updated_at TEXT,
             created_at TEXT NOT NULL
         )",
     )
     .execute(&db)
     .await?;
     add_column_if_missing(&db, "paper_layouts", "complete", "INTEGER NOT NULL DEFAULT 1").await?;
+    add_column_if_missing(&db, "paper_layouts", "total_pages", "INTEGER NOT NULL DEFAULT 0").await?;
+    add_column_if_missing(&db, "paper_layouts", "done_pages", "INTEGER NOT NULL DEFAULT 0").await?;
+    add_column_if_missing(&db, "paper_layouts", "frontmatter_json", "TEXT NOT NULL DEFAULT '{}'").await?;
+    add_column_if_missing(&db, "paper_layouts", "updated_at", "TEXT").await?;
+    sqlx::query(
+        "CREATE TABLE IF NOT EXISTS paper_layout_pages (
+            paper_id TEXT NOT NULL,
+            page INTEGER NOT NULL,
+            status TEXT NOT NULL DEFAULT 'pending',
+            page_json TEXT NOT NULL DEFAULT '{}',
+            diagnostics_json TEXT NOT NULL DEFAULT '{}',
+            request_json TEXT NOT NULL DEFAULT '{}',
+            updated_at TEXT NOT NULL,
+            PRIMARY KEY (paper_id, page)
+        )",
+    )
+    .execute(&db)
+    .await?;
+    sqlx::query(
+        "CREATE INDEX IF NOT EXISTS idx_paper_layout_pages_paper ON paper_layout_pages(paper_id, page)",
+    )
+    .execute(&db)
+    .await?;
 
     // AI 表格列: per-(paper, column) extraction cells + reusable column
     // presets. 全部注册为 CRR 同步表：cells 是 LLM 抽取结果，换机器不应重跑。

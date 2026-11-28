@@ -11,7 +11,7 @@ use tauri::{Emitter, State};
 use tokio::task::AbortHandle;
 
 use crate::core::{llm_provider_service, paper_service};
-use crate::pdf::layout::{generate_layout, import_structure_page, prepare_structure_input, LayoutConfig, LayoutPageEvent, LayoutPageResult, LayoutStartEvent, LayoutStreamEvent, PaperLayout, PROMPT_VERSION};
+use crate::pdf::layout::{generate_layout, import_structure_page, prepare_structure_input, LayoutConfig, LayoutPageEvent, LayoutPageResult, LayoutStartEvent, LayoutStreamEvent, LayoutBlock, PaperLayout, PROMPT_VERSION};
 
 /// Cheap cache key: metadata only. Never read or hash the PDF on the UI path.
 /// A changed mtime/size invalidates the cache without blocking on a large file.
@@ -817,4 +817,146 @@ pub async fn paper_layout_import_output(
     .bind(&now).bind(&now)
     .execute(&state.db).await.map_err(|e| format!("db: {e}"))?;
     Ok(LayoutImportResult { imported, skipped, errors })
+}
+
+fn parse_bbox(v: &serde_json::Value) -> Option<[f32; 4]> {
+    let a = v.as_array()?;
+    if a.len() != 4 { return None; }
+    Some([a[0].as_f64()? as f32, a[1].as_f64()? as f32, a[2].as_f64()? as f32, a[3].as_f64()? as f32])
+}
+
+async fn load_page_for_edit(
+    db: &sqlx::SqlitePool,
+    id: &str,
+    page: u16,
+) -> Result<LayoutPageResult, String> {
+    let row: Option<(String,)> = sqlx::query_as(
+        "SELECT page_json FROM paper_layout_pages WHERE paper_id = ? AND page = ?",
+    )
+    .bind(id)
+    .bind(page as i64)
+    .fetch_optional(db)
+    .await
+    .map_err(|e| format!("db: {e}"))?;
+    let (json,) = row.ok_or_else(|| "该页还没有 AI 版式结果".to_string())?;
+    serde_json::from_str(&json).map_err(|e| format!("page json: {e}"))
+}
+
+async fn save_page_for_edit(
+    db: &sqlx::SqlitePool,
+    id: &str,
+    page: &LayoutPageResult,
+) -> Result<(), String> {
+    let json = serde_json::to_string(page).map_err(|e| e.to_string())?;
+    sqlx::query(
+        "UPDATE paper_layout_pages SET page_json = ?, updated_at = ? WHERE paper_id = ? AND page = ?",
+    )
+    .bind(json)
+    .bind(crate::core::time::now_iso())
+    .bind(id)
+    .bind(page.page as i64)
+    .execute(db)
+    .await
+    .map_err(|e| format!("db: {e}"))?;
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn paper_layout_update_block(
+    state: State<'_, crate::AppState>,
+    id: String,
+    page: u16,
+    block_id: String,
+    patch: serde_json::Value,
+) -> Result<LayoutBlock, String> {
+    let mut data = load_page_for_edit(&state.db, &id, page).await?;
+    let block = data.blocks.iter_mut().find(|b| b.id == block_id)
+        .ok_or_else(|| "没有找到这个 block".to_string())?;
+    if let Some(md) = patch.get("markdown").and_then(|v| v.as_str()) { block.markdown = md.to_string(); }
+    if let Some(text) = patch.get("source_text").and_then(|v| v.as_str()) { block.source_text = text.to_string(); }
+    if let Some(parts) = patch.get("parts") {
+        if let Some(arr) = parts.as_array() {
+            block.parts = arr.iter().filter_map(parse_bbox).collect();
+        }
+    }
+    if let Some(bbox) = patch.get("bbox").and_then(parse_bbox) { block.bbox = bbox; }
+    if let Some(asset) = patch.get("asset").and_then(|v| v.as_str()) { block.asset = Some(asset.to_string()); }
+    block.edited = true;
+    let updated = block.clone();
+    save_page_for_edit(&state.db, &id, &data).await?;
+    Ok(updated)
+}
+
+#[tauri::command]
+pub async fn paper_layout_recrop_block(
+    state: State<'_, crate::AppState>,
+    id: String,
+    page: u16,
+    block_id: String,
+    bbox: [f32; 4],
+) -> Result<LayoutBlock, String> {
+    let mut data = load_page_for_edit(&state.db, &id, page).await?;
+    let block = data.blocks.iter_mut().find(|b| b.id == block_id)
+        .ok_or_else(|| "没有找到这个 block".to_string())?;
+    let dir = artifact_dir(&state, &id);
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let page_png = dir.join(format!("page-{page:03}.png"));
+    if !page_png.exists() {
+        let paper = paper_service::get_paper(&state.db, &id).await.map_err(|e| e.to_string())?;
+        let rel = paper.file_path.as_deref().ok_or_else(|| "该文献没有关联的 PDF 文件".to_string())?;
+        let pdf = crate::file_store::resolve_blob_path(&state.app_data_dir, rel);
+        crate::pdf::renderer::render_page_png(&pdf, page - 1, 150.0, &page_png).map_err(|e| e.to_string())?;
+    }
+    let asset_id = format!("{}-manual-{}", block_id, crate::core::time::now_iso().replace(':', ""));
+    let asset = crate::pdf::layout::recrop_asset(&page_png, &dir, &asset_id, bbox, data.width, data.height)
+        .map_err(|e| e.to_string())?;
+    let old_asset = block.asset.clone();
+    block.asset = Some(asset.clone());
+    block.parts = vec![bbox];
+    block.bbox = bbox;
+    block.edited = true;
+    if let Some(old) = old_asset {
+        if !block.markdown.contains(&asset) {
+            if block.markdown.contains(&old) { block.markdown = block.markdown.replace(&old, &asset); }
+            else { block.markdown = format!("![]({asset})"); }
+        }
+    } else if matches!(block.kind.as_str(), "figure" | "table") {
+        block.markdown = format!("![]({asset})");
+    }
+    let updated = block.clone();
+    save_page_for_edit(&state.db, &id, &data).await?;
+    Ok(updated)
+}
+
+#[tauri::command]
+pub async fn paper_layout_save_block_image(
+    state: State<'_, crate::AppState>,
+    id: String,
+    page: u16,
+    block_id: String,
+    bytes: Vec<u8>,
+    extension: String,
+) -> Result<LayoutBlock, String> {
+    let mut data = load_page_for_edit(&state.db, &id, page).await?;
+    let block = data.blocks.iter_mut().find(|b| b.id == block_id)
+        .ok_or_else(|| "没有找到这个 block".to_string())?;
+    let ext = extension.chars().filter(|c| c.is_ascii_alphanumeric()).collect::<String>();
+    let ext = if ext.is_empty() { "png".to_string() } else { ext.to_lowercase() };
+    let dir = artifact_dir(&state, &id);
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let name = format!("{block_id}-paste-{}.{ext}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis()).unwrap_or(0));
+    let path = dir.join(name);
+    std::fs::write(&path, bytes).map_err(|e| e.to_string())?;
+    let asset = path.to_string_lossy().to_string();
+    let old = block.asset.clone();
+    block.asset = Some(asset.clone());
+    block.markdown = if let Some(old) = old {
+        block.markdown.replace(&old, &asset)
+    } else {
+        format!("![]({asset})")
+    };
+    block.edited = true;
+    let updated = block.clone();
+    save_page_for_edit(&state.db, &id, &data).await?;
+    Ok(updated)
 }

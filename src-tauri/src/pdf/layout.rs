@@ -48,6 +48,9 @@ pub struct LayoutBlock {
     pub field: Option<String>,
     pub confidence: Option<f32>,
     pub asset: Option<String>,
+    /// Set when the user manually edits this block.
+    #[serde(default)]
+    pub edited: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -196,6 +199,18 @@ fn crop_asset(page_png: &Path, out_dir: &Path, id: &str, bbox: [f32; 4], width: 
     let path = out_dir.join(format!("asset-{id}.png"));
     img.crop_imm(x0, top, x1 - x0, bottom - top).save(&path).ok()?;
     Some(path.to_string_lossy().to_string())
+}
+
+pub fn recrop_asset(
+    page_png: &Path,
+    out_dir: &Path,
+    id: &str,
+    bbox: [f32; 4],
+    width: f32,
+    height: f32,
+) -> Result<String> {
+    crop_asset(page_png, out_dir, id, bbox, width, height)
+        .ok_or_else(|| SikuError::PdfParse("框选区域太小，无法截图".into()))
 }
 
 fn prompt(page: &LayoutPage) -> (String, String) {
@@ -686,6 +701,7 @@ fn reconcile_page(page: &LayoutPage, data: &Value, page_png: &Path, out_dir: &Pa
                 field: rb["field"].as_str().map(str::to_string),
                 confidence: rb["confidence"].as_f64().map(|v| v as f32),
                 asset,
+                edited: false,
             });
         }
     }
@@ -718,6 +734,7 @@ fn reconcile_page(page: &LayoutPage, data: &Value, page_png: &Path, out_dir: &Pa
                 field: None,
                 confidence: None,
                 asset: None,
+                edited: false,
             });
             continue;
         }
@@ -736,6 +753,7 @@ fn reconcile_page(page: &LayoutPage, data: &Value, page_png: &Path, out_dir: &Pa
             field: None,
             confidence: None,
             asset: None,
+            edited: false,
         };
         // Insert at the source line's reading position instead of appending
         // every omitted line after all model blocks.

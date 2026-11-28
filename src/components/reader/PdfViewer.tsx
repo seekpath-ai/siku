@@ -122,6 +122,9 @@ export interface PdfViewerProps {
   clearSelectionSignal?: number;
   /** AI layout block overlays (Structure mode). */
   structureOverlays?: StructureOverlayRegion[] | null;
+  /** Drag a rectangle on the PDF (image/table block re-crop). */
+  regionSelecting?: boolean;
+  onRegionSelected?: (page: number, bbox: [number, number, number, number]) => void;
   /** Active drawing tool. When null, the PDF page receives normal interactions. */
   drawingTool?: DrawingTool | null;
   /** Color used for pen / highlighter strokes. */
@@ -432,6 +435,8 @@ export const PdfViewer = forwardRef<PdfViewerHandle, PdfViewerProps>(
   anchorHighlight,
     clearSelectionSignal,
     structureOverlays,
+    regionSelecting = false,
+    onRegionSelected,
     drawingTool = null,
     drawingColor = DEFAULT_PEN_COLOR,
     strokes = [],
@@ -2506,6 +2511,77 @@ export const PdfViewer = forwardRef<PdfViewerHandle, PdfViewerProps>(
     wrapper.appendChild(box);
     anchorOverlayRef.current.push(box);
   }, [anchorHighlight, layoutVersion]);
+
+  // ── Free rectangle selection for image/table re-crop ──
+  useEffect(() => {
+    if (!regionSelecting || !onRegionSelected) return;
+    const cleanups: (() => void)[] = [];
+    for (const wrapper of wrapperMapRef.current.values()) {
+      const prevCursor = wrapper.style.cursor;
+      wrapper.style.cursor = 'crosshair';
+      const onDown = (e: MouseEvent) => {
+        if (e.button !== 0) return;
+        e.preventDefault();
+        e.stopPropagation();
+        const rect = wrapper.getBoundingClientRect();
+        const x0 = Math.max(0, Math.min(rect.width, e.clientX - rect.left));
+        const y0 = Math.max(0, Math.min(rect.height, e.clientY - rect.top));
+        const box = document.createElement('div');
+        box.className = 'pdf-region-select-box';
+        box.style.cssText = 'position:absolute;border:1.5px dashed rgba(59,130,246,.95);background:rgba(59,130,246,.12);pointer-events:none;z-index:20;';
+        wrapper.appendChild(box);
+        let x1 = x0;
+        let y1 = y0;
+        const paint = () => {
+          const left = Math.min(x0, x1);
+          const top = Math.min(y0, y1);
+          box.style.left = `${left}px`;
+          box.style.top = `${top}px`;
+          box.style.width = `${Math.abs(x1 - x0)}px`;
+          box.style.height = `${Math.abs(y1 - y0)}px`;
+        };
+        paint();
+        const onMove = (ev: MouseEvent) => {
+          x1 = Math.max(0, Math.min(rect.width, ev.clientX - rect.left));
+          y1 = Math.max(0, Math.min(rect.height, ev.clientY - rect.top));
+          paint();
+        };
+        const onUp = () => {
+          window.removeEventListener('mousemove', onMove);
+          window.removeEventListener('mouseup', onUp);
+          box.remove();
+          const left = Math.min(x0, x1);
+          const right = Math.max(x0, x1);
+          const top = Math.min(y0, y1);
+          const bottom = Math.max(y0, y1);
+          if (right - left < 8 || bottom - top < 8) return;
+          const pageNum = Number(wrapper.dataset.pageNum);
+          const metrics = pageMetricsRef.current.get(pageNum);
+          if (!metrics) return;
+          const bbox: [number, number, number, number] = [
+            (left / rect.width) * metrics.w,
+            (1 - bottom / rect.height) * metrics.h,
+            (right / rect.width) * metrics.w,
+            (1 - top / rect.height) * metrics.h,
+          ];
+          onRegionSelected(pageNum, bbox);
+        };
+        window.addEventListener('mousemove', onMove);
+        window.addEventListener('mouseup', onUp);
+        cleanups.push(() => {
+          window.removeEventListener('mousemove', onMove);
+          window.removeEventListener('mouseup', onUp);
+          box.remove();
+        });
+      };
+      wrapper.addEventListener('mousedown', onDown, true);
+      cleanups.push(() => {
+        wrapper.removeEventListener('mousedown', onDown, true);
+        wrapper.style.cursor = prevCursor;
+      });
+    }
+    return () => cleanups.forEach((fn) => fn());
+  }, [regionSelecting, onRegionSelected, layoutVersion]);
 
   // ── AI layout structure overlays ──
   useEffect(() => {

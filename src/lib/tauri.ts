@@ -368,6 +368,7 @@ export interface PaperLayoutBlock {
   field: string | null;
   confidence: number | null;
   asset: string | null;
+  edited?: boolean;
 }
 
 export interface PaperLayoutDiagnostic {
@@ -503,6 +504,34 @@ export async function paperLayoutExportText(dest: string, content: string): Prom
 export interface StructureExportResult {
   dir: string;
   pages: number[];
+}
+
+export async function paperLayoutUpdateBlock(
+  id: string,
+  page: number,
+  blockId: string,
+  patch: { markdown?: string; source_text?: string; parts?: [number, number, number, number][]; bbox?: [number, number, number, number]; asset?: string },
+): Promise<PaperLayoutBlock> {
+  return invoke<PaperLayoutBlock>('paper_layout_update_block', { id, page, blockId, patch });
+}
+
+export async function paperLayoutRecropBlock(
+  id: string,
+  page: number,
+  blockId: string,
+  bbox: [number, number, number, number],
+): Promise<PaperLayoutBlock> {
+  return invoke<PaperLayoutBlock>('paper_layout_recrop_block', { id, page, blockId, bbox });
+}
+
+export async function paperLayoutSaveBlockImage(
+  id: string,
+  page: number,
+  blockId: string,
+  bytes: number[],
+  extension: string,
+): Promise<PaperLayoutBlock> {
+  return invoke<PaperLayoutBlock>('paper_layout_save_block_image', { id, page, blockId, bytes, extension });
 }
 
 export async function paperLayoutExportInput(id: string, pages: number[], destDir: string): Promise<StructureExportResult> {

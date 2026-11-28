@@ -8,7 +8,7 @@ import { useState, useEffect, useRef, useMemo, useCallback } from 'react';
 import {
   Loader2, FileQuestion, ArrowLeft, ZoomIn, ZoomOut, StickyNote, FileText,
   ScanSearch, Download, Upload, MoreVertical, Pencil, Highlighter, Eraser,
-  BookOpen, LayoutGrid, RotateCw, RotateCcw, Printer, Check, Columns2,
+  BookOpen, LayoutGrid, RotateCw, RotateCcw, Printer, Check, Columns2, ChevronDown,
   Languages, Sparkles,
 } from 'lucide-react';
 import { PdfViewer } from '@/components/reader/PdfViewer';
@@ -40,6 +40,7 @@ import {
   readPdfBytes, annotationUpdateTranslation, paperRecordRead,
   exportPdf, openPaperInSystem, paperGetParagraphs,
   paperLayoutGet, paperLayoutGenerate, paperLayoutCancel,
+  paperLayoutUpdateBlock, paperLayoutRecropBlock, paperLayoutSaveBlockImage,
   translateText, translationLookupCached, translationTranslateBatch, translationCancelBatch,
   type TranslationBatchEvent,
 } from '@/lib/tauri';
@@ -50,6 +51,12 @@ import { DRAWING_COLORS, DEFAULT_PEN_COLOR, DEFAULT_HIGHLIGHTER_COLOR } from '@/
 
 type ZoomMode = 'fit-width' | 'fit-page' | 'actual' | 'custom';
 type LeftSidebarMode = 'outline' | 'thumbnails' | null;
+type ReadingWidth = 'standard' | 'wide' | 'full';
+
+function loadReadingWidth(): ReadingWidth {
+  const v = localStorage.getItem('siku_reading_width');
+  return v === 'wide' || v === 'full' ? v : 'standard';
+}
 
 const ZOOM_MODE_LABELS: Record<ZoomMode, string> = {
   'fit-width': '适应宽度',
@@ -97,6 +104,7 @@ function ReaderView({ paperId }: { paperId: string }) {
   const [displayZoom, setDisplayZoom] = useState(savedReaderState.zoom);
   const [panel, setPanel] = useState<'zhisi' | 'notes' | 'compare' | null>(null);
   const [readingMode, setReadingMode] = useState(false);
+  const [readingWidth, setReadingWidth] = useState<ReadingWidth>(loadReadingWidth);
   /** Dual-pane sync: PDF and text follow each other while scrolling. */
   /** Which pane is driving the sync right now, and when — the follower's own
    *  scroll events must be ignored or the two panes push each other. */
@@ -157,7 +165,18 @@ function ReaderView({ paperId }: { paperId: string }) {
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
   }, [readingMode]);
+
   const [structureOverlays, setStructureOverlays] = useState<StructureOverlayRegion[] | null>(null);
+  const [textRegionTarget, setTextRegionTarget] = useState<{ page: number; block: PaperLayoutBlock } | null>(null);
+  const [rectRegionTarget, setRectRegionTarget] = useState<{ page: number; block: PaperLayoutBlock } | null>(null);
+  useEffect(() => {
+    if (!textRegionTarget && !rectRegionTarget) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') { setTextRegionTarget(null); setRectRegionTarget(null); }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [textRegionTarget, rectRegionTarget]);
   const [showExportDialog, setShowExportDialog] = useState(false);
   const [showImportDialog, setShowImportDialog] = useState(false);
   const [moreOpen, setMoreOpen] = useState(false);
@@ -462,6 +481,10 @@ function ReaderView({ paperId }: { paperId: string }) {
   }, [paperId, layout, layoutRun?.total]);
 
   const handleRegenerateAll = useCallback(async () => {
+    if (layout?.pages.some((p) => p.blocks.some((b) => b.edited))) {
+      const ok = await confirm('当前版式包含手动修改，重新生成会覆盖这些修改。是否继续？', '重新生成全部');
+      if (!ok) return;
+    }
     setLayoutGenerating(true);
     setLayoutCancelling(false);
     setLayoutError(null);
@@ -474,9 +497,14 @@ function ReaderView({ paperId }: { paperId: string }) {
     } finally {
       setLayoutGenerating(false);
     }
-  }, [paperId, layoutRun?.total, layout?.pages.length]);
+  }, [paperId, layoutRun?.total, layout?.pages.length, layout, confirm]);
 
   const handleRegeneratePage = useCallback(async (page: number) => {
+    const target = layout?.pages.find((p) => p.page === page);
+    if (target?.blocks.some((b) => b.edited)) {
+      const ok = await confirm(`第 ${page} 页包含手动修改，重新生成会覆盖这些修改。是否继续？`, '重新生成页面');
+      if (!ok) return;
+    }
     setLayoutGenerating(true);
     setLayoutCancelling(false);
     setLayoutError(null);
@@ -489,7 +517,7 @@ function ReaderView({ paperId }: { paperId: string }) {
     } finally {
       setLayoutGenerating(false);
     }
-  }, [paperId]);
+  }, [paperId, layout, confirm]);
 
   const handleCancelLayout = useCallback(async () => {
     setLayoutCancelling(true);
@@ -637,7 +665,7 @@ function ReaderView({ paperId }: { paperId: string }) {
 
   const layoutTranslationItems = useMemo(() => {
     if (!layout) return [] as { id: string; text: string }[];
-    const skip = new Set(['code', 'formula', 'figure', 'table', 'metadata', 'page-header', 'page-footer']);
+    const skip = new Set(['code', 'formula', 'metadata', 'page-header', 'page-footer']);
     const items = layout.pages.flatMap((page) =>
       page.blocks
         .filter((b) => b.visible && !skip.has(b.type) && b.source_text.trim().length > 0)
@@ -1038,6 +1066,92 @@ function ReaderView({ paperId }: { paperId: string }) {
     })();
   };
 
+  const applyUpdatedBlock = useCallback((pageNum: number, updated: PaperLayoutBlock) => {
+    setLayout((prev) => prev ? ({
+      ...prev,
+      pages: prev.pages.map((p) => p.page === pageNum ? ({
+        ...p,
+        blocks: p.blocks.map((b) => b.id === updated.id ? updated : b),
+      }) : p),
+    }) : prev);
+  }, []);
+
+  const handleUpdateBlock = useCallback(async (
+    pageNum: number,
+    block: PaperLayoutBlock,
+    patch: { markdown?: string; source_text?: string; parts?: [number, number, number, number][]; bbox?: [number, number, number, number] },
+  ) => {
+    const updated = await paperLayoutUpdateBlock(paperId, pageNum, block.id, patch);
+    applyUpdatedBlock(pageNum, updated);
+  }, [paperId, applyUpdatedBlock]);
+
+  const handleSaveBlockImage = useCallback(async (
+    pageNum: number,
+    block: PaperLayoutBlock,
+    bytes: number[],
+    ext: string,
+  ) => {
+    const updated = await paperLayoutSaveBlockImage(paperId, pageNum, block.id, bytes, ext);
+    applyUpdatedBlock(pageNum, updated);
+  }, [paperId, applyUpdatedBlock]);
+
+  const handleStartRegion = useCallback((pageNum: number, block: PaperLayoutBlock) => {
+    setReadingMode(false);
+    setPanel('compare');
+    setCompareView('layout');
+    setToolbarSelection(null);
+    if (['figure', 'table', 'formula'].includes(block.type)) {
+      setTextRegionTarget(null);
+      setRectRegionTarget({ page: pageNum, block });
+    } else {
+      setRectRegionTarget(null);
+      setTextRegionTarget({ page: pageNum, block });
+    }
+  }, []);
+
+  const handleRectangleSelected = useCallback(async (pageNum: number, bbox: [number, number, number, number]) => {
+    const target = rectRegionTarget;
+    if (!target || target.page !== pageNum) return;
+    setRectRegionTarget(null);
+    try {
+      if (target.block.type === 'figure' || target.block.type === 'table') {
+        const updated = await paperLayoutRecropBlock(paperId, pageNum, target.block.id, bbox);
+        applyUpdatedBlock(pageNum, updated);
+      } else {
+        await handleUpdateBlock(pageNum, target.block, { bbox, parts: [bbox] });
+      }
+    } catch (e) {
+      setLayoutError(String(e).replace(/^Error:\s*/, ''));
+    }
+  }, [rectRegionTarget, paperId, applyUpdatedBlock, handleUpdateBlock]);
+
+  const handleUpdateTextRegion = useCallback(async (sel: TextSelection) => {
+    const target = textRegionTarget;
+    if (!target || target.page !== sel.pageIndex || !layout) return;
+    const page = layout.pages.find((p) => p.page === target.page);
+    if (!page) return;
+    const rects = sel.segments?.length
+      ? sel.segments.filter((s) => s.pageIndex === target.page).flatMap((s) => s.rects)
+      : sel.rects;
+    if (!rects.length) return;
+    const parts = rects.map((r) => {
+      const x0 = (r.xRatio - r.widthRatio / 2) * page.width;
+      const x1 = (r.xRatio + r.widthRatio / 2) * page.width;
+      const y0 = (1 - (r.yRatio + r.heightRatio / 2)) * page.height;
+      const y1 = (1 - (r.yRatio - r.heightRatio / 2)) * page.height;
+      return [x0, y0, x1, y1] as [number, number, number, number];
+    });
+    const bbox: [number, number, number, number] = [
+      Math.min(...parts.map((p) => p[0])),
+      Math.min(...parts.map((p) => p[1])),
+      Math.max(...parts.map((p) => p[2])),
+      Math.max(...parts.map((p) => p[3])),
+    ];
+    setTextRegionTarget(null);
+    setToolbarSelection(null);
+    await handleUpdateBlock(target.page, target.block, { parts, bbox });
+  }, [textRegionTarget, layout, handleUpdateBlock]);
+
   // ── Structure overlay from AI layout pages ──
   const buildStructureOverlays = useCallback((data: PaperLayout | null) => {
     if (!data) { setStructureOverlays(null); return; }
@@ -1311,10 +1425,10 @@ function ReaderView({ paperId }: { paperId: string }) {
             </div>
           )}
         </div>
-        <span className="text-xs text-text-primary font-medium truncate flex-1">
+        <span className="min-w-0 flex-1 truncate text-xs font-medium text-text-primary">
           {paper?.title || '加载中...'}
         </span>
-        <span className="text-xs text-text-secondary tabular-nums flex items-center gap-1">
+        <span className="flex shrink-0 items-center gap-1 text-xs tabular-nums text-text-secondary">
           <input
             value={pageInput ?? String(currentPage)}
             onChange={(e) => updatePageInput(e.target.value.replace(/[^0-9]/g, ''))}
@@ -1339,30 +1453,33 @@ function ReaderView({ paperId }: { paperId: string }) {
           <span>/ {effectiveTotalPages > 0 ? effectiveTotalPages : '?'}</span>
         </span>
 
-        <button
-          onClick={() => pdfViewerRef.current?.zoomOut()}
-          className="p-0.5 rounded hover:bg-surface-hover text-text-secondary transition-colors"
-          aria-label="缩小"
-        >
-          <ZoomOut size={14} />
-        </button>
-        <span className="text-[10px] text-text-secondary/60 w-8 text-center">{Math.round(displayZoom * 100)}%</span>
-        <button
-          onClick={() => pdfViewerRef.current?.zoomIn()}
-          className="p-0.5 rounded hover:bg-surface-hover text-text-secondary transition-colors"
-          aria-label="放大"
-        >
-          <ZoomIn size={14} />
-        </button>
-
-        {/* Zoom mode dropdown */}
-        <div ref={zoomMenuRef} className="relative">
+        <div className="flex shrink-0 items-center gap-0.5">
           <button
-            onClick={() => setZoomMenuOpen((v) => !v)}
-            className="flex items-center gap-1 rounded px-1.5 py-0.5 text-[10px] text-text-secondary hover:bg-surface-hover transition-colors"
+            onClick={() => pdfViewerRef.current?.zoomOut()}
+            className="p-0.5 rounded text-text-secondary transition-colors hover:bg-surface-hover"
+            aria-label="缩小"
           >
-            {ZOOM_MODE_LABELS[zoomMode]}
+            <ZoomOut size={14} />
           </button>
+          <span className="w-9 text-center text-[10px] tabular-nums text-text-secondary/60">{Math.round(displayZoom * 100)}%</span>
+          <button
+            onClick={() => pdfViewerRef.current?.zoomIn()}
+            className="p-0.5 rounded text-text-secondary transition-colors hover:bg-surface-hover"
+            aria-label="放大"
+          >
+            <ZoomIn size={14} />
+          </button>
+
+          {/* Zoom mode dropdown */}
+          <div ref={zoomMenuRef} className="relative">
+            <button
+              onClick={() => setZoomMenuOpen((v) => !v)}
+              className="flex items-center rounded px-1 py-0.5 text-text-secondary transition-colors hover:bg-surface-hover"
+              title={`缩放模式：${ZOOM_MODE_LABELS[zoomMode]}`}
+              aria-label="缩放模式"
+            >
+              <ChevronDown size={12} />
+            </button>
           {zoomMenuOpen && (
             <div className="absolute right-0 top-full mt-1 z-40 bg-surface border border-surface-hover rounded-lg shadow-xl py-1 min-w-[100px]">
               {(Object.keys(ZOOM_MODE_LABELS) as ZoomMode[]).map((mode) => (
@@ -1377,7 +1494,10 @@ function ReaderView({ paperId }: { paperId: string }) {
               ))}
             </div>
           )}
+          </div>
         </div>
+
+        <div className="h-4 w-px shrink-0 bg-surface-hover/70" />
 
         {/* Page theme picker */}
         <ThemePicker
@@ -1388,6 +1508,8 @@ function ReaderView({ paperId }: { paperId: string }) {
           onDeleteCustom={handleDeleteCustomTheme}
         />
 
+        <div className="h-4 w-px shrink-0 bg-surface-hover/70" />
+
         <button
           onClick={() => { setReadingMode(false); setPanel((p) => (p === 'zhisi' ? null : 'zhisi')); }}
           className={`flex items-center gap-1 px-2 py-0.5 rounded text-xs transition-colors ${
@@ -1395,7 +1517,7 @@ function ReaderView({ paperId }: { paperId: string }) {
           }`}
         >
           <StickyNote size={13} />
-          智思
+          <span className="hidden xl:inline">智思</span>
         </button>
         <button
           onClick={() => { setReadingMode(false); setPanel((p) => (p === 'notes' ? null : 'notes')); }}
@@ -1404,7 +1526,7 @@ function ReaderView({ paperId }: { paperId: string }) {
           }`}
         >
           <FileText size={13} />
-          笔记
+          <span className="hidden xl:inline">笔记</span>
         </button>
         <button
           onClick={() => { setReadingMode(false); setPanel((p) => (p === 'compare' ? null : 'compare')); }}
@@ -1414,8 +1536,9 @@ function ReaderView({ paperId }: { paperId: string }) {
           }`}
         >
           <Columns2 size={13} />
-          对照
+          <span className="hidden xl:inline">对照</span>
         </button>
+        <div className="h-4 w-px shrink-0 bg-surface-hover/70" />
         <button
           onClick={() => {
             if (readingMode) { setReadingMode(false); return; }
@@ -1431,8 +1554,9 @@ function ReaderView({ paperId }: { paperId: string }) {
           }`}
         >
           <BookOpen size={13} />
-          {readingMode ? '退出阅读' : '沉浸阅读'}
+          <span className="hidden xl:inline">{readingMode ? '退出阅读' : '沉浸阅读'}</span>
         </button>
+        <div className="h-4 w-px shrink-0 bg-surface-hover/70" />
         {/* Drawing tools */}
         <div className="flex items-center gap-0.5">
           <button
@@ -1607,6 +1731,8 @@ function ReaderView({ paperId }: { paperId: string }) {
                   clearSelectionSignal={clearSelectionSignal}
                   highlightTarget={highlightTarget}
                   structureOverlays={showStructure ? structureOverlays : null}
+                  regionSelecting={!!rectRegionTarget}
+                  onRegionSelected={handleRectangleSelected}
                   drawingTool={drawingTool}
                   drawingColor={drawingColor}
                   strokes={strokes}
@@ -1618,6 +1744,11 @@ function ReaderView({ paperId }: { paperId: string }) {
                   onPagePointClick={handlePagePointClick}
                 />
               </div>
+              {(textRegionTarget || rectRegionTarget) && (
+                <div className="pointer-events-none absolute left-1/2 top-3 z-30 -translate-x-1/2 rounded border border-amber-400/40 bg-background/95 px-3 py-1 text-[11px] text-amber-300 shadow">
+                  {textRegionTarget ? '在 PDF 中选中文字，然后点击「更新区域」' : '在 PDF 中拖拽框选区域，松开后自动应用'}
+                </div>
+              )}
               {toolbarSelection && (
                 <SelectionToolbar
                   selection={toolbarSelection}
@@ -1625,6 +1756,7 @@ function ReaderView({ paperId }: { paperId: string }) {
                   onSnippet={handleSnippet}
                   onTranslate={handleTranslateSelection}
                   onDismiss={handleToolbarDismiss}
+                  onUpdateRegion={textRegionTarget && toolbarSelection?.pageIndex === textRegionTarget.page ? handleUpdateTextRegion : undefined}
                 />
               )}
               {translateSel && (
@@ -1722,6 +1854,20 @@ function ReaderView({ paperId }: { paperId: string }) {
                       </button>
                     ))}
                   </div>
+                  {readingMode && (
+                    <div className="ml-auto flex items-center overflow-hidden rounded border border-surface-hover text-xs">
+                      <span className="px-1.5 py-0.5 text-[10px] text-text-secondary/40">宽度</span>
+                      {([['standard', '标准'], ['wide', '宽'], ['full', '全宽']] as const).map(([id, label]) => (
+                        <button
+                          key={id}
+                          onClick={() => setReadingWidth(id)}
+                          className={`px-1.5 py-0.5 ${readingWidth === id ? 'bg-primary/10 text-primary' : 'text-text-secondary hover:bg-surface-hover'}`}
+                        >
+                          {label}
+                        </button>
+                      ))}
+                    </div>
+                  )}
                 </div>
               )}
               <div className="min-h-0 min-w-0 flex-1">
@@ -1753,6 +1899,11 @@ function ReaderView({ paperId }: { paperId: string }) {
                     onBlockClick={handleLayoutBlockClick}
                     onFieldClick={handleLayoutFieldClick}
                     immersive={readingMode}
+                    readingWidth={readingWidth}
+                    regionTargetId={textRegionTarget?.block.id ?? rectRegionTarget?.block.id ?? null}
+                    onUpdateBlock={handleUpdateBlock}
+                    onSaveBlockImage={handleSaveBlockImage}
+                    onStartRegion={handleStartRegion}
                   />
                 ) : compareError ? (
                   <div className="flex items-center justify-center h-full px-4 text-center text-xs text-red-400">

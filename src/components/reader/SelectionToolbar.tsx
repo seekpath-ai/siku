@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { Copy, StickyNote, Check, Languages } from 'lucide-react';
+import { Copy, StickyNote, Check, Languages, ScanSearch } from 'lucide-react';
 import type { TextSelection } from './PdfViewer';
 
 interface SelectionToolbarProps {
@@ -8,6 +8,7 @@ interface SelectionToolbarProps {
   onSnippet: (sel: TextSelection) => void;
   onTranslate: (sel: TextSelection) => void;
   onDismiss: () => void;
+  onUpdateRegion?: (sel: TextSelection) => void;
 }
 
 const TOOLBAR_HEIGHT = 40; // estimate for flip calculation
@@ -19,6 +20,7 @@ export function SelectionToolbar({
   onSnippet,
   onTranslate,
   onDismiss,
+  onUpdateRegion,
 }: SelectionToolbarProps) {
   const toolbarRef = useRef<HTMLDivElement>(null);
   const [copied, setCopied] = useState(false);
@@ -169,6 +171,20 @@ export function SelectionToolbar({
         <StickyNote size={14} />
         摘录
       </button>
+
+      {onUpdateRegion && (
+        <>
+          <div className="w-px h-4 bg-surface-hover" />
+          <button
+            onClick={() => { onUpdateRegion(selection); onDismiss(); }}
+            className="flex items-center gap-1.5 px-2 py-1 rounded text-xs text-amber-400 hover:bg-amber-400/10 transition-colors"
+            title="用这段选中文字更新当前 block 的区域"
+          >
+            <ScanSearch size={14} />
+            更新区域
+          </button>
+        </>
+      )}
 
       <div className="w-px h-4 bg-surface-hover" />
 

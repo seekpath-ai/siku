@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { Languages, Loader2, RefreshCw, Sparkles } from 'lucide-react';
 import { convertFileSrc } from '@tauri-apps/api/core';
 import { WikiMarkdown } from '@/components/notes/WikiMarkdown';
@@ -25,13 +25,18 @@ interface Props {
   onBlockClick: (block: PaperLayoutBlock, pageWidth: number, pageHeight: number) => void;
   onFieldClick?: (field: string, bbox: [number, number, number, number] | null, page: number, width: number, height: number) => void;
   immersive?: boolean;
+  readingWidth?: 'standard' | 'wide' | 'full';
+  regionTargetId?: string | null;
+  onUpdateBlock?: (page: number, block: PaperLayoutBlock, patch: { markdown?: string; source_text?: string; parts?: [number, number, number, number][]; bbox?: [number, number, number, number] }) => Promise<void>;
+  onSaveBlockImage?: (page: number, block: PaperLayoutBlock, bytes: number[], ext: string) => Promise<void>;
+  onStartRegion?: (page: number, block: PaperLayoutBlock) => void;
 }
 
 function fmText(fm: PaperLayout['frontmatter'], key: string): string {
   return fm[key]?.raw ?? '';
 }
 
-const NO_TRANSLATE = new Set(['code', 'formula', 'figure', 'table', 'metadata', 'page-header', 'page-footer']);
+const NO_TRANSLATE = new Set(['code', 'formula', 'metadata', 'page-header', 'page-footer']);
 
 function listMarkdown(text: string): string {
   const items: string[] = [];
@@ -83,8 +88,16 @@ export function LayoutComparePanel({
   onBlockClick,
   onFieldClick,
   immersive = false,
+  readingWidth = 'standard',
+  regionTargetId,
+  onUpdateBlock,
+  onSaveBlockImage,
+  onStartRegion,
 }: Props) {
   const containerRef = useRef<HTMLDivElement>(null);
+  const [editingId, setEditingId] = useState<string | null>(null);
+  const [draft, setDraft] = useState('');
+  const [savingEdit, setSavingEdit] = useState(false);
   const pages = useMemo(() => {
     const m = new Map<number, { width: number; height: number }>();
     layout?.pages.forEach((p) => m.set(p.page, { width: p.width, height: p.height }));
@@ -167,7 +180,12 @@ export function LayoutComparePanel({
   const titleText = translatedTitle && displayMode !== 'orig' ? translatedTitle : title;
 
   return (
-    <div ref={containerRef} className="h-full min-w-0 overflow-y-auto overflow-x-hidden px-5 py-5 text-[13px] leading-7 text-text-primary" style={immersive ? { maxWidth: '72ch', margin: '0 auto' } : undefined}>
+    <div ref={containerRef} className={`h-full min-w-0 overflow-y-auto overflow-x-hidden py-6 text-text-primary ${immersive ? 'text-[15px] leading-[1.95]' : 'px-5 text-[13px] leading-7'}`} style={immersive ? {
+      maxWidth: readingWidth === 'standard' ? 'min(960px, 100%)' : readingWidth === 'wide' ? 'min(1200px, 100%)' : '100%',
+      margin: '0 auto',
+      paddingLeft: readingWidth === 'full' ? '64px' : '32px',
+      paddingRight: readingWidth === 'full' ? '64px' : '32px',
+    } : undefined}>
       <div className="flex items-center justify-between gap-2 mb-4">
         <div className="text-[11px] text-text-secondary/50">
           {layout.model} · {layout.prompt_version} · {layout.pages.length} 页
@@ -279,6 +297,7 @@ export function LayoutComparePanel({
                 ? block.markdown.split(block.asset).join(convertFileSrc(block.asset))
                 : block.markdown;
               const active = block.id === activeBlockId;
+              const isVisual = block.type === 'figure' || block.type === 'table';
               const canTranslate = !NO_TRANSLATE.has(block.type) && block.source_text.trim().length > 0;
               const translated = canTranslate ? translations[block.id] : undefined;
               const translatedMd = translated ? translatedMarkdown(block, translated) : null;
@@ -286,7 +305,7 @@ export function LayoutComparePanel({
               // Non-translatable blocks (tables, figures, code, formulas) must
               // stay visible in every mode. Only translatable blocks may be
               // replaced by their translation in "译文" mode.
-              const showOriginal = !canTranslate || displayMode !== 'trans' || !translatedMd;
+              const showOriginal = isVisual || !canTranslate || displayMode !== 'trans' || !translatedMd;
               const showTranslated = canTranslate && displayMode !== 'orig' && !!translatedMd;
               return (
                 <section
@@ -294,26 +313,68 @@ export function LayoutComparePanel({
                   data-layout-block={block.id}
                   className={`group relative min-w-0 max-w-full rounded-md px-2 py-1 -mx-2 cursor-pointer transition-colors ${
                     active ? 'bg-primary/15 ring-1 ring-primary/50' : 'hover:bg-surface-hover/30'
-                  }`}
+                  } ${regionTargetId === block.id ? 'ring-2 ring-dashed ring-amber-400/80' : ''}`}
                   onClick={() => onBlockClick(block, page.width, page.height)}
                   title={`${block.type} · page ${page.page}`}
                 >
-                  {canTranslate && onTranslateBlock && (
-                    <div className="absolute right-1 top-1 z-10 opacity-0 transition-opacity group-hover:opacity-100 focus-within:opacity-100">
-                      <button
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          onTranslateBlock(block, !!translations[block.id]);
+                  <div className="absolute right-1 top-1 z-10 flex items-center gap-1 opacity-0 transition-opacity group-hover:opacity-100 focus-within:opacity-100">
+                    <button
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        if (canTranslate) onTranslateBlock?.(block, !!translations[block.id]);
+                      }}
+                      disabled={!canTranslate || !!blockTranslating[block.id]}
+                      className="inline-flex items-center gap-1 rounded border border-surface-hover bg-surface/95 px-1.5 py-0.5 text-[10px] text-text-secondary shadow-sm hover:text-primary disabled:opacity-40"
+                      title={canTranslate ? '翻译' : (block.type === 'formula' ? '公式不翻译' : '没有可翻译文本')}
+                    >
+                      {blockTranslating[block.id] ? <Loader2 size={10} className="animate-spin" /> : <Languages size={10} />}
+                      {blockTranslating[block.id] ? '翻译中' : '翻译'}
+                    </button>
+                    <button
+                      onClick={(e) => { e.stopPropagation(); setEditingId(block.id); setDraft(block.markdown); }}
+                      className="rounded border border-surface-hover bg-surface/95 px-1.5 py-0.5 text-[10px] text-text-secondary shadow-sm hover:text-primary"
+                      title="编辑 Markdown 源码"
+                    >
+                      编辑
+                    </button>
+                    <button
+                      onClick={(e) => { e.stopPropagation(); onStartRegion?.(page.page, block); }}
+                      className="rounded border border-surface-hover bg-surface/95 px-1.5 py-0.5 text-[10px] text-text-secondary shadow-sm hover:text-primary"
+                      title="在 PDF 中重新框选区域"
+                    >
+                      区域
+                    </button>
+                  </div>
+                  {editingId === block.id ? (
+                    <div className="rounded border border-primary/40 bg-surface p-2" onClick={(e) => e.stopPropagation()}>
+                      <textarea
+                        value={draft}
+                        onChange={(e) => setDraft(e.target.value)}
+                        onPaste={(e) => {
+                          const file = Array.from(e.clipboardData.files).find((f) => f.type.startsWith('image/'));
+                          if (!file || !onSaveBlockImage) return;
+                          e.preventDefault();
+                          const ext = file.type.split('/')[1] || 'png';
+                          void file.arrayBuffer().then((buf) => onSaveBlockImage(page.page, block, Array.from(new Uint8Array(buf)), ext)).then(() => setEditingId(null));
                         }}
-                        disabled={!!blockTranslating[block.id]}
-                        className="inline-flex items-center gap-1 rounded border border-surface-hover bg-surface/95 px-1.5 py-0.5 text-[10px] text-text-secondary shadow-sm hover:text-primary disabled:opacity-50"
-                      >
-                        {blockTranslating[block.id] ? <Loader2 size={10} className="animate-spin" /> : <Languages size={10} />}
-                        {blockTranslating[block.id] ? '翻译中' : translations[block.id] ? '重新翻译' : '翻译'}
-                      </button>
+                        className="min-h-[120px] w-full resize-y rounded bg-background p-2 font-mono text-[11px] leading-5 text-text-primary outline-none"
+                      />
+                      <div className="mt-1 flex items-center justify-end gap-2">
+                        <button onClick={() => setEditingId(null)} className="text-[10px] text-text-secondary hover:text-text-primary">取消</button>
+                        <button
+                          onClick={() => {
+                            if (!onUpdateBlock || savingEdit) return;
+                            setSavingEdit(true);
+                            void onUpdateBlock(page.page, block, { markdown: draft }).then(() => setEditingId(null)).finally(() => setSavingEdit(false));
+                          }}
+                          className="rounded bg-primary px-2 py-0.5 text-[10px] text-white disabled:opacity-50"
+                          disabled={savingEdit}
+                        >
+                          {savingEdit ? '保存中…' : '保存'}
+                        </button>
+                      </div>
                     </div>
-                  )}
-                  {showOriginal && (
+                  ) : showOriginal && (
                     <div className="max-w-full overflow-x-auto">
                       <WikiMarkdown
                         content={markdown}
@@ -323,7 +384,7 @@ export function LayoutComparePanel({
                       />
                     </div>
                   )}
-                  {showTranslated && translatedMd && (
+                  {showTranslated && translatedMd && !(block.type === 'figure' || block.type === 'table') && (
                     <div className={displayMode === 'bilingual' ? 'mt-1.5 border-t border-surface-hover/40 pt-1.5' : ''}>
                       <div className="max-w-full overflow-x-auto">
                         <WikiMarkdown
@@ -333,6 +394,11 @@ export function LayoutComparePanel({
                           className="prose prose-invert max-w-none prose-p:my-1 prose-headings:my-2 text-text-secondary"
                         />
                       </div>
+                    </div>
+                  )}
+                  {isVisual && translatedMd && displayMode !== 'orig' && (
+                    <div className="mt-1.5 border-t border-surface-hover/40 pt-1.5 text-text-secondary">
+                      <WikiMarkdown content={translatedMd} notes={[]} onNavigate={() => {}} className="prose prose-invert max-w-none prose-p:my-0.5" />
                     </div>
                   )}
                   {error && displayMode !== 'orig' && (

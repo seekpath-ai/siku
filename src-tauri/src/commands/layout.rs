@@ -183,6 +183,57 @@ pub async fn paper_layout_summary(
     .await
     .map_err(|e| format!("db: {e}"))?;
     let pages = rows.into_iter().map(|(page, status, origin)| LayoutPageMeta { page: page as u16, status, origin }).collect();
+
+    // Repair frontmatter persisted by older partial runs. Page 1 used to be
+    // skipped on resume because the blank frontmatter object made
+    // `frontmatter.is_empty()` false; the model response in diagnostics still
+    // carries the title/authors, so recover those fields without another API
+    // call.
+    let mut front_value: serde_json::Value =
+        serde_json::from_str(&front).unwrap_or_else(|_| serde_json::json!({}));
+    if crate::pdf::layout::frontmatter_needs_repair(&front_value) {
+        // Page 1 is not guaranteed to carry the title/authors: journal covers,
+        // supplementary PDFs and scanned first pages often put them on a later
+        // page. Recover missing fields from the first page diagnostics that
+        // actually contains a model response, in page order.
+        let diagnostics: Vec<(i64, String)> = sqlx::query_as(
+            "SELECT page, diagnostics_json FROM paper_layout_pages WHERE paper_id = ? ORDER BY page",
+        )
+        .bind(&id)
+        .fetch_all(&state.db)
+        .await
+        .unwrap_or_default();
+        let mut merged = front_value.clone();
+        for (_, diagnostics_json) in diagnostics {
+            if !crate::pdf::layout::frontmatter_needs_repair(&merged) {
+                break;
+            }
+            let Ok(diag) = serde_json::from_str::<serde_json::Value>(&diagnostics_json) else { continue };
+            let Some(raw) = diag["diagnostics"]["response_text"].as_str() else { continue };
+            let Ok(response) = serde_json::from_str::<serde_json::Value>(raw) else { continue };
+            let Some(fm) = response["frontmatter"].as_object() else { continue };
+            for (key, value) in fm {
+                let field = &merged[key];
+                let empty_raw = field["raw"].as_str().map(str::trim).map(str::is_empty).unwrap_or(true);
+                let empty_values = field["values"].as_array().map(|v| v.is_empty()).unwrap_or(true);
+                if empty_raw && empty_values {
+                    merged[key] = value.clone();
+                }
+            }
+        }
+        if merged != front_value {
+            front_value = merged;
+            let serialized = serde_json::to_string(&front_value).unwrap_or_else(|_| front.clone());
+            let _ = sqlx::query(
+                "UPDATE paper_layouts SET frontmatter_json = ? WHERE paper_id = ?",
+            )
+            .bind(&serialized)
+            .bind(&id)
+            .execute(&state.db)
+            .await;
+        }
+    }
+
     Ok(Some(LayoutSummary {
         paper_id: id,
         model,
@@ -190,7 +241,7 @@ pub async fn paper_layout_summary(
         total_pages: total_pages.max(paper.page_count.unwrap_or(0) as i64) as usize,
         done_pages: done_pages as usize,
         complete: complete != 0,
-        frontmatter: serde_json::from_str(&front).unwrap_or_else(|_| serde_json::json!({})),
+        frontmatter: front_value,
         pages,
     }))
 }
@@ -437,10 +488,16 @@ pub async fn paper_layout_generate(
             complete: true,
         });
     }
-    let existing_frontmatter = meta
-        .as_ref()
-        .map(|(_, _, _, f, _)| serde_json::from_str(f).unwrap_or_else(|_| serde_json::json!({})))
-        .unwrap_or_else(|| serde_json::json!({}));
+    let frontmatter_regenerated = force_all
+        || (force.unwrap_or(false)
+            && target_pages.as_ref().map_or(false, |target| target.contains(&1)));
+    let existing_frontmatter = if !prompt_matches || !hash_matches || frontmatter_regenerated {
+        serde_json::json!({})
+    } else {
+        meta.as_ref()
+            .map(|(_, _, _, f, _)| serde_json::from_str(f).unwrap_or_else(|_| serde_json::json!({})))
+            .unwrap_or_else(|| serde_json::json!({}))
+    };
     let existing = Some(PaperLayout {
         paper_id: id.clone(),
         model: cfg.model.clone(),

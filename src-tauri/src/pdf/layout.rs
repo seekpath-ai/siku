@@ -542,6 +542,21 @@ fn first_source_index(_page: &LayoutPage, ids: &[String]) -> Option<usize> {
     }).min()
 }
 
+fn field_is_empty(field: &Value) -> bool {
+    let empty_raw = field["raw"].as_str().map(str::trim).map(str::is_empty).unwrap_or(true);
+    let empty_values = field["values"].as_array().map(|v| v.is_empty()).unwrap_or(true);
+    empty_raw && empty_values
+}
+
+/// Whether any document-level frontmatter field still needs the model's
+/// page-1 output. This is deliberately field-based: a persisted blank
+/// frontmatter object has all keys present, so `Value::is_empty()` is false.
+pub(crate) fn frontmatter_needs_repair(fm: &Value) -> bool {
+    ["title", "authors", "affiliations", "keywords", "venue", "doi", "dates"]
+        .iter()
+        .any(|key| field_is_empty(&fm[*key]))
+}
+
 fn parse_field(page: &LayoutPage, spec: &Value) -> Option<Value> {
     let mut ids: Vec<String> = spec["source_ids"]
         .as_array()
@@ -1026,7 +1041,11 @@ pub async fn generate_layout(
                 reasoning,
             );
         }
-        if frontmatter.is_empty() {
+        // Page 1 carries document frontmatter. Do not gate this on the whole
+        // object being empty: a partially generated layout already has the
+        // frontmatter *shape* (all fields blank), so `is_empty()` is false and
+        // a resumed page 1 used to leave title/authors permanently missing.
+        if frontmatter_needs_repair(&Value::Object(frontmatter.clone())) {
             if let Some(fm) = data["frontmatter"].as_object() {
                 for (k, v) in fm {
                     if let Some(parsed) = parse_field(page, v) {
@@ -1088,6 +1107,30 @@ pub async fn generate_layout(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn blank_frontmatter_shape_still_needs_repair() {
+        let blank = serde_json::json!({
+            "title": {"raw": "", "source_ids": []},
+            "authors": {"raw": "", "source_ids": [], "values": []},
+            "affiliations": {"raw": "", "source_ids": []},
+            "keywords": {"raw": "", "source_ids": [], "values": []},
+            "venue": {"raw": "", "source_ids": []},
+            "doi": {"raw": "", "source_ids": []},
+            "dates": {"raw": "", "source_ids": []},
+        });
+        assert!(frontmatter_needs_repair(&blank));
+        let filled = serde_json::json!({
+            "title": {"raw": "A title", "source_ids": ["p1-l1"]},
+            "authors": {"raw": "A", "source_ids": [], "values": ["A"]},
+            "affiliations": {"raw": "Uni", "source_ids": []},
+            "keywords": {"raw": "k", "source_ids": [], "values": ["k"]},
+            "venue": {"raw": "V", "source_ids": []},
+            "doi": {"raw": "10/x", "source_ids": []},
+            "dates": {"raw": "2026", "source_ids": []},
+        });
+        assert!(!frontmatter_needs_repair(&filled));
+    }
 
     #[tokio::test]
     #[ignore = "requires LAYOUT_VLM_* env and network"]

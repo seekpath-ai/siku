@@ -239,11 +239,35 @@ pub fn pdfium_lines(
             box_w.max(box_h).max(2.0)
         };
         let (x, y) = rotation.map_point(origin_x.value, origin_y.value, display_w, display_h);
-        let right = if rotation.needs_frame_remap() {
+        let raw_right = if rotation.needs_frame_remap() {
             rotation.map_rect(content_box, display_w, display_h)[2].max(x)
         } else {
             content_box[2]
         };
+        // Some fonts return a page-wide `tight_bounds.right` for a single
+        // glyph (notably broken/rotated text). A single glyph is never wider
+        // than a few em; clamp the right edge before it contaminates the line
+        // and, later, a whole paragraph bbox.
+        let right = raw_right.min(x + font.max(2.0) * 3.0).max(x);
+
+        // A PDFium line can contain two columns when the content stream places
+        // both columns' glyphs on one baseline. Split at a large horizontal
+        // gap before it becomes one impossible line/bbox. Ordinary word and
+        // indentation gaps stay well below this threshold.
+        let column_gap = any
+            && !c.is_whitespace()
+            && (x - x_end) > font.max(6.0) * 1.5
+            && (x - x_end) > display_w * 0.01;
+        if column_gap {
+            tracing::debug!(
+                gap = x - x_end,
+                font,
+                display_w,
+                "pdfium_lines: split line at horizontal column gap"
+            );
+            flush!();
+            reset!();
+        }
 
         // pdfium sometimes keeps two *visual* lines in one of its own lines —
         // typically a word broken with a printed hyphen ("…Evidence-aware or-"
@@ -307,7 +331,10 @@ pub fn group_paragraphs(lines: &[GeoLine]) -> Vec<Vec<GeoLine>> {
     for (i, line) in lines.iter().enumerate() {
         if let Some(prev) = lines.get(i.wrapping_sub(1)) {
             let step = (prev.baseline_y - line.baseline_y).abs();
-            if !current.is_empty() && step > limit {
+            let horizontal_break = !current.is_empty()
+                && (prev.x_end < line.x_start - 1.0 || line.x_end < prev.x_start - 1.0)
+                && (prev.x_end - prev.x_start).min(line.x_end - line.x_start) > 8.0;
+            if !current.is_empty() && (step > limit || horizontal_break) {
                 out.push(std::mem::take(&mut current));
             }
         }

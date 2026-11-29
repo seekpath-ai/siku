@@ -2,6 +2,10 @@ use std::path::Path;
 
 use crate::core::error::{Result, SikuError};
 
+/// Bump whenever line extraction / bbox semantics change. Every derived cache
+/// (paragraphs, AI layout source hash, chunks on rebuild) must use this.
+pub const PDF_EXTRACT_VERSION: u32 = 1;
+
 /// Extracted text from a single page of a PDF.
 #[derive(Debug, Clone)]
 pub struct PageText {
@@ -38,6 +42,183 @@ pub struct LayoutPage {
     pub width: f32,
     pub height: f32,
     pub lines: Vec<LayoutLine>,
+}
+
+/// One line of the canonical per-page line source. All higher-level views
+/// (text, paragraphs, AI layout, figures) derive from this so a PDF is loaded
+/// and its characters traversed once per paper.
+#[derive(Debug, Clone)]
+pub struct SourceLine {
+    pub text: String,
+    pub bbox: [f32; 4],
+    pub font_size: f32,
+    pub x_start: f32,
+    pub x_end: f32,
+    pub baseline_y: f32,
+}
+
+#[derive(Debug, Clone)]
+pub struct PageLineSource {
+    pub page: u16,
+    pub width: f32,
+    pub height: f32,
+    pub lines: Vec<SourceLine>,
+    pub images: Vec<[f32; 4]>,
+    pub vectors: Vec<[f32; 4]>,
+}
+
+/// Small process-local cache. A reader session calls extract_text,
+/// extract_paragraphs and extract_layout_pages close together; without this
+/// each call re-opened the PDF and re-walked every character (while holding
+/// the process-wide PDFium lock). Bounded so a large library cannot pin all
+/// line sources in memory.
+fn line_cache() -> &'static std::sync::Mutex<std::collections::HashMap<std::path::PathBuf, CachedLines>> {
+    static CACHE: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<std::path::PathBuf, CachedLines>>> =
+        std::sync::OnceLock::new();
+    CACHE.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()))
+}
+
+struct CachedLines {
+    size: u64,
+    modified: Option<std::time::SystemTime>,
+    pages: std::sync::Arc<Vec<PageLineSource>>,
+}
+
+pub(crate) fn line_to_geo(line: &SourceLine) -> crate::pdf::paragraphs::GeoLine {
+    crate::pdf::paragraphs::GeoLine {
+        text: line.text.clone(),
+        x_start: line.x_start,
+        x_end: line.x_end,
+        baseline_y: line.baseline_y,
+        font_size: line.font_size,
+    }
+}
+
+/// Canonical per-page line extraction. This is the only function that loads
+/// the PDF for text/layout work; callers derive their projections from it.
+pub fn extract_line_sources(path: &Path) -> Result<std::sync::Arc<Vec<PageLineSource>>> {
+    let meta = std::fs::metadata(path)
+        .map_err(|e| SikuError::Io(e))?;
+    let size = meta.len();
+    let modified = meta.modified().ok();
+    let key = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    if let Ok(cache) = line_cache().lock() {
+        if let Some(hit) = cache.get(&key) {
+            if hit.size == size && hit.modified == modified {
+                return Ok(hit.pages.clone());
+            }
+        }
+    }
+
+    let _pdfium = crate::pdf::bindings::pdfium_guard();
+    let pdfium = crate::pdf::bindings::pdfium().map_err(|e| {
+        SikuError::PdfParse(format!("PDF 引擎不可用（pdfium 加载失败）: {e}"))
+    })?;
+    let doc = pdfium
+        .load_pdf_from_file(path, None)
+        .map_err(|e| SikuError::PdfParse(format!("failed to load PDF: {e}")))?;
+    let mut pages = Vec::new();
+    for (index, page) in doc.pages().iter().enumerate() {
+        let page_no = (index + 1) as u16;
+        let width = page.width().value;
+        let height = page.height().value;
+        let Ok(text_page) = page.text() else { continue };
+        let rotation = crate::pdf::paragraphs::PageRotation::from_pdfium(
+            page.rotation()
+                .unwrap_or(pdfium_render::prelude::PdfPageRenderRotation::None),
+        );
+        let (images, vectors) = crate::pdf::figures::page_object_boxes(
+            &page, width, height, rotation,
+        );
+        let lines: Vec<SourceLine> = crate::pdf::paragraphs::pdfium_lines(&text_page, width, height, rotation)
+            .into_iter()
+            .filter_map(|line| {
+                let text = line.text.trim().to_string();
+                if text.is_empty() {
+                    return None;
+                }
+                Some(SourceLine {
+                    bbox: line_bbox(&line),
+                    text,
+                    font_size: line.font_size,
+                    x_start: line.x_start,
+                    x_end: line.x_end,
+                    baseline_y: line.baseline_y,
+                })
+            })
+            .collect();
+        let max_line_width = lines
+            .iter()
+            .map(|line| line.bbox[2] - line.bbox[0])
+            .fold(0.0f32, f32::max);
+        let wide_lines = lines
+            .iter()
+            .filter(|line| line.bbox[2] - line.bbox[0] > width * 0.6)
+            .count();
+        tracing::debug!(
+            page = page_no,
+            page_width = width,
+            lines = lines.len(),
+            wide_lines,
+            max_line_width,
+            images = images.len(),
+            vectors = vectors.len(),
+            "line source extracted"
+        );
+        pages.push(PageLineSource { page: page_no, width, height, lines, images, vectors });
+    }
+    let pages = std::sync::Arc::new(pages);
+    if let Ok(mut cache) = line_cache().lock() {
+        if cache.len() >= 6 {
+            if let Some(first) = cache.keys().next().cloned() { cache.remove(&first); }
+        }
+        cache.insert(key, CachedLines { size, modified, pages: pages.clone() });
+    }
+    Ok(pages)
+}
+
+fn text_from_sources(pages: &[PageLineSource]) -> Vec<PageText> {
+    pages.iter().filter_map(|page| {
+        let groups = crate::pdf::paragraphs::group_paragraphs(
+            &page.lines.iter().map(line_to_geo).collect::<Vec<_>>(),
+        );
+        let text = groups.iter()
+            .map(|group| crate::pdf::paragraphs::line_segments(group).0)
+            .collect::<Vec<_>>()
+            .join("\n\n");
+        let text = text.trim().to_string();
+        (!text.is_empty()).then_some(PageText { page: page.page, text })
+    }).collect()
+}
+
+fn paragraphs_from_sources(pages: &[PageLineSource]) -> Vec<AnchoredParagraph> {
+    let mut out = Vec::new();
+    for page in pages {
+        let geo: Vec<_> = page.lines.iter().map(line_to_geo).collect();
+        for group in crate::pdf::paragraphs::group_paragraphs(&geo) {
+            if let Some(paragraph) = anchor_paragraph(page.page, &group) {
+                out.push(paragraph);
+            }
+        }
+    }
+    out
+}
+
+fn layout_pages_from_sources(pages: &[PageLineSource]) -> Vec<LayoutPage> {
+    pages.iter().filter_map(|page| {
+        let lines = page.lines.iter().map(|line| LayoutLine {
+            page: page.page,
+            bbox: line.bbox,
+            text: line.text.clone(),
+            font_size: line.font_size,
+        }).collect::<Vec<_>>();
+        (!lines.is_empty()).then_some(LayoutPage {
+            page: page.page,
+            width: page.width,
+            height: page.height,
+            lines,
+        })
+    }).collect()
 }
 
 /// Bbox of one geometric line, in display-frame PDF points (y-up). Same padding
@@ -78,60 +259,13 @@ pub(crate) fn anchor_paragraph(
 }
 
 /// Extract anchored paragraphs for the dual-pane view.
-///
-/// PDFium is required: this data has no meaning without line geometry.
-/// A missing/unloadable PDFium is reported as an error rather than silently
-/// degrading to a text-only view.
-///
+pub fn extract_paragraphs(path: &Path) -> Result<Vec<AnchoredParagraph>> {
+    Ok(paragraphs_from_sources(&extract_line_sources(path)?))
+}
+
 /// Extract line-level layout data for the AI layout pipeline.
-///
-/// A missing/unloadable PDFium is reported as an error rather than silently
-/// dropping the AI layout.
 pub fn extract_layout_pages(path: &Path) -> Result<Vec<LayoutPage>> {
-    // pdfium is process-global and not thread-safe; see `bindings::pdfium_guard`.
-    let _pdfium = crate::pdf::bindings::pdfium_guard();
-    let pdfium = crate::pdf::bindings::pdfium()
-        .map_err(|e| SikuError::PdfParse(format!("pdfium unavailable for layout: {e}")))?;
-    let doc = pdfium
-        .load_pdf_from_file(path, None)
-        .map_err(|e| SikuError::PdfParse(format!("failed to load PDF: {e}")))?;
-    let mut pages = Vec::new();
-    for (index, page) in doc.pages().iter().enumerate() {
-        let Ok(text_page) = page.text() else { continue };
-        let rotation = crate::pdf::paragraphs::PageRotation::from_pdfium(
-            page.rotation()
-                .unwrap_or(pdfium_render::prelude::PdfPageRenderRotation::None),
-        );
-        let lines = crate::pdf::paragraphs::pdfium_lines(
-            &text_page,
-            page.width().value,
-            page.height().value,
-            rotation,
-        );
-        let lines = lines
-            .into_iter()
-            .filter_map(|line| {
-                let text = line.text.trim().to_string();
-                if text.is_empty() {
-                    return None;
-                }
-                Some(LayoutLine {
-                    page: (index + 1) as u16,
-                    bbox: line_bbox(&line),
-                    text,
-                    font_size: line.font_size,
-                })
-            })
-            .collect::<Vec<_>>();
-        if !lines.is_empty() {
-            pages.push(LayoutPage {
-                page: (index + 1) as u16,
-                width: page.width().value,
-                height: page.height().value,
-                lines,
-            });
-        }
-    }
+    let pages = layout_pages_from_sources(&extract_line_sources(path)?);
     if pages.is_empty() {
         return Err(SikuError::PdfParse(
             "no line-level text extracted from PDF".to_string(),
@@ -140,80 +274,9 @@ pub fn extract_layout_pages(path: &Path) -> Result<Vec<LayoutPage>> {
     Ok(pages)
 }
 
-pub fn extract_paragraphs(path: &Path) -> Result<Vec<AnchoredParagraph>> {
-    // pdfium is process-global and not thread-safe; see `bindings::pdfium_guard`.
-    let _pdfium = crate::pdf::bindings::pdfium_guard();
-    let pdfium = crate::pdf::bindings::pdfium().map_err(|e| {
-        SikuError::PdfParse(format!("PDF 引擎不可用（pdfium 加载失败）: {e}"))
-    })?;
-    let doc = pdfium
-        .load_pdf_from_file(path, None)
-        .map_err(|e| SikuError::PdfParse(format!("failed to load PDF: {e}")))?;
-    let mut out = Vec::new();
-    for (index, page) in doc.pages().iter().enumerate() {
-        let Ok(text_page) = page.text() else { continue };
-        let rotation = crate::pdf::paragraphs::PageRotation::from_pdfium(
-            page.rotation()
-                .unwrap_or(pdfium_render::prelude::PdfPageRenderRotation::None),
-        );
-        let lines = crate::pdf::paragraphs::pdfium_lines(
-            &text_page,
-            page.width().value,
-            page.height().value,
-            rotation,
-        );
-        for group in crate::pdf::paragraphs::group_paragraphs(&lines) {
-            if let Some(anchored) = anchor_paragraph((index + 1) as u16, &group) {
-                out.push(anchored);
-            }
-        }
-    }
-    Ok(out)
-}
-
 /// Extract text from all pages of a PDF file.
-///
-/// PDFium is required. Its own text lines and reading order are grouped into
-/// paragraphs by vertical gaps (see `paragraphs::pdfium_lines`). A missing or
-/// unloadable PDFium is reported as an error; there is no silent text-only
-/// fallback, because that produced a partial reader with no bbox/AI layout.
 pub fn extract_text(path: &Path) -> Result<Vec<PageText>> {
-    let _pdfium = crate::pdf::bindings::pdfium_guard();
-    let pdfium = crate::pdf::bindings::pdfium().map_err(|e| {
-        SikuError::PdfParse(format!("PDF 引擎不可用（pdfium 加载失败）: {e}"))
-    })?;
-    let doc = pdfium
-        .load_pdf_from_file(path, None)
-        .map_err(|e| SikuError::PdfParse(format!("failed to load PDF: {e}")))?;
-    let mut result = Vec::new();
-    for (index, page) in doc.pages().iter().enumerate() {
-        let Ok(text_page) = page.text() else { continue };
-        let rotation = crate::pdf::paragraphs::PageRotation::from_pdfium(
-            page.rotation()
-                .unwrap_or(pdfium_render::prelude::PdfPageRenderRotation::None),
-        );
-        let lines = crate::pdf::paragraphs::pdfium_lines(
-            &text_page,
-            page.width().value,
-            page.height().value,
-            rotation,
-        );
-        // Paragraph breaks are the only thing added on top of pdfium's
-        // text: the chunker splits on them, and `all()` has none.
-        let text = crate::pdf::paragraphs::group_paragraphs(&lines)
-            .iter()
-            .map(|group| crate::pdf::paragraphs::line_segments(group).0)
-            .collect::<Vec<_>>()
-            .join("\n\n");
-        let trimmed = text.trim().to_string();
-        if !trimmed.is_empty() {
-            result.push(PageText {
-                page: (index + 1) as u16,
-                text: trimmed,
-            });
-        }
-    }
-    Ok(result)
+    Ok(text_from_sources(&extract_line_sources(path)?))
 }
 
 #[cfg(test)]

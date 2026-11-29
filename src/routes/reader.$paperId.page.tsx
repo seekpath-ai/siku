@@ -49,7 +49,7 @@ import {
   type TranslationBatchEvent,
 } from '@/lib/tauri';
 import { listen } from '@/lib/events';
-import type { PaperParagraph, PaperLayout, PaperLayoutBlock, PaperLayoutPageEvent, PaperLayoutStartEvent, PaperLayoutStreamEvent } from '@/lib/tauri';
+import type { PaperParagraph, PaperLayout, PaperLayoutBlock, PaperLayoutPageEvent, PaperLayoutStartEvent, PaperLayoutStreamEvent, PaperLayoutEndEvent } from '@/lib/tauri';
 import type { DrawingTool, Stroke } from '@/components/reader/drawing';
 import { DRAWING_COLORS, DEFAULT_PEN_COLOR, DEFAULT_HIGHLIGHTER_COLOR } from '@/components/reader/drawing';
 
@@ -496,6 +496,24 @@ function ReaderView({ paperId }: { paperId: string }) {
       if (disposed) un();
       else unlistenStart = un;
     });
+    let unlistenEnd: (() => void) | undefined;
+    void listen<PaperLayoutEndEvent>('paper:layout-end', (event) => {
+      const e = event.payload;
+      if (e.paper_id !== paperId) return;
+      setLayoutGenerating(false);
+      setLayoutCancelling(false);
+      setLayoutProgress({ done: e.done, total: e.total });
+      // The end event is emitted just before the final DB metadata update;
+      // refresh shortly after so a completed run replaces the partial cache.
+      if (e.status === 'done' || e.status === 'partial') {
+        window.setTimeout(() => {
+          void paperLayoutGet(paperId).then(setLayout).catch(() => {});
+        }, 300);
+      }
+    }).then((un) => {
+      if (disposed) un();
+      else unlistenEnd = un;
+    });
     let unlistenStream: (() => void) | undefined;
     void listen<PaperLayoutStreamEvent>('paper:layout-stream', (event) => {
       const e = event.payload;
@@ -547,6 +565,7 @@ function ReaderView({ paperId }: { paperId: string }) {
       disposed = true;
       unlisten?.();
       unlistenStart?.();
+      unlistenEnd?.();
       unlistenStream?.();
     };
   }, [paperId]);
@@ -631,6 +650,9 @@ function ReaderView({ paperId }: { paperId: string }) {
     setLayout((prev) => (prev ? { ...prev, complete: false } : prev));
     try {
       await paperLayoutCancel(paperId);
+      // The command only enqueues the abort; do not leave the hint stuck if
+      // the generate promise settles through a different path (or not at all).
+      setLayoutCancelling(false);
     } catch (e) {
       setLayoutError(String(e).replace(/^Error:\s*/, ''));
       setLayoutCancelling(false);
@@ -1509,6 +1531,12 @@ function ReaderView({ paperId }: { paperId: string }) {
   const tocPinned = readingMode && readingWidth !== 'full' && readingTocOpen;
   const layoutTaskRunning = layoutTask?.status === 'running';
   const effectiveLayoutGenerating = layoutGenerating || layoutTaskRunning;
+  // A cancel request can race a task that has just finished: the generate
+  // promise may settle before the click's setLayoutCancelling(true), leaving
+  // the “正在中止…” hint stuck forever. Clear it whenever generation stops.
+  useEffect(() => {
+    if (!effectiveLayoutGenerating) setLayoutCancelling(false);
+  }, [effectiveLayoutGenerating]);
   const effectiveLayoutProgress = layoutTaskRunning && layoutTask
     ? { done: layoutTask.done ?? 0, total: layoutTask.total ?? 0 }
     : layoutProgress;

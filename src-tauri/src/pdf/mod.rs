@@ -4,7 +4,10 @@
 //! - **lopdf**（仅 parser.rs）：元数据（title/author/XMP）提取，容忍 pdfium
 //!   无法打开的畸形 PDF。
 //!
-//! PDFium 是必需引擎；加载失败会明确报错，不再静默降级为纯文本模式。
+//! `extractor::extract_line_sources` is the canonical per-page line source;
+//! text, paragraphs, AI layout and figures derive from it and share a bounded
+//! process cache. PDFium is mandatory: load failure is an explicit error, not
+//! a silent text-only fallback.
 
 pub mod bindings;
 pub mod chunker;

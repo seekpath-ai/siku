@@ -3,7 +3,7 @@ use std::path::Path;
 use crate::core::error::{Result, SikuError};
 use crate::pdf::extractor::{anchor_paragraph, line_bbox};
 use crate::pdf::figures::{caption_label, FigureKind};
-use crate::pdf::paragraphs::{GeoLine, PageRotation};
+use crate::pdf::paragraphs::GeoLine;
 
 const IMAGE_GROUP_GAP: f32 = 72.0;
 const VECTOR_GROUP_GAP: f32 = 96.0;
@@ -327,76 +327,30 @@ fn rect_distance(a: [f32; 4], b: [f32; 4]) -> f32 {
 }
 
 fn extract_page_layout(path: &Path, page_index: u16) -> Result<PageLayout> {
-    let _pdfium = crate::pdf::bindings::pdfium_guard();
-    let pdfium = crate::pdf::bindings::pdfium().map_err(SikuError::PdfParse)?;
-    let doc = pdfium
-        .load_pdf_from_file(path, None)
-        .map_err(|e| SikuError::PdfParse(format!("failed to load PDF: {e}")))?;
-    let page = doc
-        .pages()
-        .get(page_index as i32)
-        .map_err(|e| SikuError::PdfParse(format!("failed to get page {}: {e}", page_index + 1)))?;
-    let width = page.width().value;
-    let height = page.height().value;
-    let rotation = PageRotation::from_pdfium(
-        page.rotation()
-            .unwrap_or(pdfium_render::prelude::PdfPageRenderRotation::None),
-    );
+    let sources = crate::pdf::extractor::extract_line_sources(path)?;
+    let page = sources
+        .iter()
+        .find(|p| p.page == page_index + 1)
+        .ok_or_else(|| SikuError::PdfParse(format!("page {} not found", page_index + 1)))?;
     let mut layout = PageLayout {
-        width,
-        height,
+        width: page.width,
+        height: page.height,
+        images: page.images.clone(),
+        vectors: page.vectors.clone(),
         ..PageLayout::default()
     };
-
-    use pdfium_render::prelude::{PdfPageObjectCommon, PdfPageObjectType, PdfPageObjectsCommon};
-    for object in page.objects().iter() {
-        let kind = object.object_type();
-        let is_image = kind == PdfPageObjectType::Image;
-        let is_vector = matches!(
-            kind,
-            PdfPageObjectType::Path | PdfPageObjectType::Shading | PdfPageObjectType::XObjectForm
-        );
-        if !is_image && !is_vector {
-            continue;
-        }
-        if let Ok(quad) = object.bounds() {
-            let raw = quad.to_rect();
-            let rect = rotation.map_rect(
-                [
-                    raw.left().value,
-                    raw.bottom().value,
-                    raw.right().value,
-                    raw.top().value,
-                ],
-                width,
-                height,
-            );
-            if valid_rect(rect) {
-                if is_image {
-                    layout.images.push(rect);
-                } else {
-                    layout.vectors.push(rect);
-                }
-            }
-        }
-    }
-
-    if let Ok(text_page) = page.text() {
-        let lines = crate::pdf::paragraphs::pdfium_lines(&text_page, width, height, rotation);
-        for group in crate::pdf::paragraphs::group_paragraphs(&lines) {
-            let Some(anchor) = anchor_paragraph(page_index + 1, &group) else {
-                continue;
-            };
-            let Some(bbox) = anchor.bbox else {
-                continue;
-            };
-            if caption_label(&anchor.text).is_some() {
-                layout.caption_blocks.push(bbox);
-            } else if is_body_group(&group, width) {
-                layout.body_blocks.push(bbox);
-            } else {
-                layout.text_lines.extend(group.iter().map(line_bbox));
-            }
+    let geo: Vec<_> = page.lines.iter()
+        .map(crate::pdf::extractor::line_to_geo)
+        .collect();
+    for group in crate::pdf::paragraphs::group_paragraphs(&geo) {
+        let Some(anchor) = anchor_paragraph(page.page, &group) else { continue };
+        let Some(bbox) = anchor.bbox else { continue };
+        if caption_label(&anchor.text).is_some() {
+            layout.caption_blocks.push(bbox);
+        } else if is_body_group(&group, layout.width) {
+            layout.body_blocks.push(bbox);
+        } else {
+            layout.text_lines.extend(group.iter().map(line_bbox));
         }
     }
     Ok(layout)

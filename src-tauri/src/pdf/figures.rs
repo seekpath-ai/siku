@@ -291,78 +291,70 @@ fn associate(
     records
 }
 
+/// One page-object scan shared by figure indexing and figure crop layout.
+/// Returns display-frame image and vector boxes, already rotation-mapped and
+/// filtered to non-degenerate rectangles.
+pub(crate) fn page_object_boxes(
+    page: &pdfium_render::prelude::PdfPage<'_>,
+    display_w: f32,
+    display_h: f32,
+    rotation: PageRotation,
+) -> (Vec<[f32; 4]>, Vec<[f32; 4]>) {
+    use pdfium_render::prelude::{PdfPageObjectCommon, PdfPageObjectType, PdfPageObjectsCommon};
+    let mut images = Vec::new();
+    let mut vectors = Vec::new();
+    for object in page.objects().iter() {
+        let kind = object.object_type();
+        let is_image = kind == PdfPageObjectType::Image;
+        let is_vector = matches!(
+            kind,
+            PdfPageObjectType::Path | PdfPageObjectType::Shading | PdfPageObjectType::XObjectForm
+        );
+        if !is_image && !is_vector {
+            continue;
+        }
+        if let Ok(quad) = object.bounds() {
+            let r = quad.to_rect();
+            let mapped = rotation.map_rect(
+                [r.left().value, r.bottom().value, r.right().value, r.top().value],
+                display_w,
+                display_h,
+            );
+            if mapped[2] - mapped[0] > 1.0 && mapped[3] - mapped[1] > 1.0 {
+                if is_image { images.push(mapped); } else { vectors.push(mapped); }
+            }
+        }
+    }
+    (images, vectors)
+}
+
 /// Extract figure/table metadata for every page of a PDF.
 ///
 /// pdfium-only: without it there is no geometry, so there is nothing to
 /// record. A missing engine is reported as an error.
 pub fn extract_figures(path: &Path) -> Result<Vec<FigureRecord>> {
-    // pdfium is process-global and not thread-safe; see `bindings::pdfium_guard`.
-    let _pdfium = crate::pdf::bindings::pdfium_guard();
-    // A missing pdfium used to return an empty list, which is INDISTINGUISHABLE
-    // from "this paper has no figure captions": the import logged
-    // `figure_count = 0` and the snapshot tool degraded to a coarse page crop
-    // without anyone being able to tell why. Report it as a real failure.
-    let pdfium = crate::pdf::bindings::pdfium().map_err(|e| {
-        SikuError::PdfParse(format!("pdfium 不可用，无法建立图表索引: {e}"))
-    })?;
-    let doc = pdfium
-        .load_pdf_from_file(path, None)
-        .map_err(|e| SikuError::PdfParse(format!("failed to load PDF: {e}")))?;
-
+    // One canonical extraction supplies both the page-object boxes and the
+    // caption lines. This is the same source text/layout/figures all read.
+    let sources = crate::pdf::extractor::extract_line_sources(path)?;
     let mut out = Vec::new();
-    for (index, page) in doc.pages().iter().enumerate() {
-        let page_no = (index + 1) as u16;
-        let display_w = page.width().value;
-        let display_h = page.height().value;
-        let rotation = PageRotation::from_pdfium(
-            page.rotation()
-                .unwrap_or(pdfium_render::prelude::PdfPageRenderRotation::None),
-        );
-
-        // 1. Image objects → bboxes. `FPDFPageObj_GetBounds` reports the
-        // content frame; map to the display frame like the text anchors.
-        let mut images: Vec<[f32; 4]> = Vec::new();
-        use pdfium_render::prelude::PdfPageObjectsCommon;
-        for object in page.objects().iter() {
-            if object.object_type() != pdfium_render::prelude::PdfPageObjectType::Image {
-                continue;
-            }
-            if let Ok(quad) = pdfium_render::prelude::PdfPageObjectCommon::bounds(&object) {
-                let r = quad.to_rect();
-                let raw = [
-                    r.left().value,
-                    r.bottom().value,
-                    r.right().value,
-                    r.top().value,
-                ];
-                let mapped = rotation.map_rect(raw, display_w, display_h);
-                // Degenerate/zero-area placements carry no information.
-                if mapped[2] - mapped[0] > 1.0 && mapped[3] - mapped[1] > 1.0 {
-                    images.push(mapped);
-                }
-            }
-        }
-
-        // 2. Caption paragraphs via the anchored-paragraph pipeline.
+    for page in sources.iter() {
+        let geo: Vec<_> = page.lines.iter()
+            .map(crate::pdf::extractor::line_to_geo)
+            .collect();
         let mut captions: Vec<(FigureKind, String, String, [f32; 4])> = Vec::new();
-        if let Ok(text_page) = page.text() {
-            let lines =
-                crate::pdf::paragraphs::pdfium_lines(&text_page, display_w, display_h, rotation);
-            for group in crate::pdf::paragraphs::group_paragraphs(&lines) {
-                if let Some(anchored) = crate::pdf::extractor::anchor_paragraph(page_no, &group) {
-                    if let Some((kind, label)) = caption_label(&anchored.text) {
-                        captions.push((
-                            kind,
-                            label,
-                            anchored.text.trim().to_string(),
-                            anchored.bbox.unwrap_or([0.0, 0.0, display_w, display_h]),
-                        ));
-                    }
+        for group in crate::pdf::paragraphs::group_paragraphs(&geo) {
+            if let Some(anchored) = crate::pdf::extractor::anchor_paragraph(page.page, &group) {
+                if let Some((kind, label)) = caption_label(&anchored.text) {
+                    captions.push((
+                        kind,
+                        label,
+                        anchored.text.trim().to_string(),
+                        anchored.bbox.unwrap_or([0.0, 0.0, page.width, page.height]),
+                    ));
                 }
             }
         }
-
-        out.extend(associate(page_no, &images, &captions));
+        out.extend(associate(page.page, &page.images, &captions));
     }
     Ok(out)
 }

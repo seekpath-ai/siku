@@ -521,8 +521,30 @@ pub async fn reprocess_paper_index(
         return Err(SikuError::NotFound(format!("PDF 文件不存在: {path:?}")));
     }
 
-    // Extract + chunk BEFORE touching the database.
-    let pages = pdf::extractor::extract_text(&path)?;
+    // Extract + chunk BEFORE touching the database. When AI layout has
+    // completed pages, use its block order; otherwise use the PDFium text
+    // pipeline. Partial layouts are merged page-by-page so no page vanishes.
+    let layout_pages = layout_text_pages(db, &paper.id).await?;
+    let pages = if let Some((layout_pages, seen)) = layout_pages {
+        let complete = paper
+            .page_count
+            .map(|n| (1..=n.max(0) as u16).all(|p| seen.contains(&p)))
+            .unwrap_or(true);
+        if complete {
+            layout_pages
+        } else {
+            let mut merged = layout_pages;
+            merged.extend(
+                pdf::extractor::extract_text(&path)?
+                    .into_iter()
+                    .filter(|p| !seen.contains(&p.page)),
+            );
+            merged.sort_by_key(|p| p.page);
+            merged
+        }
+    } else {
+        pdf::extractor::extract_text(&path)?
+    };
     let config = ChunkConfig::default();
     let chunks = pdf::chunker::chunk_pages(&pages, &config);
     // Figure/table metadata comes from the same PDF pass — a failure here
@@ -588,10 +610,127 @@ pub async fn reprocess_paper_index(
 // 4: paragraphs carry per-line anchors (bbox + UTF-16 length) for the
 // dual-pane line-level sync; older cached JSON has no `lines` and must be
 // re-extracted.
-// 6: paragraphs only — no per-line anchors; text/order from pdfium's own lines (5)
-// (gutter detection, baseline reordering, paragraphisation) is gone, so every
-// cached paragraph list is obsolete.
-const PARAGRAPH_EXTRACTOR_VERSION: i32 = 6;
+// 7: line sources now split columns / clamp bad glyph bounds, and the text
+// pane prefers AI layout block grouping when a current layout exists. Older
+// cached paragraph lists must be re-extracted.
+const PARAGRAPH_EXTRACTOR_VERSION: i32 = 7;
+
+/// AI layout blocks are the authoritative paragraph grouping whenever a page
+/// has a completed layout. This is what keeps the text pane's paragraph
+/// boundaries (and bboxes) aligned with the Markdown pane. Pages without a
+/// usable layout fall back to the PDFium auto-grouping below.
+async fn paragraphs_from_layout(
+    db: &SqlitePool,
+    paper_id: &str,
+) -> Result<Option<(Vec<crate::pdf::extractor::AnchoredParagraph>, std::collections::BTreeSet<u16>)>> {
+    use crate::pdf::layout::{LayoutPageResult, PROMPT_VERSION};
+    let prompt: Option<(String, String)> = sqlx::query_as(
+        "SELECT prompt_version, source_hash FROM paper_layouts WHERE paper_id = ?",
+    )
+    .bind(paper_id)
+    .fetch_optional(db)
+    .await?;
+    let current_hash = format!(":v{}", crate::pdf::extractor::PDF_EXTRACT_VERSION);
+    if !prompt.is_some_and(|(v, hash)| {
+        v == PROMPT_VERSION && hash.ends_with(&current_hash)
+    }) {
+        return Ok(None);
+    }
+    let rows: Vec<(i64, String)> = sqlx::query_as(
+        "SELECT page, page_json FROM paper_layout_pages WHERE paper_id = ? AND status = 'done' ORDER BY page",
+    )
+    .bind(paper_id)
+    .fetch_all(db)
+    .await?;
+    if rows.is_empty() {
+        return Ok(None);
+    }
+
+    let mut by_page: std::collections::BTreeMap<u16, Vec<crate::pdf::extractor::AnchoredParagraph>> =
+        std::collections::BTreeMap::new();
+    for (page, json) in rows {
+        let Ok(result) = serde_json::from_str::<LayoutPageResult>(&json) else { continue };
+        let mut blocks = result.blocks;
+        blocks.sort_by_key(|b| b.order);
+        let mut paragraphs = Vec::new();
+        for block in blocks {
+            if !block.visible || block.source_text.trim().is_empty() {
+                continue;
+            }
+            if matches!(block.kind.as_str(), "metadata" | "page-header" | "page-footer") {
+                continue;
+            }
+            let [x0, y0, x1, y1] = block.bbox;
+            if !(x1 > x0 && y1 > y0) {
+                continue;
+            }
+            paragraphs.push(crate::pdf::extractor::AnchoredParagraph {
+                page: page as u16,
+                bbox: Some([x0, y0, x1, y1]),
+                text: block.source_text.trim().to_string(),
+            });
+        }
+        if !paragraphs.is_empty() {
+            by_page.insert(page as u16, paragraphs);
+        }
+    }
+    if by_page.is_empty() {
+        return Ok(None);
+    }
+
+    // Partial layouts are normal (generation is page-by-page). The caller
+    // fills missing pages from the auto-grouped fallback, but never mixes both
+    // groupings on the same page.
+    let pages = by_page.keys().copied().collect();
+    Ok(Some((by_page.into_values().flatten().collect(), pages)))
+}
+
+/// Text pages projected from AI layout block order. Used by the RAG/chunk
+/// rebuild so a two-column paper is indexed in the same order as its Markdown,
+/// not in raw PDFium content-stream order. Pages without layout blocks fall
+/// back to `extract_text`; the caller merges them.
+async fn layout_text_pages(
+    db: &SqlitePool,
+    paper_id: &str,
+) -> Result<Option<(Vec<crate::pdf::extractor::PageText>, std::collections::BTreeSet<u16>)>> {
+    use crate::pdf::layout::{LayoutPageResult, PROMPT_VERSION};
+    let prompt: Option<(String, String)> = sqlx::query_as(
+        "SELECT prompt_version, source_hash FROM paper_layouts WHERE paper_id = ?",
+    )
+    .bind(paper_id)
+    .fetch_optional(db)
+    .await?;
+    let current_hash = format!(":v{}", crate::pdf::extractor::PDF_EXTRACT_VERSION);
+    if !prompt.is_some_and(|(v, hash)| {
+        v == PROMPT_VERSION && hash.ends_with(&current_hash)
+    }) {
+        return Ok(None);
+    }
+    let rows: Vec<(i64, String)> = sqlx::query_as(
+        "SELECT page, page_json FROM paper_layout_pages WHERE paper_id = ? AND status = 'done' ORDER BY page",
+    )
+    .bind(paper_id)
+    .fetch_all(db)
+    .await?;
+    let mut pages = Vec::new();
+    let mut seen = std::collections::BTreeSet::new();
+    for (page, json) in rows {
+        let Ok(result) = serde_json::from_str::<LayoutPageResult>(&json) else { continue };
+        let mut blocks = result.blocks;
+        blocks.sort_by_key(|b| b.order);
+        let text = blocks.iter()
+            .filter(|b| b.visible && !b.source_text.trim().is_empty())
+            .filter(|b| !matches!(b.kind.as_str(), "metadata" | "page-header" | "page-footer"))
+            .map(|b| b.source_text.trim())
+            .collect::<Vec<_>>()
+            .join("\n\n");
+        if text.is_empty() { continue; }
+        seen.insert(page as u16);
+        pages.push(crate::pdf::extractor::PageText { page: page as u16, text });
+    }
+    if pages.is_empty() { return Ok(None); }
+    Ok(Some((pages, seen)))
+}
 
 /// Anchored paragraphs (page + bbox + text) for the reader's dual-pane view.
 /// Computed from the PDF on first request and cached in the device-local
@@ -603,6 +742,25 @@ pub async fn get_paragraphs(
     app_data_dir: &Path,
     paper: &Paper,
 ) -> Result<Vec<crate::pdf::extractor::AnchoredParagraph>> {
+    if let Some((layout_paragraphs, layout_pages)) = paragraphs_from_layout(db, &paper.id).await? {
+        let complete = paper
+            .page_count
+            .map(|n| (1..=n.max(0) as u16).all(|p| layout_pages.contains(&p)))
+            .unwrap_or(true);
+        if complete {
+            return Ok(layout_paragraphs);
+        }
+        let rel_path = paper
+            .file_path
+            .as_deref()
+            .ok_or_else(|| SikuError::NotFound("该文献没有关联的 PDF 文件".into()))?;
+        let path = file_store::resolve_blob_path(app_data_dir, rel_path);
+        let fallback = pdf::extractor::extract_paragraphs(&path)?;
+        let mut out = layout_paragraphs;
+        out.extend(fallback.into_iter().filter(|p| !layout_pages.contains(&p.page)));
+        out.sort_by_key(|p| p.page);
+        return Ok(out);
+    }
     if let Some((json, version)) = sqlx::query_as::<_, (String, i32)>(
         "SELECT paragraphs, version FROM paper_paragraphs WHERE paper_id = ?",
     )

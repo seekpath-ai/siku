@@ -860,6 +860,7 @@ pub async fn generate_layout(
     cfg: &LayoutConfig,
     out_dir: &Path,
     existing: Option<&PaperLayout>,
+    target_pages: Option<&std::collections::HashSet<u16>>,
     cancel: &CancellationToken,
     on_page: &mut (dyn FnMut(LayoutPageResult, usize, usize, Value) + Send),
     on_stream: &mut (dyn FnMut(u16, &str, &str, u64) + Send),
@@ -883,7 +884,16 @@ pub async fn generate_layout(
     let mut frontmatter = existing
         .and_then(|l| l.frontmatter.as_object().cloned())
         .unwrap_or_default();
+    let in_scope = |page: u16| target_pages.map_or(true, |target| target.contains(&page));
+    let scope_total = target_pages.map(|t| t.len()).unwrap_or(pages.len());
+    let mut scope_done = result_pages
+        .iter()
+        .filter(|p| p.error.is_none() && in_scope(p.page))
+        .count();
     for page in &pages {
+        if !in_scope(page.page) {
+            continue;
+        }
         if let Some(pos) = result_pages.iter().position(|p| p.page == page.page) {
             if result_pages[pos].error.is_none() {
                 continue;
@@ -923,7 +933,8 @@ pub async fn generate_layout(
                 error: Some(error),
             };
             result_pages.push(failed.clone());
-            on_page(failed, result_pages.len(), pages.len(), Value::Object(frontmatter.clone()));
+            scope_done += 1;
+            on_page(failed, scope_done, scope_total, Value::Object(frontmatter.clone()));
             continue;
         }
         let (system, user) = prompt(page);
@@ -985,7 +996,8 @@ pub async fn generate_layout(
                     error: Some(error),
                 };
                 result_pages.push(failed.clone());
-                on_page(failed, result_pages.len(), pages.len(), Value::Object(frontmatter.clone()));
+                scope_done += 1;
+                on_page(failed, scope_done, scope_total, Value::Object(frontmatter.clone()));
                 continue;
             }
         };
@@ -1054,10 +1066,11 @@ pub async fn generate_layout(
             "layout page generated"
         );
         result_pages.push(page_result.clone());
+        scope_done += 1;
         on_page(
             page_result,
-            result_pages.len(),
-            pages.len(),
+            scope_done,
+            scope_total,
             Value::Object(frontmatter.clone()),
         );
     }

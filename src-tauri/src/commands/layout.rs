@@ -27,7 +27,10 @@ fn source_hash(path: &std::path::Path, model: &str) -> String {
             (m.len(), modified)
         })
         .unwrap_or((0, 0));
-    format!("{size}:{modified}:{model}:{PROMPT_VERSION}")
+    format!(
+        "{size}:{modified}:{model}:{PROMPT_VERSION}:v{}",
+        crate::pdf::extractor::PDF_EXTRACT_VERSION
+    )
 }
 
 
@@ -157,18 +160,21 @@ pub async fn paper_layout_summary(
 ) -> Result<Option<LayoutSummary>, String> {
     let paper = paper_service::get_paper(&state.db, &id).await.map_err(|e| e.to_string())?;
     migrate_legacy_layout(&state.db, &state.app_data_dir, &id).await?;
-    let meta: Option<(String, String, i64, i64, i64, String)> = sqlx::query_as(
-        "SELECT model, prompt_version, total_pages, done_pages, complete, frontmatter_json
+    let meta: Option<(String, String, i64, i64, i64, String, String)> = sqlx::query_as(
+        "SELECT model, prompt_version, total_pages, done_pages, complete, frontmatter_json, source_hash
          FROM paper_layouts WHERE paper_id = ?",
     )
     .bind(&id)
     .fetch_optional(&state.db)
     .await
     .map_err(|e| format!("db: {e}"))?;
-    let Some((model, prompt_version, total_pages, done_pages, complete, front)) = meta else {
+    let Some((model, prompt_version, total_pages, done_pages, complete, front, source_hash)) = meta else {
         return Ok(None);
     };
-    if prompt_version != PROMPT_VERSION { return Ok(None); }
+    let current_hash = format!(":v{}", crate::pdf::extractor::PDF_EXTRACT_VERSION);
+    if prompt_version != PROMPT_VERSION || !source_hash.ends_with(&current_hash) {
+        return Ok(None);
+    }
     let rows: Vec<(i64, String, String)> = sqlx::query_as(
         "SELECT page, status, origin FROM paper_layout_pages WHERE paper_id = ? ORDER BY page",
     )
@@ -360,16 +366,17 @@ pub async fn paper_layout_generate(
         .map(|v| v.iter().copied().collect::<std::collections::HashSet<_>>());
     let force_all = force.unwrap_or(false) && target_pages.is_none();
 
-    let meta: Option<(String, String, i64, String)> = sqlx::query_as(
-        "SELECT model, prompt_version, complete, frontmatter_json FROM paper_layouts WHERE paper_id = ?",
+    let meta: Option<(String, String, i64, String, String)> = sqlx::query_as(
+        "SELECT model, prompt_version, complete, frontmatter_json, source_hash FROM paper_layouts WHERE paper_id = ?",
     )
     .bind(&id)
     .fetch_optional(&state.db)
     .await
     .map_err(|e| format!("db: {e}"))?;
-    let prompt_matches = meta.as_ref().is_some_and(|(_, v, _, _)| v == PROMPT_VERSION);
-    let model_matches = meta.as_ref().is_some_and(|(m, _, _, _)| m == &cfg.model);
-    let mut existing_pages = if !prompt_matches {
+    let prompt_matches = meta.as_ref().is_some_and(|(_, v, _, _, _)| v == PROMPT_VERSION);
+    let model_matches = meta.as_ref().is_some_and(|(m, _, _, _, _)| m == &cfg.model);
+    let hash_matches = meta.as_ref().is_some_and(|(_, _, _, _, h)| h == &hash);
+    let mut existing_pages = if !prompt_matches || !hash_matches {
         let _ = sqlx::query("DELETE FROM paper_layout_pages WHERE paper_id = ?")
             .bind(&id)
             .execute(&state.db)
@@ -392,29 +399,34 @@ pub async fn paper_layout_generate(
     if force_all {
         existing_pages.clear();
     }
-    if let Some(target) = &target_pages {
-        existing_pages.retain(|p| !target.contains(&p.page));
-        for page in target {
-            let _ = sqlx::query("DELETE FROM paper_layout_pages WHERE paper_id = ? AND page = ?")
+    if force.unwrap_or(false) {
+        if let Some(target) = &target_pages {
+            // Explicit regenerate of a selected range: remove only those
+            // pages. A plain "continue" (force=false) must keep completed
+            // pages and let generate_layout skip them.
+            existing_pages.retain(|p| !target.contains(&p.page));
+            for page in target {
+                let _ = sqlx::query("DELETE FROM paper_layout_pages WHERE paper_id = ? AND page = ?")
+                    .bind(&id)
+                    .bind(*page as i64)
+                    .execute(&state.db)
+                    .await;
+            }
+        } else {
+            let _ = sqlx::query("DELETE FROM paper_layout_pages WHERE paper_id = ?")
                 .bind(&id)
-                .bind(*page as i64)
                 .execute(&state.db)
                 .await;
         }
-    } else if force.unwrap_or(false) {
-        let _ = sqlx::query("DELETE FROM paper_layout_pages WHERE paper_id = ?")
-            .bind(&id)
-            .execute(&state.db)
-            .await;
     }
-    let complete_cached = prompt_matches && model_matches
-        && meta.as_ref().map(|(_, _, c, _)| *c != 0).unwrap_or(false)
+    let complete_cached = prompt_matches && model_matches && hash_matches
+        && meta.as_ref().map(|(_, _, c, _, _)| *c != 0).unwrap_or(false)
         && target_pages.is_none()
         && !force.unwrap_or(false);
     if complete_cached {
         let frontmatter = meta
             .as_ref()
-            .map(|(_, _, _, f)| serde_json::from_str(f).unwrap_or_else(|_| serde_json::json!({})))
+            .map(|(_, _, _, f, _)| serde_json::from_str(f).unwrap_or_else(|_| serde_json::json!({})))
             .unwrap_or_else(|| serde_json::json!({}));
         return Ok(PaperLayout {
             paper_id: id,
@@ -427,7 +439,7 @@ pub async fn paper_layout_generate(
     }
     let existing_frontmatter = meta
         .as_ref()
-        .map(|(_, _, _, f)| serde_json::from_str(f).unwrap_or_else(|_| serde_json::json!({})))
+        .map(|(_, _, _, f, _)| serde_json::from_str(f).unwrap_or_else(|_| serde_json::json!({})))
         .unwrap_or_else(|| serde_json::json!({}));
     let existing = Some(PaperLayout {
         paper_id: id.clone(),
@@ -448,6 +460,12 @@ pub async fn paper_layout_generate(
     let total_pages = crate::pdf::extractor::extract_layout_pages(&path)
         .map(|pages| pages.len())
         .unwrap_or(0);
+    let scope_total = target_pages.as_ref().map(|t| t.len()).unwrap_or(total_pages);
+    let in_scope = |page: u16| target_pages.as_ref().map_or(true, |t| t.contains(&page));
+    let scope_done = existing
+        .as_ref()
+        .map(|l| l.pages.iter().filter(|p| p.error.is_none() && in_scope(p.page)).count())
+        .unwrap_or(0);
     let _ = app.emit(
         "paper:layout-start",
         LayoutStartEvent {
@@ -455,8 +473,8 @@ pub async fn paper_layout_generate(
             title: paper.title.clone(),
             model: cfg.model.clone(),
             prompt_version: PROMPT_VERSION.to_string(),
-            total: total_pages,
-            done: existing.as_ref().map(|l| l.pages.len()).unwrap_or(0),
+            total: scope_total,
+            done: scope_done,
         },
     );
 
@@ -585,6 +603,7 @@ pub async fn paper_layout_generate(
     let task_cfg = cfg.clone();
     let task_out_dir = out_dir.clone();
     let task_existing = existing.clone();
+    let task_target_pages = target_pages.clone();
     let task_cancel = cancel.clone();
     let task = tokio::spawn(async move {
         generate_layout(
@@ -593,6 +612,7 @@ pub async fn paper_layout_generate(
             &task_cfg,
             &task_out_dir,
             task_existing.as_ref(),
+            task_target_pages.as_ref(),
             &task_cancel,
             &mut on_page,
             &mut on_stream,
@@ -626,14 +646,30 @@ pub async fn paper_layout_generate(
             (if cancelled { "cancelled" } else { "error" }, Some(msg))
         }
     };
+    let end_done = if let Ok(layout) = layout_result.as_ref() {
+        layout.pages.iter().filter(|p| p.error.is_none() && in_scope(p.page)).count()
+    } else if let Some(target) = &target_pages {
+        let rows: Vec<(i64, String)> = sqlx::query_as(
+            "SELECT page, status FROM paper_layout_pages WHERE paper_id = ?",
+        )
+        .bind(&id)
+        .fetch_all(&state.db)
+        .await
+        .unwrap_or_default();
+        rows.into_iter()
+            .filter(|(page, status)| status == "done" && target.contains(&(*page as u16)))
+            .count()
+    } else {
+        done_pages as usize
+    };
     let _ = end_app.emit(
         "paper:layout-end",
         LayoutEndEvent {
             paper_id: id.clone(),
             model: cfg.model.clone(),
             status: end_status.to_string(),
-            total: total_pages,
-            done: done_pages as usize,
+            total: scope_total,
+            done: end_done,
             error: end_error,
         },
     );

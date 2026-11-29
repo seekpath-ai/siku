@@ -293,8 +293,8 @@ fn associate(
 
 /// Extract figure/table metadata for every page of a PDF.
 ///
-/// pdfium-only: without it the text layer has no anchors (the pdf_oxide
-/// fallback carries no geometry), so there is nothing to record.
+/// pdfium-only: without it there is no geometry, so there is nothing to
+/// record. A missing engine is reported as an error.
 pub fn extract_figures(path: &Path) -> Result<Vec<FigureRecord>> {
     // pdfium is process-global and not thread-safe; see `bindings::pdfium_guard`.
     let _pdfium = crate::pdf::bindings::pdfium_guard();

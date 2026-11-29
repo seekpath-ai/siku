@@ -77,13 +77,16 @@ pub(crate) fn anchor_paragraph(
     })
 }
 
-/// Extract anchored paragraphs for the dual-pane view. Geometry comes from
-/// pdfium, with the pdf_oxide fallback running the same pipeline.
+/// Extract anchored paragraphs for the dual-pane view.
+///
+/// PDFium is required: this data has no meaning without line geometry.
+/// A missing/unloadable PDFium is reported as an error rather than silently
+/// degrading to a text-only view.
+///
 /// Extract line-level layout data for the AI layout pipeline.
 ///
-/// The pdfium path is required: pdf_oxide exposes no line geometry, so the
-/// caller must fall back to the existing paragraph view rather than fabricate
-/// line boxes.
+/// A missing/unloadable PDFium is reported as an error rather than silently
+/// dropping the AI layout.
 pub fn extract_layout_pages(path: &Path) -> Result<Vec<LayoutPage>> {
     // pdfium is process-global and not thread-safe; see `bindings::pdfium_guard`.
     let _pdfium = crate::pdf::bindings::pdfium_guard();
@@ -140,106 +143,68 @@ pub fn extract_layout_pages(path: &Path) -> Result<Vec<LayoutPage>> {
 pub fn extract_paragraphs(path: &Path) -> Result<Vec<AnchoredParagraph>> {
     // pdfium is process-global and not thread-safe; see `bindings::pdfium_guard`.
     let _pdfium = crate::pdf::bindings::pdfium_guard();
-    if let Ok(pdfium) = crate::pdf::bindings::pdfium() {
-        let doc = pdfium
-            .load_pdf_from_file(path, None)
-            .map_err(|e| SikuError::PdfParse(format!("failed to load PDF: {e}")))?;
-        let mut out = Vec::new();
-        for (index, page) in doc.pages().iter().enumerate() {
-            let Ok(text_page) = page.text() else { continue };
-            let rotation = crate::pdf::paragraphs::PageRotation::from_pdfium(
-                page.rotation()
-                    .unwrap_or(pdfium_render::prelude::PdfPageRenderRotation::None),
-            );
-            let lines = crate::pdf::paragraphs::pdfium_lines(
-                &text_page,
-                page.width().value,
-                page.height().value,
-                rotation,
-            );
-            for group in crate::pdf::paragraphs::group_paragraphs(&lines) {
-                if let Some(anchored) = anchor_paragraph((index + 1) as u16, &group) {
-                    out.push(anchored);
-                }
+    let pdfium = crate::pdf::bindings::pdfium().map_err(|e| {
+        SikuError::PdfParse(format!("PDF 引擎不可用（pdfium 加载失败）: {e}"))
+    })?;
+    let doc = pdfium
+        .load_pdf_from_file(path, None)
+        .map_err(|e| SikuError::PdfParse(format!("failed to load PDF: {e}")))?;
+    let mut out = Vec::new();
+    for (index, page) in doc.pages().iter().enumerate() {
+        let Ok(text_page) = page.text() else { continue };
+        let rotation = crate::pdf::paragraphs::PageRotation::from_pdfium(
+            page.rotation()
+                .unwrap_or(pdfium_render::prelude::PdfPageRenderRotation::None),
+        );
+        let lines = crate::pdf::paragraphs::pdfium_lines(
+            &text_page,
+            page.width().value,
+            page.height().value,
+            rotation,
+        );
+        for group in crate::pdf::paragraphs::group_paragraphs(&lines) {
+            if let Some(anchored) = anchor_paragraph((index + 1) as u16, &group) {
+                out.push(anchored);
             }
         }
-        if !out.is_empty() {
-            return Ok(out);
-        }
     }
-    // No pdfium: pdf_oxide's own text, without anchors — it exposes no line
-    // geometry, so the dual-pane view degrades to whole-paragraph alignment.
-    Ok(extract_text_oxide(path)?
-        .into_iter()
-        .flat_map(|page| {
-            page.text
-                .split("\n\n")
-                .filter(|b| !b.trim().is_empty())
-                .map(|block| AnchoredParagraph {
-                    page: page.page,
-                    bbox: None,
-                    text: block.trim().to_string(),
-                })
-                .collect::<Vec<_>>()
-        })
-        .collect())
+    Ok(out)
 }
 
 /// Extract text from all pages of a PDF file.
 ///
-/// pdfium first — its own text lines and reading order, grouped into paragraphs
-/// by vertical gaps (see `paragraphs::pdfium_lines`). pdf_oxide (pure Rust, no
-/// external library) is the fallback when pdfium is unavailable, and then the
-/// text is used exactly as `extract_text()` returns it.
+/// PDFium is required. Its own text lines and reading order are grouped into
+/// paragraphs by vertical gaps (see `paragraphs::pdfium_lines`). A missing or
+/// unloadable PDFium is reported as an error; there is no silent text-only
+/// fallback, because that produced a partial reader with no bbox/AI layout.
 pub fn extract_text(path: &Path) -> Result<Vec<PageText>> {
     let _pdfium = crate::pdf::bindings::pdfium_guard();
-    if let Ok(pdfium) = crate::pdf::bindings::pdfium() {
-        if let Ok(doc) = pdfium.load_pdf_from_file(path, None) {
-            let mut result = Vec::new();
-            for (index, page) in doc.pages().iter().enumerate() {
-                let Ok(text_page) = page.text() else { continue };
-                let rotation = crate::pdf::paragraphs::PageRotation::from_pdfium(
-                    page.rotation()
-                        .unwrap_or(pdfium_render::prelude::PdfPageRenderRotation::None),
-                );
-                let lines = crate::pdf::paragraphs::pdfium_lines(
-                    &text_page,
-                    page.width().value,
-                    page.height().value,
-                    rotation,
-                );
-                // Paragraph breaks are the only thing added on top of pdfium's
-                // text: the chunker splits on them, and `all()` has none.
-                let text = crate::pdf::paragraphs::group_paragraphs(&lines)
-                    .iter()
-                    .map(|group| crate::pdf::paragraphs::line_segments(group).0)
-                    .collect::<Vec<_>>()
-                    .join("\n\n");
-                let trimmed = text.trim().to_string();
-                if !trimmed.is_empty() {
-                    result.push(PageText {
-                        page: (index + 1) as u16,
-                        text: trimmed,
-                    });
-                }
-            }
-            if !result.is_empty() {
-                return Ok(result);
-            }
-        }
-    }
-    extract_text_oxide(path)
-}
-
-/// pdf_oxide text extraction: its own `extract_text()`, used verbatim.
-fn extract_text_oxide(path: &Path) -> Result<Vec<PageText>> {
-    let bytes = std::fs::read(path)?;
-    let doc = pdf_oxide::PdfDocument::from_bytes(bytes)
-        .map_err(|e| SikuError::PdfParse(format!("failed to load PDF with pdf_oxide: {e}")))?;
-    let page_count = doc.page_count().unwrap_or(0);
+    let pdfium = crate::pdf::bindings::pdfium().map_err(|e| {
+        SikuError::PdfParse(format!("PDF 引擎不可用（pdfium 加载失败）: {e}"))
+    })?;
+    let doc = pdfium
+        .load_pdf_from_file(path, None)
+        .map_err(|e| SikuError::PdfParse(format!("failed to load PDF: {e}")))?;
     let mut result = Vec::new();
-    for index in 0..page_count {
-        let text = doc.extract_text(index).unwrap_or_default();
+    for (index, page) in doc.pages().iter().enumerate() {
+        let Ok(text_page) = page.text() else { continue };
+        let rotation = crate::pdf::paragraphs::PageRotation::from_pdfium(
+            page.rotation()
+                .unwrap_or(pdfium_render::prelude::PdfPageRenderRotation::None),
+        );
+        let lines = crate::pdf::paragraphs::pdfium_lines(
+            &text_page,
+            page.width().value,
+            page.height().value,
+            rotation,
+        );
+        // Paragraph breaks are the only thing added on top of pdfium's
+        // text: the chunker splits on them, and `all()` has none.
+        let text = crate::pdf::paragraphs::group_paragraphs(&lines)
+            .iter()
+            .map(|group| crate::pdf::paragraphs::line_segments(group).0)
+            .collect::<Vec<_>>()
+            .join("\n\n");
         let trimmed = text.trim().to_string();
         if !trimmed.is_empty() {
             result.push(PageText {
@@ -250,7 +215,6 @@ fn extract_text_oxide(path: &Path) -> Result<Vec<PageText>> {
     }
     Ok(result)
 }
-
 
 #[cfg(test)]
 mod layout_tests {

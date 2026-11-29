@@ -36,7 +36,7 @@ pub fn normalize_glyph(c: char) -> Option<char> {
 
 /// The page's `/Rotate` value — the viewer's display rotation.
 ///
-/// Both pdfium and pdf_oxide hand back character origins in the **content
+/// pdfium hands back character origins in the **content
 /// frame** (the unrotated media box), while the page is *displayed* rotated.
 /// On a `/Rotate 90` page that means a line of text arrives as glyphs stacked
 /// along +y, so the baseline clustering below (which assumes horizontal text)
@@ -51,7 +51,7 @@ pub enum PageRotation {
 }
 
 impl PageRotation {
-    /// From a /Rotate value in degrees (pdf_oxide's `get_page_rotation`).
+    /// From a /Rotate value in degrees.
     #[cfg(test)]
     pub fn from_degrees(deg: i32) -> Self {
         match deg.rem_euclid(360) {
@@ -92,7 +92,7 @@ impl PageRotation {
     /// Map a point from the content frame into the display frame, both with the
     /// origin at the bottom-left and y growing upward. `display_w`/`display_h`
     /// are the display dimensions (pdfium's `page.width()/height()`; for
-    /// pdf_oxide, the media box with the axes swapped when `swaps_axes()`).
+    /// The media box with the axes swapped when `swaps_axes()`).
     pub fn map_point(self, x: f32, y: f32, display_w: f32, display_h: f32) -> (f32, f32) {
         match self {
             Self::None | Self::Degrees180 => (x, y),

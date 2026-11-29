@@ -74,7 +74,6 @@ webrtc = "0.12"
 tokio-tungstenite = { version = "0.24", features = ["rustls-tls-webpki-roots"] }
 http = "1"
 libsqlite3-sys = "0.30"
-pdf_oxide = "0.3"
 feishu-sdk = { version = "0.1", features = ["websocket"] }
 # Direct dep so we can install_default() the process CryptoProvider at
 # startup: the graph enables both aws-lc-rs and ring, which makes rustls

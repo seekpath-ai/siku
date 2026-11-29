@@ -12,7 +12,7 @@
 //! run `cargo test --lib pdf::corpus_regression -- --nocapture` from a checkout
 //! that has them, or point `SIKU_PDF_CORPUS` at a directory containing them.
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use crate::pdf::chunker::{chunk_pages, estimate_tokens, ChunkConfig};
 use crate::pdf::extractor::{extract_text, PageText};
@@ -375,10 +375,10 @@ mod raw_dump {
     use std::fmt::Write as _;
     use std::path::Path;
 
-    /// Write every page of the demo corpus three times over: pdfium's raw
-    /// `text_page.all()`, pdf_oxide's `extract_text()`, and this pipeline's
-    /// geometry-first output — one file per document and source, with page
-    /// markers, so the three can be read side by side.
+    /// Write every page of the demo corpus twice: PDFium's raw
+    /// `text_page.all()` and the production extraction pipeline
+    /// (`extract_text`: PDFium lines → paragraph grouping) — one file per
+    /// document and source, with page markers.
     ///
     /// `SIKU_RAW_OUT=<dir>` selects the destination; without it the test is a
     /// no-op, so it never writes during a normal `cargo test`.
@@ -392,7 +392,6 @@ mod raw_dump {
         for name in ["demo0.pdf", "demo1.pdf", "demo2.pdf"] {
             let pdf = corpus.pdf(name);
             let stem = name.trim_end_matches(".pdf");
-            let bytes = std::fs::read(&pdf).expect("read pdf");
 
             let mut pdfium_out = String::new();
             let mut pdfium_pages = 0usize;
@@ -411,35 +410,18 @@ mod raw_dump {
                 }
             }
 
-            let mut oxide_out = String::new();
-            let mut oxide_pages = 0usize;
-            match pdf_oxide::PdfDocument::from_bytes(bytes) {
-                Ok(doc) => {
-                    let count = doc.page_count().unwrap_or(0);
-                    for index in 0..count {
-                        let text = doc.extract_text(index).unwrap_or_default();
-                        oxide_pages += 1;
-                        let _ = writeln!(oxide_out, "\n===== page {} =====\n{}", index + 1, text);
-                    }
-                }
-                Err(e) => {
-                    let _ = writeln!(oxide_out, "pdf_oxide failed to open: {e}");
-                }
-            }
-
-            let mut ours_out = String::new();
-            let mut ours_pages = 0usize;
+            let mut pipeline_out = String::new();
+            let mut pipeline_pages = 0usize;
             if let Ok(pages) = super::extract_text(&pdf) {
                 for p in &pages {
-                    ours_pages += 1;
-                    let _ = writeln!(ours_out, "\n===== page {} =====\n{}", p.page, p.text);
+                    pipeline_pages += 1;
+                    let _ = writeln!(pipeline_out, "\n===== page {} =====\n{}", p.page, p.text);
                 }
             }
 
             for (label, body, pages) in [
-                ("pdfium", &pdfium_out, pdfium_pages),
-                ("oxide", &oxide_out, oxide_pages),
-                ("ours", &ours_out, ours_pages),
+                ("pdfium-raw", &pdfium_out, pdfium_pages),
+                ("pipeline", &pipeline_out, pipeline_pages),
             ] {
                 let path = dir.join(format!("{stem}.{label}.txt"));
                 std::fs::write(&path, body).expect("write dump");

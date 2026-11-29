@@ -1,7 +1,7 @@
 //! Unified document → text reader for chat file attachments.
 //!
 //! Dispatches by extension/magic instead of an extension whitelist:
-//! PDF goes through the pdfium/pdf_oxide pipeline, OOXML office files through
+//! PDF goes through the pdfium pipeline, OOXML office files through
 //! `office_text`, and everything else is treated as text with encoding
 //! fallback (UTF-8 → UTF-16 BOM → GBK) so custom-extension and non-UTF-8
 //! text files just work.
@@ -80,7 +80,7 @@ pub fn read_document_text(path: &Path, cache_dir: &Path) -> Result<String, Strin
     ))
 }
 
-/// pdfium → pdf_oxide extraction, pages joined with visible page markers so
+/// pdfium extraction, pages joined with visible page markers so
 /// the agent can cite locations.
 fn extract_pdf_text(path: &Path) -> Result<String, String> {
     let pages = crate::pdf::extractor::extract_text(path).map_err(|e| format!("PDF 解析失败: {e}"))?;

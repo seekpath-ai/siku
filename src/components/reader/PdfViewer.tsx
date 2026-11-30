@@ -2350,7 +2350,11 @@ export const PdfViewer = forwardRef<PdfViewerHandle, PdfViewerProps>(
 
   // ── Snippet highlight overlay ──
   useEffect(() => {
-    if (!highlightTarget || highlightTarget.length === 0) return;
+    if (!highlightTarget || highlightTarget.length === 0) {
+      for (const el of overlayRef.current) el.remove();
+      overlayRef.current = [];
+      return;
+    }
 
     /** Measure a text-layer range against the CURRENT layout. This must run
      *  at paint time: the async locate (locateQuote) can finish while the
@@ -2474,6 +2478,11 @@ export const PdfViewer = forwardRef<PdfViewerHandle, PdfViewerProps>(
 
     return () => {
       if (showTimer) clearTimeout(showTimer);
+      // The effect returns early when the target is cleared; without this
+      // cleanup the last blue snippet overlay stays on the PDF after switching
+      // from Markdown back to the text view.
+      for (const el of overlayRef.current) el.remove();
+      overlayRef.current = [];
     };
   }, [highlightTarget, revealPoint, applyReveal]);
 

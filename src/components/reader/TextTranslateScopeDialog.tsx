@@ -38,7 +38,7 @@ export function TextTranslateScopeDialog({ isOpen, onClose, currentPage, totalPa
 
   return (
     <Modal onClose={onClose} backdropClassName="bg-black/40">
-      <div className="w-full max-w-sm rounded-lg border border-surface-hover bg-background p-4 shadow-2xl">
+      <div className="w-full max-w-lg rounded-lg border border-surface-hover bg-background p-4 shadow-2xl">
         <div className="mb-3 flex items-center justify-between">
           <div className="flex items-center gap-1.5 text-sm font-medium text-text-primary"><Languages size={14} />翻译范围</div>
           <button onClick={onClose} className="p-1 text-text-secondary hover:text-text-primary"><X size={15} /></button>

@@ -652,7 +652,7 @@ async fn paragraphs_from_layout(
         let mut paragraphs = Vec::new();
         for block in blocks {
             if !block.visible || block.source_text.trim().is_empty() { continue; }
-            if matches!(block.kind.as_str(), "metadata" | "page-header" | "page-footer") { continue; }
+            if matches!(block.kind.as_str(), "metadata" | "page-header" | "page-footer" | "figure") { continue; }
             let [x0, y0, x1, y1] = block.bbox;
             if !(x1 > x0 && y1 > y0) { continue; }
             paragraphs.push(crate::pdf::extractor::AnchoredParagraph {
@@ -701,7 +701,7 @@ async fn layout_text_pages(
         for block in blocks {
             if block.visible
                 && !block.source_text.trim().is_empty()
-                && !matches!(block.kind.as_str(), "metadata" | "page-header" | "page-footer")
+                && !matches!(block.kind.as_str(), "metadata" | "page-header" | "page-footer" | "figure")
             {
                 ordered.push((page as u16, block));
             }

@@ -282,6 +282,35 @@ fn column_parts(page: &LayoutPage, ids: &[String]) -> Vec<[f32; 4]> {
     groups
 }
 
+/// VLM output sometimes contains both a visual figure block and paragraph
+/// blocks for its axis labels/legend. The visual-only figure has no source_ids,
+/// so the `used` set cannot deduplicate those labels. Hide text blocks whose
+/// bbox is overwhelmingly inside a figure/table/formula block.
+fn hide_text_inside_visual_blocks(blocks: &mut [LayoutBlock], page_width: f32, page_height: f32) {
+    let page_area = (page_width * page_height).max(1.0);
+    let visual: Vec<[f32; 4]> = blocks.iter()
+        .filter(|b| b.visible && matches!(b.kind.as_str(), "figure" | "table" | "formula"))
+        .map(|b| b.bbox)
+        .filter(|b| (b[2] - b[0]) > 0.0 && (b[3] - b[1]) > 0.0)
+        // A full-page visual is usually a mis-sized overlay; do not let it
+        // swallow real body paragraphs.
+        .filter(|b| ((b[2] - b[0]) * (b[3] - b[1])) / page_area < 0.6)
+        .collect();
+    if visual.is_empty() { return; }
+    for block in blocks.iter_mut() {
+        if !block.visible || block.source_ids.is_empty() { continue; }
+        if matches!(block.kind.as_str(), "figure" | "table" | "formula" | "caption") { continue; }
+        let [x0, y0, x1, y1] = block.bbox;
+        let area = ((x1 - x0) * (y1 - y0)).max(1.0);
+        let contained = visual.iter().any(|[vx0, vy0, vx1, vy1]| {
+            let overlap = (x1.min(*vx1) - x0.max(*vx0)).max(0.0)
+                * (y1.min(*vy1) - y0.max(*vy0)).max(0.0);
+            overlap / area > 0.8
+        });
+        if contained { block.visible = false; }
+    }
+}
+
 fn auto_merge_same_page_flows(page: &LayoutPage, blocks: &mut Vec<LayoutBlock>) {
     // Only model-declared flows are merged automatically. No geometry or
     // lowercase heuristics are used. Cross-page/figure cases stay manual.
@@ -838,6 +867,16 @@ fn reconcile_page(page: &LayoutPage, data: &Value, page_png: &Path, out_dir: &Pa
                 .map(|a| a.iter().filter_map(|v| v.as_str()).filter(|id| !used.contains(*id)).map(str::to_string).collect())
                 .unwrap_or_default();
             ids.retain(|id| id.starts_with(&format!("p{}-l", page.page)));
+            // A visual block can declare the source lines it contains
+            // (`contained_source_ids`) without claiming them as its own text.
+            // Those lines must still count as used, otherwise reconcile's
+            // fallback re-emits every chart label as a paragraph block.
+            let mut contained: Vec<String> = rb["contained_source_ids"]
+                .as_array()
+                .map(|a| a.iter().filter_map(|v| v.as_str()).map(str::to_string).collect())
+                .unwrap_or_default();
+            contained.retain(|id| id.starts_with(&format!("p{}-l", page.page)));
+            contained.retain(|id| !used.contains(id));
             let kind = rb["type"].as_str().unwrap_or("paragraph");
             let kind = match kind {
                 "heading" | "paragraph" | "list" | "code" | "table" | "figure" | "formula" | "caption" | "abstract" | "reference" | "metadata" | "page-header" | "page-footer" | "other" => kind,
@@ -859,6 +898,7 @@ fn reconcile_page(page: &LayoutPage, data: &Value, page_png: &Path, out_dir: &Pa
             if visual_only && bbox_raw.len() != 4 { continue; }
             if !visual_only && ids.is_empty() { continue; }
             used.extend(ids.iter().cloned());
+            used.extend(contained.iter().cloned());
             let source_text = join_source_text(
                 page,
                 &ids,
@@ -998,6 +1038,7 @@ fn reconcile_page(page: &LayoutPage, data: &Value, page_png: &Path, out_dir: &Pa
     }
     blocks.sort_by_key(|b| (b.order, b.id.clone()));
     let mut blocks = merge_adjacent_lists(blocks);
+    hide_text_inside_visual_blocks(&mut blocks, page.width, page.height);
     auto_merge_same_page_flows(page, &mut blocks);
     let has_abstract_heading = blocks
         .iter()

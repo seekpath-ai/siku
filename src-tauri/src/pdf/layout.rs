@@ -559,6 +559,21 @@ fn field_is_empty(field: &Value) -> bool {
 /// Whether any document-level frontmatter field still needs the model's
 /// page-1 output. This is deliberately field-based: a persisted blank
 /// frontmatter object has all keys present, so `Value::is_empty()` is false.
+/// Merge a page response's frontmatter without erasing fields already learned
+/// from another page. Page 2 usually returns blank title/authors; importing it
+/// must not wipe page 1's real metadata.
+pub(crate) fn merge_missing_frontmatter(target: &mut Value, incoming: &Value) {
+    let Some(source) = incoming.as_object() else { return; };
+    if !target.is_object() {
+        *target = serde_json::json!({});
+    }
+    for (key, value) in source {
+        if field_is_empty(&target[key]) {
+            target[key] = value.clone();
+        }
+    }
+}
+
 pub(crate) fn frontmatter_needs_repair(fm: &Value) -> bool {
     ["title", "authors", "affiliations", "keywords", "venue", "doi", "dates"]
         .iter()

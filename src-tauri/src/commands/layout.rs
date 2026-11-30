@@ -4,6 +4,8 @@
 //! configured model. It is never synced.
 
 use std::collections::HashMap;
+use std::io::Read as _;
+use sha2::{Digest, Sha256};
 use std::sync::Mutex;
 
 use once_cell::sync::Lazy;
@@ -16,23 +18,29 @@ use crate::pdf::layout::{generate_layout, import_structure_page, prepare_structu
 /// Cheap cache key: metadata only. Never read or hash the PDF on the UI path.
 /// A changed mtime/size invalidates the cache without blocking on a large file.
 fn source_hash(path: &std::path::Path, model: &str) -> String {
-    let (size, modified) = std::fs::metadata(path)
-        .map(|m| {
-            let modified = m
-                .modified()
-                .ok()
-                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-                .map(|d| d.as_millis())
-                .unwrap_or(0);
-            (m.len(), modified)
-        })
-        .unwrap_or((0, 0));
+    // Content identity, not mtime: copying a PDF or restoring a backup changes
+    // mtime but not its bytes, and previously invalidated imported/local pages.
+    let mut hasher = Sha256::new();
+    let mut size = 0u64;
+    if let Ok(mut file) = std::fs::File::open(path) {
+        let mut buf = [0u8; 64 * 1024];
+        loop {
+            match file.read(&mut buf) {
+                Ok(0) => break,
+                Ok(n) => {
+                    size += n as u64;
+                    hasher.update(&buf[..n]);
+                }
+                Err(_) => break,
+            }
+        }
+    }
     format!(
-        "{size}:{modified}:{model}:{PROMPT_VERSION}:v{}",
+        "{size}:{:x}:{model}:{PROMPT_VERSION}:v{}",
+        hasher.finalize(),
         crate::pdf::extractor::PDF_EXTRACT_VERSION
     )
 }
-
 
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct LayoutSummary {
@@ -429,26 +437,55 @@ pub async fn paper_layout_generate(
     let model_matches = meta.as_ref().is_some_and(|(m, _, _, _, _)| m == &cfg.model);
     let hash_matches = meta.as_ref().is_some_and(|(m, _, _, _, h)| {
         h == &hash
-            || (h.is_empty() && m == "external-import")
+            || (m == "external-import"
+                && (h.is_empty() || {
+                    // Import hashes use the same size:mtime prefix but a
+                    // different model field; compare file identity only.
+                    h.split(':').take(2).eq(hash.split(':').take(2))
+                }))
     });
-    let mut existing_pages = if !prompt_matches || !hash_matches {
-        let _ = sqlx::query("DELETE FROM paper_layout_pages WHERE paper_id = ?")
-            .bind(&id)
-            .execute(&state.db)
-            .await;
-        Vec::new()
-    } else {
+    let mut existing_pages = {
         let rows = load_page_rows_with_origin(&state.db, &id).await?;
-        if model_matches {
-            rows.into_iter().map(|(_, p)| p).collect()
-        } else {
+        if let Some(target) = &target_pages {
+            // A scoped regeneration must never invalidate pages outside its
+            // range. Even if the PDF hash/model changed, only the requested
+            // pages are discarded; imported appendix/body pages survive.
+            let invalid_scope = !prompt_matches || !hash_matches || !model_matches;
+            if force.unwrap_or(false) || invalid_scope {
+                for page in target {
+                    let _ = sqlx::query(
+                        "DELETE FROM paper_layout_pages WHERE paper_id = ? AND page = ?",
+                    )
+                    .bind(&id)
+                    .bind(*page as i64)
+                    .execute(&state.db)
+                    .await;
+                }
+            }
+            rows.into_iter()
+                .filter(|(_, p)| !target.contains(&p.page))
+                .map(|(_, p)| p)
+                .collect()
+        } else if !prompt_matches || !hash_matches {
+            // Full generation with a stale PDF/version: the whole document is
+            // being rebuilt, so clear the old layout cache.
+            let _ = sqlx::query("DELETE FROM paper_layout_pages WHERE paper_id = ?")
+                .bind(&id)
+                .execute(&state.db)
+                .await;
+            Vec::new()
+        } else if !model_matches {
             let _ = sqlx::query(
                 "DELETE FROM paper_layout_pages WHERE paper_id = ? AND origin != 'external-import'",
             )
             .bind(&id)
             .execute(&state.db)
             .await;
-            rows.into_iter().filter_map(|(origin, p)| (origin == "external-import").then_some(p)).collect()
+            rows.into_iter()
+                .filter_map(|(origin, p)| (origin == "external-import").then_some(p))
+                .collect()
+        } else {
+            rows.into_iter().map(|(_, p)| p).collect()
         }
     };
     if force_all {
@@ -495,7 +532,12 @@ pub async fn paper_layout_generate(
     let frontmatter_regenerated = force_all
         || (force.unwrap_or(false)
             && target_pages.as_ref().map_or(false, |target| target.contains(&1)));
-    let existing_frontmatter = if !prompt_matches || !hash_matches || frontmatter_regenerated {
+    let scope_touches_page1 = target_pages
+        .as_ref()
+        .map_or(true, |target| target.contains(&1));
+    let frontmatter_invalid = (target_pages.is_none() || scope_touches_page1)
+        && (!prompt_matches || !hash_matches);
+    let existing_frontmatter = if frontmatter_invalid || frontmatter_regenerated {
         serde_json::json!({})
     } else {
         meta.as_ref()
@@ -976,7 +1018,13 @@ pub async fn paper_layout_import_output(
     .fetch_optional(&state.db)
     .await
     .map_err(|e| format!("db: {e}"))?;
-    let mut frontmatter = top_frontmatter.unwrap_or_else(|| serde_json::json!({}));
+    let mut frontmatter = existing_front
+        .as_ref()
+        .and_then(|(json,)| serde_json::from_str::<serde_json::Value>(json).ok())
+        .unwrap_or_else(|| serde_json::json!({}));
+    if let Some(fm) = &top_frontmatter {
+        crate::pdf::layout::merge_missing_frontmatter(&mut frontmatter, fm);
+    }
     for (page, data) in items {
         let exists: Option<(i64,)> = sqlx::query_as(
             "SELECT page FROM paper_layout_pages WHERE paper_id = ? AND page = ?",
@@ -992,8 +1040,8 @@ pub async fn paper_layout_import_output(
         }
         match import_structure_page(&path, page, &data, &out_dir) {
             Ok(result) => {
-                if frontmatter.as_object().map(|o| o.is_empty()).unwrap_or(true) {
-                    if let Some(fm) = data.get("frontmatter") { frontmatter = fm.clone(); }
+                if let Some(fm) = data.get("frontmatter") {
+                    crate::pdf::layout::merge_missing_frontmatter(&mut frontmatter, fm);
                 }
                 let status = if result.error.is_some() { "error" } else { "done" };
                 let page_json = serde_json::to_string(&page_for_storage(&result, &state.app_data_dir)).map_err(|e| e.to_string())?;
@@ -1022,11 +1070,6 @@ pub async fn paper_layout_import_output(
         "SELECT COUNT(*) FROM paper_layout_pages WHERE paper_id = ? AND status = 'done'",
     )
     .bind(&id).fetch_one(&state.db).await.unwrap_or(0);
-    if frontmatter.as_object().map(|o| o.is_empty()).unwrap_or(true) {
-        if let Some((json,)) = existing_front {
-            frontmatter = serde_json::from_str(&json).unwrap_or_else(|_| serde_json::json!({}));
-        }
-    }
     let error_pages: i64 = sqlx::query_scalar(
         "SELECT COUNT(*) FROM paper_layout_pages WHERE paper_id = ? AND status = 'error'",
     )

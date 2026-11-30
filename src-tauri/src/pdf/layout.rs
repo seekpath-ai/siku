@@ -15,7 +15,7 @@ use tokio_util::sync::CancellationToken;
 use crate::core::error::{Result, SikuError};
 use crate::pdf::extractor::{extract_layout_pages, LayoutLine, LayoutPage};
 
-pub const PROMPT_VERSION: &str = "layout-v9";
+pub const PROMPT_VERSION: &str = "layout-v10";
 
 fn default_complete() -> bool { false }
 
@@ -41,6 +41,21 @@ pub struct LayoutBlock {
     pub bbox: [f32; 4],
     #[serde(default)]
     pub parts: Vec<[f32; 4]>,
+    /// Page for each entry in `parts`; empty means all parts are on `page`.
+    #[serde(default)]
+    pub part_pages: Vec<u16>,
+    #[serde(default)]
+    pub merged_from: Vec<MergedBlockMember>,
+    #[serde(default)]
+    pub merged_into: Option<String>,
+    #[serde(default)]
+    pub flow_id: Option<String>,
+    #[serde(default)]
+    pub continues_from: Option<String>,
+    #[serde(default)]
+    pub continuation: Option<String>,
+    #[serde(default)]
+    pub continues_previous: bool,
     pub source_ids: Vec<String>,
     pub source_text: String,
     pub markdown: String,
@@ -54,6 +69,11 @@ pub struct LayoutBlock {
     /// Set when the user manually edits this block.
     #[serde(default)]
     pub edited: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MergedBlockMember {
+    pub block: LayoutBlock,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -202,6 +222,117 @@ fn lines_bbox(page: &LayoutPage, ids: &[String]) -> [f32; 4] {
     }
 }
 
+fn is_cjk_char(c: char) -> bool {
+    matches!(c,
+        '\u{4e00}'..='\u{9fff}' | '\u{3000}'..='\u{303f}' | '\u{ff00}'..='\u{ffef}'
+        | '\u{3400}'..='\u{4dbf}' | '\u{f900}'..='\u{faff}')
+}
+
+/// Join source lines for a layout block. Unlike a plain `join(" ")`, this
+/// removes a soft line-final hyphen when the next line starts lowercase and
+/// avoids inserting spaces at CJK seams.
+pub(crate) fn join_source_text(page: &LayoutPage, ids: &[String], newline: bool) -> String {
+    let mut out = String::new();
+    for line in ids.iter().filter_map(|id| chapter_line(page, id)) {
+        let raw = line.text.trim();
+        if raw.is_empty() { continue; }
+        if out.is_empty() {
+            out.push_str(raw);
+            continue;
+        }
+        if newline {
+            out.push('\n');
+            out.push_str(raw);
+        } else if out.ends_with('-') && raw.chars().next().is_some_and(char::is_lowercase) {
+            out.pop();
+            out.push_str(raw);
+        } else if out.chars().last().is_some_and(is_cjk_char)
+            && raw.chars().next().is_some_and(is_cjk_char)
+        {
+            out.push_str(raw);
+        } else {
+            out.push(' ');
+            out.push_str(raw);
+        }
+    }
+    out
+}
+
+/// Group source-line bboxes into visual column parts. A same-column paragraph
+/// yields one part; a paragraph crossing a column gutter yields one per
+/// column, so PDF highlight does not paint the gutter as text.
+fn column_parts(page: &LayoutPage, ids: &[String]) -> Vec<[f32; 4]> {
+    let mut groups: Vec<[f32; 4]> = Vec::new();
+    for b in ids.iter().filter_map(|id| chapter_line(page, id)).map(|l| l.bbox) {
+        let mut merged = false;
+        for g in groups.iter_mut() {
+            let overlap = (g[2].min(b[2]) - g[0].max(b[0])).max(0.0);
+            let min_width = (g[2] - g[0]).min(b[2] - b[0]).max(1.0);
+            if overlap / min_width > 0.25 {
+                g[0] = g[0].min(b[0]);
+                g[1] = g[1].min(b[1]);
+                g[2] = g[2].max(b[2]);
+                g[3] = g[3].max(b[3]);
+                merged = true;
+                break;
+            }
+        }
+        if !merged { groups.push(b); }
+    }
+    groups
+}
+
+fn auto_merge_same_page_flows(page: &LayoutPage, blocks: &mut Vec<LayoutBlock>) {
+    // Only model-declared flows are merged automatically. No geometry or
+    // lowercase heuristics are used. Cross-page/figure cases stay manual.
+    let mut groups: std::collections::BTreeMap<String, Vec<usize>> = std::collections::BTreeMap::new();
+    for (i, block) in blocks.iter().enumerate() {
+        if block.kind == "paragraph" && block.visible && block.merged_from.is_empty() {
+            if let Some(flow) = block.flow_id.as_deref().filter(|f| !f.trim().is_empty()) {
+                groups.entry(flow.to_string()).or_default().push(i);
+            }
+        }
+    }
+    let mut remove = std::collections::BTreeSet::new();
+    for indices in groups.into_values() {
+        if indices.len() < 2 { continue; }
+        // Auto-merge only contiguous paragraphs. A figure/heading between
+        // two model blocks is a manual-merge decision, not an automatic one.
+        if indices.windows(2).any(|w| w[1] != w[0] + 1) { continue; }
+        let survivor = *indices.last().unwrap();
+        let b_original = blocks[survivor].clone();
+        let mut merged = b_original.clone();
+        let mut source_ids = Vec::new();
+        let mut parts = Vec::new();
+        let mut snapshots = vec![crate::pdf::layout::MergedBlockMember { block: b_original }];
+        for &index in &indices {
+            if index != survivor {
+                // Snapshot before hiding A, otherwise unmerge would restore a
+                // hidden block with merged_into still set.
+                snapshots.push(crate::pdf::layout::MergedBlockMember { block: blocks[index].clone() });
+                blocks[index].visible = false;
+                blocks[index].merged_into = Some(merged.id.clone());
+                remove.insert(index);
+            }
+            source_ids.extend(blocks[index].source_ids.iter().cloned());
+            parts.extend(blocks[index].parts.iter().copied());
+        }
+        merged.source_ids = source_ids;
+        merged.parts = parts;
+        merged.part_pages = Vec::new();
+        merged.source_text = join_source_text(page, &merged.source_ids, false);
+        merged.markdown = merged.source_text.clone();
+        merged.merged_from = snapshots;
+        merged.visible = true;
+        merged.edited = false;
+        blocks[survivor] = merged;
+    }
+    if !remove.is_empty() {
+        let mut i = 0;
+        blocks.retain(|_| { let keep = !remove.contains(&i); i += 1; keep });
+    }
+}
+
 fn crop_asset(page_png: &Path, out_dir: &Path, id: &str, bbox: [f32; 4], width: f32, height: f32) -> Option<String> {
     let img = image::open(page_png).ok()?;
     let (w, h) = (img.width() as f32, img.height() as f32);
@@ -240,7 +371,7 @@ fn normalize_formula_markdown(md: &str) -> String {
     md.to_string()
 }
 
-fn prompt(page: &LayoutPage) -> (String, String) {
+fn prompt(page: &LayoutPage, previous_tail: Option<&str>) -> (String, String) {
     let system = "You are a PDF layout analyzer. You receive one rendered page image and \
 line-level text extracted from it. Do NOT transcribe or rewrite the text. Group lines into \
 real paragraphs/headings, classify blocks, and separate document frontmatter from body. \
@@ -257,9 +388,16 @@ Return ONLY valid JSON, no Markdown fence, no prose.";
             })
         })
         .collect();
+    let tail = previous_tail
+        .filter(|t| !t.trim().is_empty())
+        .map(|t| format!("Previous page tail (context only; do not duplicate):\n{t}\n\n"))
+        .unwrap_or_default();
     let user = format!(
-        "Page {}; page size {:.1} x {:.1} PDF points.\n\nSource lines (authoritative; each id is one visual line):\n{}\n\nReturn this JSON shape:\n{{\"page\":{},\"frontmatter\":{{\"title\":{{\"source_ids\":[],\"raw\":\"\",\"confidence\":0.0}},\"authors\":{{\"source_ids\":[],\"raw\":\"\",\"values\":[]}},\"affiliations\":{{\"source_ids\":[],\"raw\":\"\"}},\"corresponding\":{{\"source_ids\":[],\"raw\":\"\"}},\"keywords\":{{\"source_ids\":[],\"raw\":\"\",\"values\":[]}},\"venue\":{{\"source_ids\":[],\"raw\":\"\"}},\"doi\":{{\"source_ids\":[],\"raw\":\"\"}},\"dates\":{{\"source_ids\":[],\"raw\":\"\"}},\"license\":{{\"source_ids\":[],\"raw\":\"\"}}}},\"blocks\":[{{\"source_ids\":[\"p{}-l1\"],\"type\":\"heading|paragraph|list|code|table|figure|formula|caption|abstract|reference|metadata|page-header|page-footer|other\",\"field\":null,\"order\":1,\"level\":null,\"bbox\":[0,0,1000,1000],\"visible\":true,\"markdown\":null,\"confidence\":0.0,\"contained_source_ids\":[]}}]}}\n\nRules:\n- Each source id is one visual line and appears exactly once across frontmatter + blocks; group consecutive lines into real paragraphs/headings and split at paragraph, column, or heading boundaries.\n- Do not invent text. Leave markdown null except for a confident formula ($$...$$) or table (Markdown table).\n- A figure/table/formula with no extracted text may use source_ids: [] and a visual bbox.\n- Text inside figures is not body text; keep the visual block and do not emit its labels as paragraphs.\n- Code listings are type \"code\", not figure.\n- Page headers, footers, copyright lines and corresponding-author furniture are metadata/page-header/page-footer and visible=false.\n- bbox is normalized 0..1000 relative to the page.\n- order is top-to-bottom reading order; level is 1..3 for headings.\n",
-        page.page, page.width, page.height, serde_json::to_string(&lines).unwrap_or_default(), page.page, page.page
+        "Page {}; page size {:.1} x {:.1} PDF points.\n\n{}Source lines (authoritative; each id is one visual line):\n{}\n\nReturn this JSON shape:\n{{\"page\":{},\"frontmatter\":{{\"title\":{{\"source_ids\":[],\"raw\":\"\",\"confidence\":0.0}},\"authors\":{{\"source_ids\":[],\"raw\":\"\",\"values\":[]}},\"affiliations\":{{\"source_ids\":[],\"raw\":\"\"}},\"corresponding\":{{\"source_ids\":[],\"raw\":\"\"}},\"keywords\":{{\"source_ids\":[],\"raw\":\"\",\"values\":[]}},\"venue\":{{\"source_ids\":[],\"raw\":\"\"}},\"doi\":{{\"source_ids\":[],\"raw\":\"\"}},\"dates\":{{\"source_ids\":[],\"raw\":\"\"}},\"license\":{{\"source_ids\":[],\"raw\":\"\"}}}},\"blocks\":[{{\"source_ids\":[\"p{}-l1\"],\"type\":\"heading|paragraph|list|code|table|figure|formula|caption|abstract|reference|metadata|page-header|page-footer|other\",\"field\":null,\"order\":1,\"level\":null,\"bbox\":[0,0,1000,1000],\"visible\":true,\"markdown\":null,\"confidence\":0.0,\"contained_source_ids\":[],\"flow_id\":null,\"continues_from\":null,\"continuation\":null,\"continues_previous\":false}}]}}\n\nRules:\n- Each source id is one visual line and appears exactly once across frontmatter + blocks; group consecutive lines into real paragraphs/headings.
+- If one natural paragraph continues from one column to the next on the same page, put both columns' source_ids in ONE paragraph block, in reading order. Do not split merely because x changes or a column gutter is crossed.
+- flow_id is optional and only for a genuinely continued paragraph; blocks with the same flow_id are merged locally. Never give separate paragraphs the same flow_id. Do not guess a continuation from lowercase text alone.
+- If the first paragraph on this page is the continuation of the previous page's last paragraph, set continues_previous: true (or continues_from when the previous block id is visible). Use the context only to decide continuity; do not duplicate context lines as blocks.\n- Do not invent text. Leave markdown null except for a confident formula ($$...$$) or table (Markdown table).\n- A figure/table/formula with no extracted text may use source_ids: [] and a visual bbox.\n- Text inside figures is not body text; keep the visual block and do not emit its labels as paragraphs.\n- Code listings are type \"code\", not figure.\n- Page headers, footers, copyright lines and corresponding-author furniture are metadata/page-header/page-footer and visible=false.\n- bbox is normalized 0..1000 relative to the page.\n- order is top-to-bottom reading order; level is 1..3 for headings.\n",
+        page.page, page.width, page.height, tail, serde_json::to_string(&lines).unwrap_or_default(), page.page, page.page
     );
     (system.to_string(), user)
 }
@@ -721,12 +859,12 @@ fn reconcile_page(page: &LayoutPage, data: &Value, page_png: &Path, out_dir: &Pa
             if visual_only && bbox_raw.len() != 4 { continue; }
             if !visual_only && ids.is_empty() { continue; }
             used.extend(ids.iter().cloned());
-            let source_text = ids
-                .iter()
-                .filter_map(|id| chapter_line(page, id))
-                .map(|l| l.text.as_str())
-                .collect::<Vec<_>>()
-                .join(if matches!(kind, "code" | "list") { "\n" } else { " " });
+            let source_text = join_source_text(
+                page,
+                &ids,
+                matches!(kind, "code" | "list"),
+            );
+            let parts = if ids.is_empty() { vec![bbox] } else { column_parts(page, &ids) };
             let level = rb["level"].as_i64().filter(|v| (1..=3).contains(v)).map(|v| v as i32);
             let visible = rb["visible"].as_bool().unwrap_or(!matches!(kind, "metadata" | "page-header" | "page-footer"));
             let visible = visible && !matches!(kind, "metadata" | "page-header" | "page-footer");
@@ -758,7 +896,14 @@ fn reconcile_page(page: &LayoutPage, data: &Value, page_png: &Path, out_dir: &Pa
                 order: rb["order"].as_i64().unwrap_or((i + 1) as i64) as i32,
                 level,
                 bbox,
-                parts: vec![bbox],
+                parts,
+                part_pages: Vec::new(),
+                merged_from: Vec::new(),
+                merged_into: None,
+                flow_id: rb["flow_id"].as_str().filter(|s| !s.trim().is_empty()).map(str::to_string),
+                continues_from: rb["continues_from"].as_str().filter(|s| !s.trim().is_empty()).map(str::to_string),
+                continuation: rb["continuation"].as_str().filter(|s| !s.trim().is_empty()).map(str::to_string),
+                continues_previous: rb["continues_previous"].as_bool().unwrap_or(false),
                 source_ids: ids,
                 source_text,
                 markdown,
@@ -793,6 +938,13 @@ fn reconcile_page(page: &LayoutPage, data: &Value, page_png: &Path, out_dir: &Pa
                 level: None,
                 bbox: line.bbox,
                 parts: vec![line.bbox],
+                part_pages: Vec::new(),
+                merged_from: Vec::new(),
+                merged_into: None,
+                flow_id: None,
+                continues_from: None,
+                continuation: None,
+                continues_previous: false,
                 source_ids: vec![id],
                 source_text: line.text.clone(),
                 markdown: String::new(),
@@ -813,6 +965,13 @@ fn reconcile_page(page: &LayoutPage, data: &Value, page_png: &Path, out_dir: &Pa
             level: None,
             bbox: line.bbox,
             parts: vec![line.bbox],
+            part_pages: Vec::new(),
+            merged_from: Vec::new(),
+            merged_into: None,
+            flow_id: None,
+            continues_from: None,
+            continuation: None,
+            continues_previous: false,
             source_ids: vec![id],
             source_text: line.text.clone(),
             markdown: line.text.clone(),
@@ -839,6 +998,7 @@ fn reconcile_page(page: &LayoutPage, data: &Value, page_png: &Path, out_dir: &Pa
     }
     blocks.sort_by_key(|b| (b.order, b.id.clone()));
     let mut blocks = merge_adjacent_lists(blocks);
+    auto_merge_same_page_flows(page, &mut blocks);
     let has_abstract_heading = blocks
         .iter()
         .any(|b| b.kind == "heading" && normalize_label(&b.source_text) == "abstract");
@@ -975,7 +1135,11 @@ pub async fn generate_layout(
             on_page(failed, scope_done, scope_total, Value::Object(frontmatter.clone()));
             continue;
         }
-        let (system, user) = prompt(page);
+        let previous_tail = pages.iter()
+            .find(|p| p.page + 1 == page.page)
+            .map(|p| p.lines.iter().rev().take(4).map(|l| l.text.as_str()).collect::<Vec<_>>().into_iter().rev().collect::<Vec<_>>().join(" "))
+            .unwrap_or_default();
+        let (system, user) = prompt(page, Some(&previous_tail));
         let image_size = image::image_dimensions(&page_png).ok();
         let request_artifact = json!({
             "page": page.page,
@@ -1172,7 +1336,7 @@ mod tests {
         crate::pdf::renderer::render_page_png(&pdf, 0, 150.0, &png).unwrap();
         let cfg = LayoutConfig { base_url, api_key, model, dpi: 150, max_tokens: 20000, proxy: None };
         let client = reqwest::Client::builder().timeout(std::time::Duration::from_secs(900)).build().unwrap();
-        let (system, user) = prompt(page);
+        let (system, user) = prompt(page, None);
         let cancel = CancellationToken::new();
         let response = call_model(
             &client, &cfg, &png, &system, &user, 1, &cancel, &mut |_, _, _, _| {}
@@ -1203,7 +1367,11 @@ pub fn prepare_structure_input(
         std::fs::create_dir_all(&dir)?;
         let image = dir.join("page.png");
         crate::pdf::renderer::render_page_png(pdf_path, page.page - 1, 150.0, &image)?;
-        let (system, user) = prompt(page);
+        let previous_tail = all_pages.iter()
+            .find(|p| p.page + 1 == page.page)
+            .map(|p| p.lines.iter().rev().take(4).map(|l| l.text.as_str()).collect::<Vec<_>>().into_iter().rev().collect::<Vec<_>>().join(" "))
+            .unwrap_or_default();
+        let (system, user) = prompt(page, Some(&previous_tail));
         std::fs::write(
             dir.join("prompt.txt"),
             format!("=== SYSTEM PROMPT ===\n{system}\n\n=== USER PROMPT ===\n{user}\n"),

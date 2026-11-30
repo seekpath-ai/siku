@@ -121,3 +121,21 @@ pub async fn translation_cancel_batch(
     }
     Ok(())
 }
+
+/// Translate a full semantic flow while preserving `[[BLOCK:id]]` markers.
+#[tauri::command]
+#[instrument(skip(state))]
+pub async fn translation_translate_marked(
+    state: State<'_, AppState>,
+    text: String,
+    target_lang: Option<String>,
+    force: Option<bool>,
+) -> Result<String, String> {
+    crate::ai::translation::service::translate_text_marked(
+        &state.db,
+        &text,
+        target_lang.as_deref(),
+        force.unwrap_or(false),
+    )
+    .await
+}

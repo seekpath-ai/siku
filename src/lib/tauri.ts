@@ -361,6 +361,13 @@ export interface PaperLayoutBlock {
   level: number | null;
   bbox: [number, number, number, number];
   parts: [number, number, number, number][];
+  part_pages?: number[];
+  merged_from?: { block: PaperLayoutBlock }[];
+  merged_into?: string | null;
+  flow_id?: string | null;
+  continues_from?: string | null;
+  continues_previous?: boolean;
+  continuation?: string | null;
   source_ids: string[];
   source_text: string;
   markdown: string;
@@ -588,6 +595,18 @@ export async function paperLayoutGet(id: string): Promise<PaperLayout | null> {
   };
 }
 
+export async function translationTranslateMarked(
+  text: string,
+  targetLang?: string | null,
+  force = false,
+): Promise<string> {
+  return invoke<string>('translation_translate_marked', {
+    text,
+    targetLang: targetLang ?? null,
+    force,
+  });
+}
+
 export async function paperLayoutGenerate(
   id: string,
   force = false,
@@ -598,6 +617,22 @@ export async function paperLayoutGenerate(
 
 export async function paperLayoutCancel(id: string): Promise<void> {
   return invoke<void>('paper_layout_cancel', { id });
+}
+
+export async function paperLayoutMergeBlocks(
+  id: string,
+  blockIds: string[],
+  survivorId: string,
+): Promise<void> {
+  return invoke<void>('paper_layout_merge_blocks', { id, blockIds, survivorId });
+}
+
+export async function paperLayoutUnmergeBlock(id: string, survivorId: string): Promise<void> {
+  return invoke<void>('paper_layout_unmerge_block', { id, survivorId });
+}
+
+export async function paperLayoutSplitFlow(id: string, blockId: string): Promise<void> {
+  return invoke<void>('paper_layout_split_flow', { id, blockId });
 }
 
 /** Create a pet (built-in domain agent) session bound to the current context. */

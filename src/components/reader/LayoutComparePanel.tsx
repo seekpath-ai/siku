@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { Languages, Loader2, RefreshCw, Sparkles, ListTree, X } from 'lucide-react';
+import { Languages, Loader2, RefreshCw, Sparkles, ListTree, X, Layers } from 'lucide-react';
 import { convertFileSrc } from '@tauri-apps/api/core';
 import { WikiMarkdown } from '@/components/notes/WikiMarkdown';
 import type { PaperLayout, PaperLayoutBlock } from '@/lib/tauri';
@@ -35,6 +35,13 @@ interface Props {
   onUpdateBlock?: (page: number, block: PaperLayoutBlock, patch: { markdown?: string; source_text?: string; parts?: [number, number, number, number][]; bbox?: [number, number, number, number] }) => Promise<void>;
   onSaveBlockImage?: (page: number, block: PaperLayoutBlock, bytes: number[], ext: string) => Promise<void>;
   onStartRegion?: (page: number, block: PaperLayoutBlock) => void;
+  selectedBlockIds?: string[];
+  onToggleBlockSelection?: (blockId: string) => void;
+  onMergeSelected?: () => void;
+  onClearSelection?: () => void;
+  onUnmergeBlock?: (block: PaperLayoutBlock) => void;
+  onSplitFlow?: (block: PaperLayoutBlock) => void;
+  onReprocessIndex?: () => void;
 }
 
 function fmText(fm: PaperLayout['frontmatter'], key: string): string {
@@ -103,6 +110,13 @@ export function LayoutComparePanel({
   onUpdateBlock,
   onSaveBlockImage,
   onStartRegion,
+  selectedBlockIds = [],
+  onToggleBlockSelection,
+  onMergeSelected,
+  onClearSelection,
+  onUnmergeBlock,
+  onSplitFlow,
+  onReprocessIndex,
 }: Props) {
   const containerRef = useRef<HTMLDivElement>(null);
   const [editingId, setEditingId] = useState<string | null>(null);
@@ -273,12 +287,15 @@ export function LayoutComparePanel({
           </div>
         </aside>
       )}
-      <div ref={containerRef} className={`h-full min-w-0 flex-1 overflow-y-auto overflow-x-hidden py-6 text-text-primary ${immersive ? 'text-[15px] leading-[1.95]' : 'px-5 text-[13px] leading-7'}`} style={immersive ? {
+      <div ref={containerRef} onClick={(e) => { if (e.target === e.currentTarget) onClearSelection?.(); }} className={`h-full min-w-0 flex-1 overflow-y-auto overflow-x-hidden py-6 text-text-primary ${immersive ? 'text-[15px] leading-[1.95]' : 'px-5 text-[13px] leading-7'}`} style={immersive ? {
         maxWidth: readingWidth === 'standard' ? 'min(960px, 100%)' : readingWidth === 'wide' ? 'min(1200px, 100%)' : '100%',
         margin: '0 auto',
         paddingLeft: readingWidth === 'full' ? '64px' : '32px',
         paddingRight: readingWidth === 'full' ? '64px' : '32px',
       } : undefined}>
+      <div className="mb-2 rounded border border-surface-hover bg-surface/40 px-2 py-1.5 text-[10px] leading-relaxed text-text-secondary/60">
+        SemanticFlow 版式更新后，旧 RAG chunk 不会自动迁移；请点击上方“重建索引”应用新的分块。
+      </div>
       <div className="flex items-center justify-between gap-2 mb-4">
         <div className="text-[11px] text-text-secondary/50">
           {layout.model} · {layout.prompt_version} · {layout.pages.length} 页
@@ -292,6 +309,15 @@ export function LayoutComparePanel({
           >
             运行详情
           </button>
+          {onReprocessIndex && (
+            <button
+              onClick={onReprocessIndex}
+              className="inline-flex items-center gap-1 text-[11px] text-text-secondary hover:text-primary"
+              title="按 SemanticFlow 重建 RAG chunk（版式更新后需要执行）"
+            >
+              <RefreshCw size={11} />重建索引
+            </button>
+          )}
           {generating ? (
             <button
               onClick={onCancel}
@@ -400,6 +426,7 @@ export function LayoutComparePanel({
                 </button>
               </div>
             ) : page.blocks.filter((b) => b.visible && b.markdown.trim()).map((block) => {
+              const selectionIndex = selectedBlockIds.indexOf(block.id);
               const markdown = block.asset
                 ? block.markdown.split(block.asset).join(convertFileSrc(block.asset))
                 : block.markdown;
@@ -420,10 +447,31 @@ export function LayoutComparePanel({
                   data-layout-block={block.id}
                   className={`group relative min-w-0 max-w-full rounded-md px-2 py-1 -mx-2 cursor-pointer transition-colors ${
                     active ? 'bg-primary/15 ring-1 ring-primary/50' : 'hover:bg-surface-hover/30'
-                  } ${regionTargetId === block.id ? 'ring-2 ring-dashed ring-amber-400/80' : ''}`}
-                  onClick={() => onBlockClick(block, page.width, page.height)}
+                  } ${selectionIndex >= 0 ? 'ring-2 ring-amber-400/90 bg-amber-400/5' : ''} ${regionTargetId === block.id ? 'ring-2 ring-dashed ring-amber-400/80' : ''}`}
+                  onMouseDown={(e) => {
+                    if ((e.ctrlKey || e.metaKey) && block.type === 'paragraph' && onToggleBlockSelection) e.preventDefault();
+                  }}
+                  onClick={(e) => {
+                    if ((e.ctrlKey || e.metaKey) && block.type === 'paragraph' && onToggleBlockSelection) {
+                      e.preventDefault();
+                      e.stopPropagation();
+                      onToggleBlockSelection(block.id);
+                      return;
+                    }
+                    onBlockClick(block, page.width, page.height);
+                  }}
                   title={`${block.type} · page ${page.page}`}
                 >
+                  {selectionIndex >= 0 && (
+                    <span className="absolute -left-1 -top-1 z-20 flex h-4 w-4 items-center justify-center rounded-full bg-amber-500 text-[9px] font-bold text-black shadow">
+                      {selectionIndex + 1}
+                    </span>
+                  )}
+                  {!!block.merged_from?.length && (
+                    <span className="mb-1 inline-flex items-center gap-1 rounded bg-amber-400/10 px-1.5 py-0.5 text-[9px] text-amber-400/90">
+                      <Layers size={9} /> 合并块
+                    </span>
+                  )}
                   <div className="absolute right-1 top-1 z-10 flex items-center gap-1 opacity-0 transition-opacity group-hover:opacity-100 focus-within:opacity-100">
                     <button
                       onClick={(e) => {
@@ -444,6 +492,26 @@ export function LayoutComparePanel({
                     >
                       编辑
                     </button>
+                    {!!block.merged_from?.length && onUnmergeBlock && (
+                      <button
+                        onClick={(e) => { e.stopPropagation(); onUnmergeBlock(block); }}
+                        className="rounded border border-surface-hover bg-surface/95 px-1.5 py-0.5 text-[10px] text-text-secondary shadow-sm hover:text-amber-400"
+                        title="恢复合并前的两个段落"
+                      >
+                        取消合并
+                      </button>
+                    )}
+                    {!block.merged_from?.length
+                      && (block.flow_id || block.continues_previous || block.continues_from)
+                      && onSplitFlow && (
+                      <button
+                        onClick={(e) => { e.stopPropagation(); onSplitFlow(block); }}
+                        className="rounded border border-surface-hover bg-surface/95 px-1.5 py-0.5 text-[10px] text-text-secondary shadow-sm hover:text-amber-400"
+                        title="将当前块从自动语义段中拆出"
+                      >
+                        拆分语义段
+                      </button>
+                    )}
                     <button
                       onClick={(e) => { e.stopPropagation(); onStartRegion?.(page.page, block); }}
                       className="rounded border border-surface-hover bg-surface/95 px-1.5 py-0.5 text-[10px] text-text-secondary shadow-sm hover:text-primary"
@@ -527,6 +595,19 @@ export function LayoutComparePanel({
         ))}
       </div>
 
+      {selectedBlockIds.length > 0 && (
+        <div className="sticky bottom-0 z-30 mt-4 flex items-center gap-2 rounded-lg border border-amber-400/30 bg-surface/95 px-3 py-2 text-[11px] text-text-secondary shadow-lg">
+          <span className="flex-1">已选 {selectedBlockIds.length} 个段落</span>
+          <button
+            onClick={onMergeSelected}
+            disabled={selectedBlockIds.length !== 2}
+            className="inline-flex items-center gap-1 rounded bg-amber-500 px-2 py-1 text-[10px] font-medium text-black disabled:opacity-40"
+          >
+            <Layers size={11} /> 合并 Markdown 块
+          </button>
+          <button onClick={onClearSelection} className="rounded border border-surface-hover px-2 py-1 text-[10px]">取消</button>
+        </div>
+      )}
       {generating && (
         <div className="sticky bottom-0 mt-4 flex items-center gap-2 rounded-lg bg-surface/95 border border-surface-hover px-3 py-2 text-[11px] text-text-secondary">
           <Loader2 size={13} className="animate-spin" /> 正在生成 AI 版式…

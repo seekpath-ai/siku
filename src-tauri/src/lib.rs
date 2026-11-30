@@ -889,6 +889,9 @@ pub fn run() {
             commands::layout::paper_layout_recrop_block,
             commands::layout::paper_layout_save_block_image,
             commands::layout::paper_layout_generate,
+            commands::layout::paper_layout_merge_blocks,
+            commands::layout::paper_layout_unmerge_block,
+            commands::layout::paper_layout_split_flow,
             commands::layout::paper_layout_cancel,
             commands::library::paper_enrich_metadata,
             // AI 表格列
@@ -1089,6 +1092,7 @@ pub fn run() {
             commands::tasks::task_stop,
             // Translation
             commands::translation::translate_text,
+            commands::translation::translation_translate_marked,
             commands::translation::translate_text_stream,
             commands::translation::translation_clear_cache,
             commands::translation::translation_lookup_cached,

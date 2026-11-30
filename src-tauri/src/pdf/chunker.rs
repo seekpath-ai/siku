@@ -487,6 +487,7 @@ pub fn chunk_pages(pages: &[PageText], config: &ChunkConfig) -> Vec<ChunkData> {
     struct ParaInfo {
         text: String,
         page: u16,
+        page_end: u16,
         section: Option<String>,
         section_path: Option<String>,
         block_type: BlockType,
@@ -506,6 +507,7 @@ pub fn chunk_pages(pages: &[PageText], config: &ChunkConfig) -> Vec<ChunkData> {
                 paragraphs.push(ParaInfo {
                     text: para,
                     page: page_text.page,
+                    page_end: page_text.page_end.unwrap_or(page_text.page),
                     section: Some(sec),
                     section_path: Some(
                         heading_stack.iter().map(|(_, t)| t.as_str()).collect::<Vec<_>>().join(" > "),
@@ -516,6 +518,7 @@ pub fn chunk_pages(pages: &[PageText], config: &ChunkConfig) -> Vec<ChunkData> {
                 paragraphs.push(ParaInfo {
                     text: para.clone(),
                     page: page_text.page,
+                    page_end: page_text.page_end.unwrap_or(page_text.page),
                     section: heading_stack.last().map(|(_, t)| t.clone()),
                     section_path: if heading_stack.is_empty() {
                         None
@@ -542,6 +545,7 @@ pub fn chunk_pages(pages: &[PageText], config: &ChunkConfig) -> Vec<ChunkData> {
     struct Piece {
         text: String,
         page: u16,
+        page_end: u16,
         section: Option<String>,
         section_path: Option<String>,
         block_type: BlockType,
@@ -554,6 +558,7 @@ pub fn chunk_pages(pages: &[PageText], config: &ChunkConfig) -> Vec<ChunkData> {
             pieces.push(Piece {
                 text: para.text.clone(),
                 page: para.page,
+                page_end: para.page_end,
                 section: para.section.clone(),
                 section_path: para.section_path.clone(),
                 block_type: para.block_type,
@@ -569,6 +574,7 @@ pub fn chunk_pages(pages: &[PageText], config: &ChunkConfig) -> Vec<ChunkData> {
                 pieces.push(Piece {
                     text: std::mem::take(&mut current),
                     page: para.page,
+                    page_end: para.page_end,
                     section: para.section.clone(),
                     section_path: para.section_path.clone(),
                     block_type: para.block_type,
@@ -586,6 +592,7 @@ pub fn chunk_pages(pages: &[PageText], config: &ChunkConfig) -> Vec<ChunkData> {
             pieces.push(Piece {
                 text: current,
                 page: para.page,
+                page_end: para.page_end,
                 section: para.section.clone(),
                 section_path: para.section_path.clone(),
                 block_type: para.block_type,
@@ -603,7 +610,7 @@ pub fn chunk_pages(pages: &[PageText], config: &ChunkConfig) -> Vec<ChunkData> {
     while i < pieces.len() {
         let mut chunk_text = String::new();
         let page_start = pieces[i].page;
-        let mut page_end = pieces[i].page;
+        let mut page_end = pieces[i].page_end;
         let mut token_count = 0usize;
         let mut chunk_section: Option<String> = None;
         let mut chunk_path: Option<String> = None;
@@ -632,7 +639,7 @@ pub fn chunk_pages(pages: &[PageText], config: &ChunkConfig) -> Vec<ChunkData> {
             }
             chunk_text.push_str(&pieces[j].text);
             token_count += piece_tokens;
-            page_end = pieces[j].page;
+            page_end = pieces[j].page_end;
             j += 1;
         }
 
@@ -762,7 +769,8 @@ mod tests {
     #[test]
     fn test_chunk_pages_small() {
         let pages = vec![PageText {
-            page: 1,
+            page_end: None,
+                page: 1,
             text: "Short text.".to_string(),
         }];
         let config = ChunkConfig::default();
@@ -784,7 +792,8 @@ mod tests {
         // into sentence-sized pieces and produce multiple chunks.
         let sentences: Vec<String> = (0..500).map(|n| format!("Sentence number {n} here.")).collect();
         let pages = vec![PageText {
-            page: 1,
+            page_end: None,
+                page: 1,
             text: sentences.join(" "),
         }];
         let chunks = chunk_pages(&pages, &ChunkConfig::default());
@@ -802,7 +811,8 @@ mod tests {
         // every sentence past the token budget. Every sentence must survive.
         let sentences: Vec<String> = (0..200).map(|n| format!("Unique sentence {n} ends here.")).collect();
         let pages = vec![PageText {
-            page: 1,
+            page_end: None,
+                page: 1,
             text: sentences.join(" "),
         }];
         let chunks = chunk_pages(&pages, &ChunkConfig::default());
@@ -923,7 +933,8 @@ mod tests {
         // not make the rest of a paper unreachable (the old behaviour truncated
         // pagination at the boundary).
         let pages = vec![PageText {
-            page: 1,
+            page_end: None,
+                page: 1,
             text: format!(
                 "{}\n\n5. Conclusion\n\nWe conclude that the system works.\n\nReferences\n\n[1] Smith, J. 2020. A paper about things.\n\n[2] Doe, A. 2021. Another paper.",
                 "A long body paragraph about the system and its evaluation. ".repeat(60)

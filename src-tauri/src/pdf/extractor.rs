@@ -10,6 +10,8 @@ pub const PDF_EXTRACT_VERSION: u32 = 1;
 #[derive(Debug, Clone)]
 pub struct PageText {
     pub page: u16,
+    /// Last page represented by this text. None means `page`.
+    pub page_end: Option<u16>,
     pub text: String,
 }
 
@@ -187,7 +189,7 @@ fn text_from_sources(pages: &[PageLineSource]) -> Vec<PageText> {
             .collect::<Vec<_>>()
             .join("\n\n");
         let text = text.trim().to_string();
-        (!text.is_empty()).then_some(PageText { page: page.page, text })
+        (!text.is_empty()).then_some(PageText { page: page.page, page_end: None, text })
     }).collect()
 }
 

@@ -19,6 +19,7 @@ import { LayoutComparePanel } from '@/components/reader/LayoutComparePanel';
 import { LayoutRunSidebar } from '@/components/reader/LayoutRunSidebar';
 import { TranslateScopeDialog, type TranslationScope } from '@/components/reader/TranslateScopeDialog';
 import { LayoutGenerateScopeDialog } from '@/components/reader/LayoutGenerateScopeDialog';
+import { MergeBlocksDialog } from '@/components/reader/MergeBlocksDialog';
 import { TextTranslateScopeDialog } from '@/components/reader/TextTranslateScopeDialog';
 import type { StructureOverlayRegion } from '@/components/reader/StructureOverlay';
 import { PdfOutline } from '@/components/reader/PdfOutline';
@@ -42,10 +43,11 @@ import { useTranslationStore } from '@/stores/translationStore';
 import { useLayoutOpenStore, useTaskCenterStore } from '@/stores/taskCenterStore';
 import {
   readPdfBytes, annotationUpdateTranslation, paperRecordRead,
-  exportPdf, openPaperInSystem, paperGetParagraphs,
+  exportPdf, openPaperInSystem, paperGetParagraphs, paperReprocessIndex,
   paperLayoutGet, paperLayoutGenerate, paperLayoutCancel,
+  paperLayoutMergeBlocks, paperLayoutUnmergeBlock, paperLayoutSplitFlow,
   paperLayoutUpdateBlock, paperLayoutRecropBlock, paperLayoutSaveBlockImage,
-  translateText, translationLookupCached, translationTranslateBatch, translationCancelBatch,
+  translateText, translationTranslateMarked, translationLookupCached, translationTranslateBatch, translationCancelBatch,
   type TranslationBatchEvent,
 } from '@/lib/tauri';
 import { listen } from '@/lib/events';
@@ -55,6 +57,111 @@ import { DRAWING_COLORS, DEFAULT_PEN_COLOR, DEFAULT_HIGHLIGHTER_COLOR } from '@/
 
 type ZoomMode = 'fit-width' | 'fit-page' | 'actual' | 'custom';
 type LeftSidebarMode = 'outline' | 'thumbnails' | null;
+
+function blockPartEntries(block: PaperLayoutBlock): { page: number; bbox: [number, number, number, number] }[] {
+  const parts = block.parts.length ? block.parts : [block.bbox];
+  const pages = block.part_pages && block.part_pages.length === parts.length
+    ? block.part_pages
+    : parts.map(() => block.page);
+  return parts.map((bbox, i) => ({ page: pages[i], bbox }));
+}
+
+interface LayoutFlowView {
+  id: string;
+  blocks: PaperLayoutBlock[];
+  sourceText: string;
+}
+
+interface LayoutTranslationItem {
+  id: string;
+  text: string;
+  blocks?: PaperLayoutBlock[];
+}
+
+function translationRequestText(item: LayoutTranslationItem): string {
+  if (!item.blocks || item.blocks.length <= 1) return item.text;
+  return item.blocks.map((b) => `[[BLOCK:${b.id}]]\n${b.source_text.trim()}`).join('\n\n');
+}
+
+function splitFlowTranslation(content: string, blocks: PaperLayoutBlock[]): Record<string, string> {
+  const segments: Record<string, string> = {};
+  if (blocks.length <= 1) {
+    if (blocks[0]) segments[blocks[0].id] = content.trim();
+    return segments;
+  }
+  const ids = new Set(blocks.map((b) => b.id));
+  const re = /\[\[BLOCK:([^\]]+)\]\]\s*([\s\S]*?)(?=\[\[BLOCK:|$)/g;
+  let match: RegExpExecArray | null;
+  while ((match = re.exec(content)) !== null) {
+    if (ids.has(match[1])) segments[match[1]] = match[2].trim();
+  }
+  return segments;
+}
+
+function joinFlowText(parts: string[]): string {
+  let out = '';
+  for (const rawPart of parts) {
+    const part = rawPart.trim();
+    if (!part) continue;
+    if (!out) { out = part; continue; }
+    if (out.endsWith('-') && /^[a-z]/.test(part)) {
+      out = out.slice(0, -1) + part;
+    } else {
+      out += `\n\n${part}`;
+    }
+  }
+  return out;
+}
+
+function buildLayoutFlows(layout: PaperLayout | null): LayoutFlowView[] {
+  if (!layout) return [];
+  const blocks = layout.pages
+    .flatMap((page) => page.blocks)
+    .filter((b) => b.visible && b.source_text.trim() && (b.type === 'paragraph' || b.type === 'abstract'))
+    .sort((a, b) => a.page - b.page || a.order - b.order);
+  if (blocks.length === 0) return [];
+  const parent = new Map<string, string>();
+  const find = (id: string): string => {
+    let p = parent.get(id) ?? id;
+    if (p !== id) { p = find(p); parent.set(id, p); }
+    return p;
+  };
+  const union = (a: string, b: string) => {
+    const ra = find(a);
+    const rb = find(b);
+    if (ra !== rb) parent.set(rb, ra);
+  };
+  for (const b of blocks) parent.set(b.id, b.id);
+  const byId = new Map(blocks.map((b) => [b.id, b]));
+  const byPage = new Map<number, PaperLayoutBlock[]>();
+  for (const b of blocks) {
+    const list = byPage.get(b.page) ?? [];
+    list.push(b);
+    byPage.set(b.page, list);
+  }
+  for (const b of blocks) {
+    if (b.flow_id?.trim()) {
+      for (const other of blocks) if (other.flow_id === b.flow_id) union(b.id, other.id);
+    }
+    if (b.continues_from && byId.has(b.continues_from)) union(b.id, b.continues_from);
+    if (b.continues_previous) {
+      const prev = byPage.get(b.page - 1)?.at(-1);
+      if (prev) union(b.id, prev.id);
+    }
+  }
+  const grouped = new Map<string, PaperLayoutBlock[]>();
+  for (const b of blocks) {
+    const root = find(b.id);
+    const list = grouped.get(root) ?? [];
+    list.push(b);
+    grouped.set(root, list);
+  }
+  return [...grouped.values()].map((list) => ({
+    id: `flow:${list[0].id}`,
+    blocks: list.sort((a, b) => a.page - b.page || a.order - b.order),
+    sourceText: joinFlowText(list.map((b) => b.source_text)),
+  }));
+}
 type ReadingWidth = 'standard' | 'wide' | 'full';
 
 function loadReadingWidth(): ReadingWidth {
@@ -78,7 +185,7 @@ function layoutTranslationItemsFor(
   skipAppendix: boolean,
   currentPage: number,
   selectedSectionIds: string[] = [],
-): { id: string; text: string }[] {
+): LayoutTranslationItem[] {
   if (!layout) return [];
   const skipTypes = new Set(['code', 'formula', 'metadata', 'page-header', 'page-footer']);
   const refsRe = /^(references|bibliography|works cited|参考文献)(?:\s|$)/i;
@@ -100,8 +207,9 @@ function layoutTranslationItemsFor(
   const selectedSections = new Set(selectedSectionIds);
   let inReferences = false;
   let inAppendix = false;
-  const items: { id: string; text: string }[] = [];
-  for (const b of ordered) {
+  const included = new Set<string>();
+  for (let index = 0; index < ordered.length; index++) {
+    const b = ordered[index];
     if (b.type === 'heading' || b.type === 'abstract') {
       const label = (b.source_text || b.markdown).replace(/^#+\s*/, '').trim();
       if (refsRe.test(label)) { inReferences = true; inAppendix = false; }
@@ -109,7 +217,7 @@ function layoutTranslationItemsFor(
     }
     if (scope === 'current' && b.page !== currentPage) continue;
     if (scope === 'sections') {
-      const sectionId = sectionForIndex.get(ordered.indexOf(b));
+      const sectionId = sectionForIndex.get(index);
       if (sectionId && !selectedSections.has(sectionId)) continue;
     }
     if (scope === 'body' && (inReferences || inAppendix || b.type === 'reference')) continue;
@@ -117,7 +225,27 @@ function layoutTranslationItemsFor(
       if (skipReferences && (inReferences || b.type === 'reference')) continue;
       if (skipAppendix && inAppendix) continue;
     }
-    items.push({ id: b.id, text: b.source_text });
+    included.add(b.id);
+  }
+
+  const flows = buildLayoutFlows(layout);
+  const flowForBlock = new Map<string, LayoutFlowView>();
+  for (const flow of flows) for (const block of flow.blocks) flowForBlock.set(block.id, flow);
+  const usedFlows = new Set<string>();
+  const items: LayoutTranslationItem[] = [];
+  for (const b of ordered) {
+    if (!included.has(b.id)) continue;
+    const flow = flowForBlock.get(b.id);
+    if (flow) {
+      if (usedFlows.has(flow.id)) continue;
+      usedFlows.add(flow.id);
+      // Scope inclusion is decided by the first included member; the item then
+      // carries the whole semantic flow so a page/section boundary cannot
+      // split a sentence into two translation requests.
+      items.push({ id: `flow:${flow.id}`, text: flow.sourceText, blocks: flow.blocks });
+    } else {
+      items.push({ id: b.id, text: b.source_text, blocks: [b] });
+    }
   }
   const title = layout.frontmatter.title?.raw?.trim();
   if (title && scope !== 'current') items.unshift({ id: '__title__', text: title });
@@ -203,6 +331,10 @@ function ReaderView({ paperId }: { paperId: string }) {
   const [layoutCancelling, setLayoutCancelling] = useState(false);
   const [layoutRunOpen, setLayoutRunOpen] = useState(false);
   const [activeLayoutBlockId, setActiveLayoutBlockId] = useState<string | null>(null);
+  const [selectedBlockIds, setSelectedBlockIds] = useState<string[]>([]);
+  const [mergeDialogOpen, setMergeDialogOpen] = useState(false);
+  const [mergeBusy, setMergeBusy] = useState(false);
+  const [mergeError, setMergeError] = useState<string | null>(null);
   const layoutCacheReq = useRef(0);
   const layoutHighlightTimer = useRef<number | undefined>(undefined);
   // ── 对照面板全文翻译 ──
@@ -442,6 +574,8 @@ function ReaderView({ paperId }: { paperId: string }) {
   // mode's anchor/overlay so an orange HTML paragraph box cannot sit next to a
   // blue Markdown block box.
   useEffect(() => {
+    setSelectedBlockIds([]);
+    setMergeDialogOpen(false);
     setHighlightTarget(null);
     if (compareView === 'layout') {
       setActiveParagraph(null);
@@ -660,22 +794,164 @@ function ReaderView({ paperId }: { paperId: string }) {
     }
   }, [paperId]);
 
-  const handleLayoutBlockClick = useCallback((block: PaperLayoutBlock, width: number, height: number) => {
+  const handleLayoutBlockClick = useCallback((block: PaperLayoutBlock, _width: number, _height: number) => {
     setActiveLayoutBlockId(block.id);
-    const rects = (block.parts.length ? block.parts : [block.bbox]).map(([x0, y0, x1, y1]) => ({
-      xRatio: (x0 + x1) / 2 / width,
-      yRatio: 1 - (y0 + y1) / 2 / height,
-      widthRatio: (x1 - x0) / width,
-      heightRatio: (y1 - y0) / height,
-    }));
-    const paint = () => setHighlightTarget([{ pageIndex: block.page, rects }]);
+    const entries = new Map<number, { xRatio: number; yRatio: number; widthRatio: number; heightRatio: number }[]>();
+    for (const part of blockPartEntries(block)) {
+      const page = layout?.pages.find((p) => p.page === part.page);
+      if (!page) continue;
+      const [x0, y0, x1, y1] = part.bbox;
+      const rects = entries.get(part.page) ?? [];
+      rects.push({
+        xRatio: (x0 + x1) / 2 / page.width,
+        yRatio: 1 - (y0 + y1) / 2 / page.height,
+        widthRatio: (x1 - x0) / page.width,
+        heightRatio: (y1 - y0) / page.height,
+      });
+      entries.set(part.page, rects);
+    }
+    const target = [...entries.entries()]
+      .sort(([a], [b]) => (a === block.page ? -1 : b === block.page ? 1 : 0))
+      .map(([pageIndex, rects]) => ({ pageIndex, rects }));
+    const paint = () => setHighlightTarget(target);
     paint();
     pdfViewerRef.current?.scrollToAnchor(block.page, Math.max(...block.bbox.slice(1)), { align: 'center' });
     if (layoutHighlightTimer.current !== undefined) window.clearTimeout(layoutHighlightTimer.current);
     // The target page may still be mounting/rendering when the first paint is
     // requested; re-apply once after the scroll settles.
     layoutHighlightTimer.current = window.setTimeout(paint, 220);
+  }, [layout]);
+
+  const layoutFlows = useMemo(() => buildLayoutFlows(layout), [layout]);
+
+  const applyFlowTranslation = useCallback((item: LayoutTranslationItem, content: string) => {
+    setLayoutTranslations((prev) => {
+      const next = { ...prev };
+      if (!item.blocks || item.blocks.length <= 1) {
+        if (item.blocks?.[0]) next[item.blocks[0].id] = content;
+        else next[item.id] = content;
+        return next;
+      }
+      for (const block of item.blocks) delete next[block.id];
+      const segments = splitFlowTranslation(content, item.blocks);
+      if (item.blocks.every((b) => segments[b.id])) {
+        for (const block of item.blocks) next[block.id] = segments[block.id];
+      } else {
+        next[item.blocks[0].id] = content;
+      }
+      return next;
+    });
   }, []);
+
+  const flowItemKnown = useCallback((item: LayoutTranslationItem, known: Record<string, string>) => {
+    if (item.blocks && item.blocks.length > 0) return item.blocks.every((b) => known[b.id] != null);
+    return known[item.id] != null;
+  }, []);
+
+  const selectedLayoutBlocks = useMemo(() => {
+    if (!layout || selectedBlockIds.length === 0) return [];
+    const all = layout.pages.flatMap((page) => page.blocks);
+    return selectedBlockIds
+      .map((id) => all.find((b) => b.id === id))
+      .filter((b): b is PaperLayoutBlock => !!b)
+      .sort((a, b) => a.page - b.page || a.order - b.order)
+      .slice(0, 2);
+  }, [layout, selectedBlockIds]);
+
+  const toggleBlockSelection = useCallback((blockId: string) => {
+    setMergeError(null);
+    setSelectedBlockIds((prev) => {
+      if (prev.includes(blockId)) return prev.filter((id) => id !== blockId);
+      if (prev.length >= 2) return prev;
+      return [...prev, blockId];
+    });
+  }, []);
+
+  const clearBlockSelection = useCallback(() => {
+    setSelectedBlockIds([]);
+    setMergeDialogOpen(false);
+    setMergeError(null);
+  }, []);
+
+  useEffect(() => {
+    if (selectedBlockIds.length === 0) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') clearBlockSelection();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [selectedBlockIds.length, clearBlockSelection]);
+
+  const handleConfirmMerge = useCallback(async () => {
+    if (selectedLayoutBlocks.length !== 2) return;
+    const survivor = selectedLayoutBlocks[1];
+    setMergeBusy(true);
+    setMergeError(null);
+    try {
+      await paperLayoutMergeBlocks(paperId, selectedLayoutBlocks.map((b) => b.id), survivor.id);
+      const next = await paperLayoutGet(paperId);
+      if (!next) throw new Error('合并后无法读取布局');
+      setLayout(next);
+      setLayoutTranslations((prev) => {
+        const out = { ...prev };
+        for (const block of selectedLayoutBlocks) delete out[block.id];
+        return out;
+      });
+      setSelectedBlockIds([]);
+      setMergeDialogOpen(false);
+      setActiveLayoutBlockId(survivor.id);
+    } catch (e) {
+      setMergeError(String(e).replace(/^Error:\s*/, ''));
+    } finally {
+      setMergeBusy(false);
+    }
+  }, [paperId, selectedLayoutBlocks]);
+
+  const handleUnmergeBlock = useCallback(async (block: PaperLayoutBlock) => {
+    const ok = await confirm('取消合并后会恢复为两个独立段落。是否继续？', '取消合并');
+    if (!ok) return;
+    try {
+      await paperLayoutUnmergeBlock(paperId, block.id);
+      const next = await paperLayoutGet(paperId);
+      if (!next) throw new Error('取消合并后无法读取布局');
+      setLayout(next);
+      setLayoutTranslations((prev) => {
+        const out = { ...prev };
+        delete out[block.id];
+        return out;
+      });
+      setActiveLayoutBlockId(null);
+    } catch (e) {
+      await alert(String(e).replace(/^Error:\s*/, ''), { title: '取消合并', kind: 'error' });
+    }
+  }, [paperId, confirm]);
+
+  const handleSplitFlow = useCallback(async (block: PaperLayoutBlock) => {
+    const ok = await confirm('将当前块从自动语义段中拆出？译文的整段分组会随之失效。', '拆分语义段');
+    if (!ok) return;
+    const members = layoutFlows.find((f) => f.blocks.some((b) => b.id === block.id))?.blocks ?? [block];
+    try {
+      await paperLayoutSplitFlow(paperId, block.id);
+      const next = await paperLayoutGet(paperId);
+      if (next) setLayout(next);
+      setLayoutTranslations((prev) => {
+        const out = { ...prev };
+        for (const b of members) delete out[b.id];
+        return out;
+      });
+    } catch (e) {
+      await alert(String(e).replace(/^Error:\s*/, ''), { title: '拆分语义段', kind: 'error' });
+    }
+  }, [paperId, confirm, layoutFlows]);
+
+  const handleReprocessIndex = useCallback(async () => {
+    try {
+      const result = await paperReprocessIndex(paperId);
+      await alert(`已重建索引：${result.chunks} 个 chunk，${result.figures} 个图表。`, { title: '重建索引', kind: 'success' });
+    } catch (e) {
+      await alert(String(e).replace(/^Error:\s*/, ''), { title: '重建索引', kind: 'error' });
+    }
+  }, [paperId]);
 
   const handleLayoutFieldClick = useCallback((
     _field: string,
@@ -804,17 +1080,27 @@ function ReaderView({ paperId }: { paperId: string }) {
   }, [compareParagraphs, handleTranslateAll]);
 
   const layoutTranslationItems = useMemo(() => {
-    if (!layout) return [] as { id: string; text: string }[];
-    const skip = new Set(['code', 'formula', 'metadata', 'page-header', 'page-footer']);
-    const items = layout.pages.flatMap((page) =>
-      page.blocks
-        .filter((b) => b.visible && !skip.has(b.type) && b.source_text.trim().length > 0)
-        .map((b) => ({ id: b.id, text: b.source_text })),
-    );
+    if (!layout) return [] as LayoutTranslationItem[];
+    const skipped = new Set(['code', 'formula', 'metadata', 'page-header', 'page-footer']);
+    const items: LayoutTranslationItem[] = layoutFlows
+      .filter((flow) => flow.sourceText.trim().length > 0)
+      .map((flow) => ({
+        id: `flow:${flow.id}`,
+        text: flow.sourceText,
+        blocks: flow.blocks,
+      }));
+    const flowIds = new Set(layoutFlows.flatMap((flow) => flow.blocks.map((b) => b.id)));
+    for (const page of layout.pages) {
+      for (const block of page.blocks) {
+        if (!block.visible || skipped.has(block.type) || !block.source_text.trim()) continue;
+        if (flowIds.has(block.id)) continue;
+        items.push({ id: block.id, text: block.source_text, blocks: [block] });
+      }
+    }
     const title = layout.frontmatter.title?.raw?.trim();
     if (title) items.unshift({ id: '__title__', text: title });
     return items;
-  }, [layout]);
+  }, [layout, layoutFlows]);
 
   const translationSections = useMemo(() => getLayoutSections(layout), [layout]);
   const translationCountFor = useCallback((scope: TranslationScope, skipReferences: boolean, skipAppendix: boolean, selectedSections: string[] = []) => (
@@ -826,22 +1112,20 @@ function ReaderView({ paperId }: { paperId: string }) {
     if (panel !== 'compare' || compareView !== 'layout' || transMode === 'orig' || layoutTranslationItems.length === 0) return;
     let stale = false;
     translationLookupCached(
-      layoutTranslationItems.map((item) => item.text),
+      layoutTranslationItems.map((item) => translationRequestText(item)),
       translateTargetLang,
     )
       .then((cached) => {
         if (stale) return;
-        const next: Record<string, string> = {};
         cached.forEach((t, i) => {
-          if (t != null) next[layoutTranslationItems[i].id] = t;
+          if (t != null) applyFlowTranslation(layoutTranslationItems[i], t);
         });
-        setLayoutTranslations((prev) => ({ ...prev, ...next }));
       })
       .catch(() => {});
     return () => { stale = true; };
-  }, [panel, compareView, transMode, translateTargetLang, layoutTranslationItems]);
+  }, [panel, compareView, transMode, translateTargetLang, layoutTranslationItems, applyFlowTranslation]);
 
-  const handleTranslateLayout = async (itemsArg?: { id: string; text: string }[]) => {
+  const handleTranslateLayout = async (itemsArg?: LayoutTranslationItem[]) => {
     if (!layout) return;
     if (transRunning) {
       void translationCancelBatch(layoutTransRequestId);
@@ -850,24 +1134,23 @@ function ReaderView({ paperId }: { paperId: string }) {
     const items = itemsArg ?? layoutTranslationItems;
     if (items.length === 0) return;
     let known = layoutTranslations;
-    const missingNow = items.filter((item) => known[item.id] == null);
+    const missingNow = items.filter((item) => !flowItemKnown(item, known));
     if (missingNow.length === 0) {
       if (transMode === 'orig') setTransMode('bilingual');
       return;
     }
-    const cached = await translationLookupCached(items.map((item) => item.text), translateTargetLang).catch(() => []);
+    const cached = await translationLookupCached(items.map((item) => translationRequestText(item)), translateTargetLang).catch(() => []);
     if (cached.some((v) => v != null)) {
-      const next: Record<string, string> = { ...known };
-      cached.forEach((t, i) => { if (t != null) next[items[i].id] = t; });
-      setLayoutTranslations(next);
-      known = next;
+      cached.forEach((t, i) => { if (t != null) applyFlowTranslation(items[i], t); });
+      // Re-read state after the async cache write settles is not needed for
+      // starting the batch; the event handler fills any still-missing items.
     }
-    const missing = items.filter((item) => known[item.id] == null);
+    const missing = items.filter((item) => !flowItemKnown(item, known));
     if (missing.length === 0) {
       if (transMode === 'orig') setTransMode('bilingual');
       return;
     }
-    const texts = items.map((item) => item.text);
+    const texts = items.map((item) => translationRequestText(item));
     setTransRunning(true);
     setLayoutTransErrors({});
     setTransProgress({ done: items.length - missing.length, total: items.length });
@@ -878,9 +1161,10 @@ function ReaderView({ paperId }: { paperId: string }) {
         const item = items[e.index];
         if (!item) return;
         if (e.type === 'item') {
-          setLayoutTranslations((prev) => ({ ...prev, [item.id]: e.content ?? '' }));
+          applyFlowTranslation(item, e.content ?? '');
         } else {
-          setLayoutTransErrors((prev) => ({ ...prev, [item.id]: e.content ?? '翻译失败' }));
+          const errorId = item.blocks?.[0]?.id ?? item.id;
+          setLayoutTransErrors((prev) => ({ ...prev, [errorId]: e.content ?? '翻译失败' }));
         }
         setTransProgress((p) => (p ? { ...p, done: p.done + 1 } : p));
       } else if (e.type === 'done') {
@@ -939,22 +1223,57 @@ function ReaderView({ paperId }: { paperId: string }) {
 
   const handleTranslateLayoutBlock = async (block: PaperLayoutBlock, force: boolean) => {
     if (layoutBlockTranslating[block.id] || !block.source_text.trim()) return;
-    setLayoutBlockTranslating((prev) => ({ ...prev, [block.id]: true }));
+    const flow = layoutFlows.find((f) => f.blocks.some((b) => b.id === block.id));
+    const members = flow?.blocks ?? [block];
+    const ids = members.map((b) => b.id);
+    setLayoutBlockTranslating((prev) => {
+      const next = { ...prev };
+      for (const id of ids) next[id] = true;
+      return next;
+    });
     setLayoutTransErrors((prev) => {
       const next = { ...prev };
-      delete next[block.id];
+      for (const id of ids) delete next[id];
       return next;
     });
     try {
-      const text = await translateText(block.source_text, null, translateTargetLang, force);
-      setLayoutTranslations((prev) => ({ ...prev, [block.id]: text }));
+      if (members.length === 1) {
+        const text = await translateText(block.source_text, null, translateTargetLang, force);
+        setLayoutTranslations((prev) => ({ ...prev, [block.id]: text }));
+      } else {
+        // One translation request for the full semantic flow. Markers let us
+        // place each segment back under its physical Markdown block.
+        const marked = members
+          .map((b) => `[[BLOCK:${b.id}]]\n${b.source_text.trim()}`)
+          .join('\n\n');
+        const translated = await translationTranslateMarked(marked, translateTargetLang, force);
+        const segments: Record<string, string> = {};
+        const re = /\[\[BLOCK:([^\]]+)\]\]\s*([\s\S]*?)(?=\[\[BLOCK:|$)/g;
+        let match: RegExpExecArray | null;
+        while ((match = re.exec(translated)) !== null) {
+          if (ids.includes(match[1])) segments[match[1]] = match[2].trim();
+        }
+        const complete = ids.every((id) => segments[id]);
+        setLayoutTranslations((prev) => {
+          const next = { ...prev };
+          for (const id of ids) delete next[id];
+          if (complete) {
+            for (const id of ids) next[id] = segments[id];
+          } else {
+            // The model did not preserve markers. Do not guess a split; show
+            // the complete translation once at the first physical block.
+            next[members[0].id] = translated.trim();
+          }
+          return next;
+        });
+      }
       if (transMode === 'orig') setTransMode('bilingual');
     } catch (err) {
       setLayoutTransErrors((prev) => ({ ...prev, [block.id]: String(err) }));
     } finally {
       setLayoutBlockTranslating((prev) => {
         const next = { ...prev };
-        delete next[block.id];
+        for (const id of ids) delete next[id];
         return next;
       });
     }
@@ -1052,10 +1371,16 @@ function ReaderView({ paperId }: { paperId: string }) {
   const layoutBlocksByPage = useMemo(() => {
     const m = new Map<number, { id: string; parts: [number, number, number, number][] }[]>();
     layout?.pages.forEach((page) => {
-      const blocks = page.blocks
-        .filter((b) => b.visible && b.parts.length > 0)
-        .map((b) => ({ id: b.id, parts: b.parts }));
-      m.set(page.page, blocks);
+      for (const block of page.blocks) {
+        if (!block.visible) continue;
+        for (const entry of blockPartEntries(block)) {
+          const list = m.get(entry.page) ?? [];
+          const existing = list.find((b) => b.id === block.id);
+          if (existing) existing.parts.push(entry.bbox);
+          else list.push({ id: block.id, parts: [entry.bbox] });
+          m.set(entry.page, list);
+        }
+      }
     });
     return m;
   }, [layout]);
@@ -1107,16 +1432,23 @@ function ReaderView({ paperId }: { paperId: string }) {
       const id = layoutBlockAtPoint(pageNum, pdfX, pdfY);
       if (!id) return;
       setActiveLayoutBlockId(id);
-      const page = layout.pages.find((p) => p.page === pageNum);
-      const block = page?.blocks.find((b) => b.id === id);
-      if (page && block) {
-        const rects = (block.parts.length ? block.parts : [block.bbox]).map(([x0, y0, x1, y1]) => ({
-          xRatio: (x0 + x1) / 2 / page.width,
-          yRatio: 1 - (y0 + y1) / 2 / page.height,
-          widthRatio: (x1 - x0) / page.width,
-          heightRatio: (y1 - y0) / page.height,
-        }));
-        setHighlightTarget([{ pageIndex: page.page, rects }]);
+      const block = layout.pages.flatMap((p) => p.blocks).find((b) => b.id === id);
+      if (block) {
+        const entries = new Map<number, { xRatio: number; yRatio: number; widthRatio: number; heightRatio: number }[]>();
+        for (const part of blockPartEntries(block)) {
+          const page = layout.pages.find((p) => p.page === part.page);
+          if (!page) continue;
+          const [x0, y0, x1, y1] = part.bbox;
+          const rects = entries.get(part.page) ?? [];
+          rects.push({
+            xRatio: (x0 + x1) / 2 / page.width,
+            yRatio: 1 - (y0 + y1) / 2 / page.height,
+            widthRatio: (x1 - x0) / page.width,
+            heightRatio: (y1 - y0) / page.height,
+          });
+          entries.set(part.page, rects);
+        }
+        setHighlightTarget([...entries.entries()].map(([pageIndex, rects]) => ({ pageIndex, rects })));
       }
       return;
     }
@@ -2133,6 +2465,13 @@ function ReaderView({ paperId }: { paperId: string }) {
                     titleTranslating={layoutTitleTranslating}
                     onBlockClick={handleLayoutBlockClick}
                     onFieldClick={handleLayoutFieldClick}
+                    selectedBlockIds={selectedBlockIds}
+                    onToggleBlockSelection={toggleBlockSelection}
+                    onMergeSelected={() => setMergeDialogOpen(true)}
+                    onClearSelection={clearBlockSelection}
+                    onUnmergeBlock={handleUnmergeBlock}
+                    onSplitFlow={handleSplitFlow}
+                    onReprocessIndex={handleReprocessIndex}
                     immersive={readingMode}
                     readingWidth={readingWidth}
                     tocOpen={readingMode && readingTocOpen}
@@ -2189,6 +2528,14 @@ function ReaderView({ paperId }: { paperId: string }) {
             )}
           </>
         )}
+              <MergeBlocksDialog
+                isOpen={mergeDialogOpen}
+                blocks={selectedLayoutBlocks}
+                busy={mergeBusy}
+                error={mergeError}
+                onClose={() => { if (!mergeBusy) { setMergeDialogOpen(false); setMergeError(null); } }}
+                onConfirm={() => { void handleConfirmMerge(); }}
+              />
               <LayoutGenerateScopeDialog
                 isOpen={showLayoutScope}
                 onClose={() => setShowLayoutScope(false)}

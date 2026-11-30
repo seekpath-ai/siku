@@ -44,6 +44,17 @@ fn build_translation_messages(text: &str, source: &str, target: &str) -> Vec<Cha
     ]
 }
 
+fn build_marked_translation_messages(text: &str, target: &str) -> Vec<ChatMessage> {
+    let system = "\
+You are a professional academic translator. Translate the whole passage accurately and fluently. \
+The input contains markers in the exact form [[BLOCK:id]]. Preserve every marker exactly and in order. \
+Do not merge, drop, or rename markers. Output only the translation including the markers.";
+    vec![
+        ChatMessage { reasoning_content: None, role: "system".to_string(), content: system.to_string(), attachments: None, tool_calls: None, tool_call_id: None, name: None },
+        ChatMessage { reasoning_content: None, role: "user".to_string(), content: format!("Translate the following passage to {}:\n\n{}", lang_name(target), text), attachments: None, tool_calls: None, tool_call_id: None, name: None },
+    ]
+}
+
 /// Translate text, using cache if available
 #[instrument(skip(db))]
 pub async fn translate_text(
@@ -351,7 +362,11 @@ pub async fn translate_texts_batch(
             if cancel.is_cancelled() {
                 return;
             }
-            let messages = build_translation_messages(&text, source, &target);
+            let messages = if text.contains("[[BLOCK:") {
+                build_marked_translation_messages(&text, &target)
+            } else {
+                build_translation_messages(&text, source, &target)
+            };
             let result = tokio::select! {
                 _ = cancel.cancelled() => return,
                 r = client.chat_completion(&messages, &[]) => r,
@@ -391,4 +406,52 @@ pub async fn translate_texts_batch(
         "cancelled": cancel.is_cancelled(),
     }));
     Ok(())
+}
+
+/// Flow translation: translate a full semantic paragraph while preserving the
+/// `[[BLOCK:id]]` markers used to place each translated segment back under its
+/// physical Markdown block.
+#[instrument(skip(db))]
+pub async fn translate_text_marked(
+    db: &SqlitePool,
+    text: &str,
+    target_lang: Option<&str>,
+    force: bool,
+) -> Result<String, String> {
+    let target = target_lang.unwrap_or("zh");
+    let llm_config = crate::core::settings_service::load_llm_config(db).await?;
+    let model = llm_config.model.clone();
+    if llm_config.api_key.is_empty() && llm_config.provider != llm::LlmProvider::Ollama {
+        return Err("模型未配置 API Key，请先在 设置 → 模型 中补全密钥".to_string());
+    }
+    if !force {
+        if let Some(cached) = cache::lookup(db, text, target, &model).await? {
+            return Ok(cached);
+        }
+    }
+    let system = "\
+You are a professional academic translator. Translate the whole passage accurately and fluently. \
+The input contains markers in the exact form [[BLOCK:id]]. Preserve every marker exactly and in order. \
+Do not merge, drop, or rename markers. Output only the translation including the markers.";
+    let user = format!(
+        "Translate the following passage to {}:\n\n{}",
+        lang_name(target),
+        text
+    );
+    let messages = vec![
+        ChatMessage { reasoning_content: None, role: "system".to_string(), content: system.to_string(), attachments: None, tool_calls: None, tool_call_id: None, name: None },
+        ChatMessage { reasoning_content: None, role: "user".to_string(), content: user, attachments: None, tool_calls: None, tool_call_id: None, name: None },
+    ];
+    let client = llm::client::create_llm_client(&llm_config)
+        .map_err(|e| format!("failed to create LLM client: {e}"))?;
+    let resp = client.chat_completion(&messages, &[]).await
+        .map_err(|e| format!("translation failed: {e}"))?;
+    if resp.content.trim().is_empty() {
+        return Err(format!(
+            "translation produced no content (finish_reason={})：可能是思考模型的推理耗尽了输出额度，请调高该模型的 max_tokens 后重试",
+            resp.finish_reason.as_deref().unwrap_or("未知"),
+        ));
+    }
+    let _ = cache::store(db, text, target, &resp.content, &model).await;
+    Ok(resp.content)
 }

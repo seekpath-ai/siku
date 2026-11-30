@@ -1152,11 +1152,17 @@ pub async fn paper_layout_update_block(
     resolve_block_assets(&mut data, &state.app_data_dir);
     let block = data.blocks.iter_mut().find(|b| b.id == block_id)
         .ok_or_else(|| "没有找到这个 block".to_string())?;
+    if patch.get("parts").is_some() && !block.merged_from.is_empty() {
+        return Err("合并块不能直接编辑 regions/parts，请先取消合并".into());
+    }
     if let Some(md) = patch.get("markdown").and_then(|v| v.as_str()) { block.markdown = md.to_string(); }
     if let Some(text) = patch.get("source_text").and_then(|v| v.as_str()) { block.source_text = text.to_string(); }
     if let Some(parts) = patch.get("parts") {
         if let Some(arr) = parts.as_array() {
             block.parts = arr.iter().filter_map(parse_bbox).collect();
+            // Normal blocks are single-page; if a caller replaces the parts,
+            // any old page mapping is stale. Empty means "all on block.page".
+            block.part_pages.clear();
         }
     }
     if let Some(bbox) = patch.get("bbox").and_then(parse_bbox) { block.bbox = bbox; }
@@ -1178,6 +1184,9 @@ pub async fn paper_layout_recrop_block(
     let mut data = load_page_for_edit(&state.db, &id, page).await?;
     let block = data.blocks.iter_mut().find(|b| b.id == block_id)
         .ok_or_else(|| "没有找到这个 block".to_string())?;
+    if !block.merged_from.is_empty() {
+        return Err("合并块不能直接重裁，请先取消合并".into());
+    }
     let dir = artifact_dir(&state, &id);
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     let page_png = dir.join(format!("page-{page:03}.png"));
@@ -1194,6 +1203,7 @@ pub async fn paper_layout_recrop_block(
     block.asset = Some(asset.clone());
     block.asset_origin = Some("pdf-crop".into());
     block.parts = vec![bbox];
+    block.part_pages.clear();
     block.bbox = bbox;
     block.edited = true;
     if let Some(old) = old_asset {
@@ -1241,4 +1251,249 @@ pub async fn paper_layout_save_block_image(
     let updated = block.clone();
     save_page_for_edit(&state.db, &state.app_data_dir, &id, &data).await?;
     Ok(updated)
+}
+
+fn mergeable_kind(kind: &str) -> bool {
+    matches!(
+        kind,
+        "paragraph" | "heading" | "abstract" | "list" | "code" | "formula" | "reference"
+    )
+}
+
+async fn load_layout_pages(
+    db: &sqlx::SqlitePool,
+    id: &str,
+) -> Result<std::collections::BTreeMap<u16, crate::pdf::layout::LayoutPageResult>, String> {
+    let rows: Vec<(i64, String)> = sqlx::query_as(
+        "SELECT page, page_json FROM paper_layout_pages WHERE paper_id = ? AND status = 'done' ORDER BY page",
+    )
+    .bind(id)
+    .fetch_all(db)
+    .await
+    .map_err(|e| format!("db: {e}"))?;
+    let mut pages = std::collections::BTreeMap::new();
+    for (page, json) in rows {
+        if let Ok(result) = serde_json::from_str::<crate::pdf::layout::LayoutPageResult>(&json) {
+            pages.insert(page as u16, result);
+        }
+    }
+    Ok(pages)
+}
+
+async fn save_layout_page(
+    db: &sqlx::SqlitePool,
+    id: &str,
+    page: &crate::pdf::layout::LayoutPageResult,
+) -> Result<(), String> {
+    let json = serde_json::to_string(page).map_err(|e| e.to_string())?;
+    sqlx::query(
+        "UPDATE paper_layout_pages SET page_json = ?, updated_at = ? WHERE paper_id = ? AND page = ?",
+    )
+    .bind(&json)
+    .bind(crate::core::time::now_iso())
+    .bind(id)
+    .bind(page.page as i64)
+    .execute(db)
+    .await
+    .map_err(|e| format!("db: {e}"))?;
+    Ok(())
+}
+
+fn join_merged_text(a: &str, b: &str) -> String {
+    let a = a.trim_end();
+    let b = b.trim_start();
+    if a.is_empty() { return b.to_string(); }
+    if b.is_empty() { return a.to_string(); }
+    if a.ends_with('-') && b.chars().next().is_some_and(char::is_lowercase) {
+        return format!("{}{}", &a[..a.len() - 1], b);
+    }
+    format!("{a} {b}")
+}
+
+/// Merge exactly two paragraph blocks. The later block (B) survives as the
+/// visual host; A is hidden but retained in B.merged_from for undo.
+#[tauri::command]
+pub async fn paper_layout_merge_blocks(
+    state: State<'_, crate::AppState>,
+    id: String,
+    block_ids: Vec<String>,
+    survivor_id: String,
+) -> Result<(), String> {
+    if block_ids.len() != 2 || !block_ids.iter().any(|b| b == &survivor_id) {
+        return Err("合并需要两个块，且 survivor_id 必须是其中一个".into());
+    }
+    let ordered_ids: Vec<String> = block_ids;
+    let mut pages = load_layout_pages(&state.db, &id).await?;
+
+    let mut found: Vec<(u16, usize, crate::pdf::layout::LayoutBlock)> = Vec::new();
+    for page in pages.values() {
+        for (idx, block) in page.blocks.iter().enumerate() {
+            if ordered_ids.contains(&block.id) {
+                found.push((page.page, idx, block.clone()));
+            }
+        }
+    }
+    if found.len() != 2 {
+        return Err("没有找到两个待合并块".into());
+    }
+    found.sort_by_key(|(page, idx, _)| (*page, *idx));
+    let (_, _, a) = &found[0];
+    let (_, _, b) = &found[1];
+    if a.id == b.id || b.id != survivor_id {
+        return Err("survivor_id 必须是阅读顺序中的后一个块".into());
+    }
+    for block in [a, b] {
+        if block.kind != "paragraph" || !block.visible {
+            return Err("只允许合并可见的 paragraph 块".into());
+        }
+        if block.merged_into.is_some() || !block.merged_from.is_empty() {
+            return Err("不能再次合并已合并的块".into());
+        }
+    }
+
+    let a_page = found[0].0;
+    let b_page = found[1].0;
+    for page in pages.values() {
+        for block in &page.blocks {
+            if block.visible
+                && mergeable_kind(&block.kind)
+                && block.id != a.id
+                && block.id != b.id
+                && ((page.page, block.order) > (a_page, a.order))
+                && ((page.page, block.order) < (b_page, b.order))
+            {
+                return Err(format!("两个段落之间还有文本块：{}", block.id));
+            }
+        }
+    }
+
+    let a_orig = a.clone();
+    let b_orig = b.clone();
+    let mut merged = b.clone();
+    merged.source_text = join_merged_text(&a.source_text, &b.source_text);
+    merged.source_ids = a.source_ids.iter().chain(b.source_ids.iter()).cloned().collect();
+    let mut parts = Vec::new();
+    let mut part_pages = Vec::new();
+    for (block, page) in [(a, a_page), (b, b_page)] {
+        let block_parts = if block.parts.is_empty() { vec![block.bbox] } else { block.parts.clone() };
+        let pages_for = if block.part_pages.len() == block_parts.len() {
+            block.part_pages.clone()
+        } else {
+            vec![page; block_parts.len()]
+        };
+        parts.extend(block_parts);
+        part_pages.extend(pages_for);
+    }
+    merged.parts = parts;
+    merged.part_pages = part_pages;
+    merged.page = b.page;
+    merged.bbox = b.bbox;
+    merged.order = b.order;
+    merged.markdown = merged.source_text.clone();
+    merged.merged_from = vec![
+        crate::pdf::layout::MergedBlockMember { block: a_orig.clone() },
+        crate::pdf::layout::MergedBlockMember { block: b_orig },
+    ];
+    merged.merged_into = None;
+    merged.visible = true;
+    merged.edited = true;
+
+    for page in pages.values_mut() {
+        for block in &mut page.blocks {
+            if block.id == a.id {
+                block.visible = false;
+                block.merged_into = Some(merged.id.clone());
+            } else if block.id == merged.id {
+                *block = merged.clone();
+            }
+        }
+    }
+    let touched: Vec<u16> = [a_page, b_page].into_iter().collect();
+    for page_no in touched {
+        if let Some(page) = pages.get(&page_no) {
+            save_layout_page(&state.db, &id, page).await?;
+        }
+    }
+    Ok(())
+}
+
+/// Restore the two original blocks stored in a merged block.
+#[tauri::command]
+pub async fn paper_layout_unmerge_block(
+    state: State<'_, crate::AppState>,
+    id: String,
+    survivor_id: String,
+) -> Result<(), String> {
+    let mut pages = load_layout_pages(&state.db, &id).await?;
+    let mut survivor: Option<crate::pdf::layout::LayoutBlock> = None;
+    let mut survivor_page = 0u16;
+    for page in pages.values() {
+        if let Some(block) = page.blocks.iter().find(|b| b.id == survivor_id) {
+            survivor = Some(block.clone());
+            survivor_page = page.page;
+            break;
+        }
+    }
+    let survivor = survivor.ok_or_else(|| "没有找到合并块".to_string())?;
+    if survivor.merged_from.len() < 2 {
+        return Err("该块不是可取消合并的合并块".into());
+    }
+    // Remove the merged host first; if B's original page is the same page, a
+    // later restore loop would otherwise re-add B and then delete it again.
+    if let Some(page) = pages.get_mut(&survivor_page) {
+        page.blocks.retain(|b| b.id != survivor.id);
+    }
+    let mut restored_pages = std::collections::BTreeSet::new();
+    for member in &survivor.merged_from {
+        let original = member.block.clone();
+        restored_pages.insert(original.page);
+        let page = pages.get_mut(&original.page)
+            .ok_or_else(|| format!("缺少第 {} 页布局", original.page))?;
+        if let Some(slot) = page.blocks.iter_mut().find(|b| b.id == original.id) {
+            *slot = original;
+        } else {
+            page.blocks.push(original);
+        }
+    }
+    for page in pages.values_mut() {
+        page.blocks.sort_by_key(|b| (b.order, b.id.clone()));
+    }
+    restored_pages.insert(survivor_page);
+    for page_no in restored_pages {
+        if let Some(page) = pages.get(&page_no) {
+            save_layout_page(&state.db, &id, page).await?;
+        }
+    }
+    Ok(())
+}
+
+/// Detach one block from a model-declared semantic flow. The block stays in
+/// place; only its flow links are cleared, so the next translation no longer
+/// joins it with the rest of the flow.
+#[tauri::command]
+pub async fn paper_layout_split_flow(
+    state: State<'_, crate::AppState>,
+    id: String,
+    block_id: String,
+) -> Result<(), String> {
+    let mut pages = load_layout_pages(&state.db, &id).await?;
+    let mut found_page = None;
+    for page in pages.values_mut() {
+        if let Some(block) = page.blocks.iter_mut().find(|b| b.id == block_id) {
+            if !block.merged_from.is_empty() {
+                return Err("该块是合并块，请使用“取消合并”".into());
+            }
+            block.flow_id = None;
+            block.continues_from = None;
+            block.continues_previous = false;
+            block.continuation = None;
+            found_page = Some(page.page);
+            break;
+        }
+    }
+    let page_no = found_page.ok_or_else(|| "没有找到语义段".to_string())?;
+    if let Some(page) = pages.get(&page_no) {
+        save_layout_page(&state.db, &id, page).await?;
+    }
+    Ok(())
 }

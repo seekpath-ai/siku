@@ -642,10 +642,7 @@ async fn paragraphs_from_layout(
     .bind(paper_id)
     .fetch_all(db)
     .await?;
-    if rows.is_empty() {
-        return Ok(None);
-    }
-
+    if rows.is_empty() { return Ok(None); }
     let mut by_page: std::collections::BTreeMap<u16, Vec<crate::pdf::extractor::AnchoredParagraph>> =
         std::collections::BTreeMap::new();
     for (page, json) in rows {
@@ -654,41 +651,25 @@ async fn paragraphs_from_layout(
         blocks.sort_by_key(|b| b.order);
         let mut paragraphs = Vec::new();
         for block in blocks {
-            if !block.visible || block.source_text.trim().is_empty() {
-                continue;
-            }
-            if matches!(block.kind.as_str(), "metadata" | "page-header" | "page-footer") {
-                continue;
-            }
+            if !block.visible || block.source_text.trim().is_empty() { continue; }
+            if matches!(block.kind.as_str(), "metadata" | "page-header" | "page-footer") { continue; }
             let [x0, y0, x1, y1] = block.bbox;
-            if !(x1 > x0 && y1 > y0) {
-                continue;
-            }
+            if !(x1 > x0 && y1 > y0) { continue; }
             paragraphs.push(crate::pdf::extractor::AnchoredParagraph {
                 page: page as u16,
                 bbox: Some([x0, y0, x1, y1]),
                 text: block.source_text.trim().to_string(),
             });
         }
-        if !paragraphs.is_empty() {
-            by_page.insert(page as u16, paragraphs);
-        }
+        if !paragraphs.is_empty() { by_page.insert(page as u16, paragraphs); }
     }
-    if by_page.is_empty() {
-        return Ok(None);
-    }
-
-    // Partial layouts are normal (generation is page-by-page). The caller
-    // fills missing pages from the auto-grouped fallback, but never mixes both
-    // groupings on the same page.
+    if by_page.is_empty() { return Ok(None); }
     let pages = by_page.keys().copied().collect();
     Ok(Some((by_page.into_values().flatten().collect(), pages)))
 }
 
-/// Text pages projected from AI layout block order. Used by the RAG/chunk
-/// rebuild so a two-column paper is indexed in the same order as its Markdown,
-/// not in raw PDFium content-stream order. Pages without layout blocks fall
-/// back to `extract_text`; the caller merges them.
+/// Text pages projected from AI layout block order and grouped by semantic
+/// flows, so a cross-page paragraph is one chunk source rather than two.
 async fn layout_text_pages(
     db: &SqlitePool,
     paper_id: &str,
@@ -712,21 +693,96 @@ async fn layout_text_pages(
     .bind(paper_id)
     .fetch_all(db)
     .await?;
-    let mut pages = Vec::new();
-    let mut seen = std::collections::BTreeSet::new();
+    let mut ordered: Vec<(u16, crate::pdf::layout::LayoutBlock)> = Vec::new();
     for (page, json) in rows {
         let Ok(result) = serde_json::from_str::<LayoutPageResult>(&json) else { continue };
         let mut blocks = result.blocks;
         blocks.sort_by_key(|b| b.order);
-        let text = blocks.iter()
-            .filter(|b| b.visible && !b.source_text.trim().is_empty())
-            .filter(|b| !matches!(b.kind.as_str(), "metadata" | "page-header" | "page-footer"))
-            .map(|b| b.source_text.trim())
-            .collect::<Vec<_>>()
-            .join("\n\n");
+        for block in blocks {
+            if block.visible
+                && !block.source_text.trim().is_empty()
+                && !matches!(block.kind.as_str(), "metadata" | "page-header" | "page-footer")
+            {
+                ordered.push((page as u16, block));
+            }
+        }
+    }
+    if ordered.is_empty() { return Ok(None); }
+    use std::collections::{BTreeMap, BTreeSet, HashMap};
+    let mut parent: HashMap<String, String> = ordered.iter().map(|(_, b)| (b.id.clone(), b.id.clone())).collect();
+    fn find(parent: &mut HashMap<String, String>, id: &str) -> String {
+        let p = parent.get(id).cloned().unwrap_or_else(|| id.to_string());
+        if p == id { return p; }
+        let root = find(parent, &p);
+        parent.insert(id.to_string(), root.clone());
+        root
+    }
+    fn union(parent: &mut HashMap<String, String>, a: &str, b: &str) {
+        let ra = find(parent, a);
+        let rb = find(parent, b);
+        if ra != rb { parent.insert(rb, ra); }
+    }
+    let by_id: HashMap<String, usize> = ordered.iter().enumerate().map(|(i, (_, b))| (b.id.clone(), i)).collect();
+    let mut previous_by_page: BTreeMap<u16, String> = BTreeMap::new();
+    for (page, block) in &ordered {
+        if block.kind == "paragraph" { previous_by_page.insert(*page, block.id.clone()); }
+    }
+    for (_, block) in &ordered {
+        if !matches!(block.kind.as_str(), "paragraph" | "abstract") { continue; }
+        if let Some(flow) = block.flow_id.as_deref().filter(|f| !f.trim().is_empty()) {
+            if let Some(first) = ordered.iter()
+                .find(|(_, b)| matches!(b.kind.as_str(), "paragraph" | "abstract") && b.flow_id.as_deref() == Some(flow))
+                .map(|(_, b)| b.id.clone())
+            {
+                union(&mut parent, &first, &block.id);
+            }
+        }
+        if let Some(from) = block.continues_from.as_deref() {
+            if let Some((_, target)) = ordered.iter().find(|(_, b)| b.id == from) {
+                if matches!(target.kind.as_str(), "paragraph" | "abstract") {
+                    union(&mut parent, from, &block.id);
+                }
+            }
+        }
+        if block.continues_previous {
+            if let Some(prev) = previous_by_page.get(&block.page.saturating_sub(1)) {
+                if by_id.contains_key(prev) { union(&mut parent, prev, &block.id); }
+            }
+        }
+    }
+    let mut groups: BTreeMap<String, Vec<(u16, crate::pdf::layout::LayoutBlock)>> = BTreeMap::new();
+    for (page, block) in ordered {
+        let root = find(&mut parent, &block.id);
+        groups.entry(root).or_default().push((page, block));
+    }
+    let mut seen = BTreeSet::new();
+    let mut pages = Vec::new();
+    let mut grouped: Vec<Vec<(u16, crate::pdf::layout::LayoutBlock)>> = groups.into_values().collect();
+    // BTreeMap is keyed by the union root id, which is not reading order.
+    grouped.sort_by_key(|g| {
+        let first = g.first().map(|(p, b)| (*p, b.order, b.id.clone()));
+        first.unwrap_or((u16::MAX, i32::MAX, String::new()))
+    });
+    for group in grouped {
+        if group.is_empty() { continue; }
+        let page_start = group.iter().map(|(p, _)| *p).min().unwrap_or(1);
+        let page_end = group.iter().map(|(p, _)| *p).max().unwrap_or(page_start);
+        let mut text = String::new();
+        for (_, block) in &group {
+            let part = block.source_text.trim();
+            if part.is_empty() { continue; }
+            if text.is_empty() { text.push_str(part); }
+            else if text.ends_with('-') && part.chars().next().is_some_and(char::is_lowercase) {
+                text.pop();
+                text.push_str(part);
+            } else {
+                text.push_str("\n\n");
+                text.push_str(part);
+            }
+        }
         if text.is_empty() { continue; }
-        seen.insert(page as u16);
-        pages.push(crate::pdf::extractor::PageText { page: page as u16, text });
+        for (page, _) in &group { seen.insert(*page); }
+        pages.push(crate::pdf::extractor::PageText { page: page_start, page_end: Some(page_end), text });
     }
     if pages.is_empty() { return Ok(None); }
     Ok(Some((pages, seen)))

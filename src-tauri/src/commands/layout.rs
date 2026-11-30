@@ -447,11 +447,12 @@ pub async fn paper_layout_generate(
     let mut existing_pages = {
         let rows = load_page_rows_with_origin(&state.db, &id).await?;
         if let Some(target) = &target_pages {
-            // A scoped regeneration must never invalidate pages outside its
-            // range. Even if the PDF hash/model changed, only the requested
-            // pages are discarded; imported appendix/body pages survive.
-            let invalid_scope = !prompt_matches || !hash_matches || !model_matches;
-            if force.unwrap_or(false) || invalid_scope {
+            // force=true is explicit regenerate: drop exactly the selected
+            // pages. force=false is "continue": keep every existing page and
+            // let generate_layout skip successful ones; failed pages are
+            // retried there. Never let a model/hash change turn "continue"
+            // into a silent regeneration of completed pages.
+            if force.unwrap_or(false) {
                 for page in target {
                     let _ = sqlx::query(
                         "DELETE FROM paper_layout_pages WHERE paper_id = ? AND page = ?",
@@ -532,10 +533,7 @@ pub async fn paper_layout_generate(
     let frontmatter_regenerated = force_all
         || (force.unwrap_or(false)
             && target_pages.as_ref().map_or(false, |target| target.contains(&1)));
-    let scope_touches_page1 = target_pages
-        .as_ref()
-        .map_or(true, |target| target.contains(&1));
-    let frontmatter_invalid = (target_pages.is_none() || scope_touches_page1)
+    let frontmatter_invalid = target_pages.is_none()
         && (!prompt_matches || !hash_matches);
     let existing_frontmatter = if frontmatter_invalid || frontmatter_regenerated {
         serde_json::json!({})

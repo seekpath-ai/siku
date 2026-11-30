@@ -542,6 +542,14 @@ fn first_source_index(_page: &LayoutPage, ids: &[String]) -> Option<usize> {
     }).min()
 }
 
+/// External imports used to be written with an empty `source_hash`, so the
+/// current extractor-version suffix must not make them invisible. Local model
+/// layouts still need the real hash; an empty one there means a stale cache.
+pub fn layout_version_is_readable(model: &str, source_hash: &str) -> bool {
+    source_hash.ends_with(&format!(":v{}", crate::pdf::extractor::PDF_EXTRACT_VERSION))
+        || (model == "external-import" && source_hash.is_empty())
+}
+
 fn field_is_empty(field: &Value) -> bool {
     let empty_raw = field["raw"].as_str().map(str::trim).map(str::is_empty).unwrap_or(true);
     let empty_values = field["values"].as_array().map(|v| v.is_empty()).unwrap_or(true);

@@ -624,15 +624,15 @@ async fn paragraphs_from_layout(
     paper_id: &str,
 ) -> Result<Option<(Vec<crate::pdf::extractor::AnchoredParagraph>, std::collections::BTreeSet<u16>)>> {
     use crate::pdf::layout::{LayoutPageResult, PROMPT_VERSION};
-    let prompt: Option<(String, String)> = sqlx::query_as(
-        "SELECT prompt_version, source_hash FROM paper_layouts WHERE paper_id = ?",
+    let prompt: Option<(String, String, String)> = sqlx::query_as(
+        "SELECT model, prompt_version, source_hash FROM paper_layouts WHERE paper_id = ?",
     )
     .bind(paper_id)
     .fetch_optional(db)
     .await?;
-    let current_hash = format!(":v{}", crate::pdf::extractor::PDF_EXTRACT_VERSION);
-    if !prompt.is_some_and(|(v, hash)| {
-        v == PROMPT_VERSION && hash.ends_with(&current_hash)
+    if !prompt.is_some_and(|(model, version, hash)| {
+        version == PROMPT_VERSION
+            && crate::pdf::layout::layout_version_is_readable(&model, &hash)
     }) {
         return Ok(None);
     }
@@ -694,15 +694,15 @@ async fn layout_text_pages(
     paper_id: &str,
 ) -> Result<Option<(Vec<crate::pdf::extractor::PageText>, std::collections::BTreeSet<u16>)>> {
     use crate::pdf::layout::{LayoutPageResult, PROMPT_VERSION};
-    let prompt: Option<(String, String)> = sqlx::query_as(
-        "SELECT prompt_version, source_hash FROM paper_layouts WHERE paper_id = ?",
+    let prompt: Option<(String, String, String)> = sqlx::query_as(
+        "SELECT model, prompt_version, source_hash FROM paper_layouts WHERE paper_id = ?",
     )
     .bind(paper_id)
     .fetch_optional(db)
     .await?;
-    let current_hash = format!(":v{}", crate::pdf::extractor::PDF_EXTRACT_VERSION);
-    if !prompt.is_some_and(|(v, hash)| {
-        v == PROMPT_VERSION && hash.ends_with(&current_hash)
+    if !prompt.is_some_and(|(model, version, hash)| {
+        version == PROMPT_VERSION
+            && crate::pdf::layout::layout_version_is_readable(&model, &hash)
     }) {
         return Ok(None);
     }

@@ -171,8 +171,9 @@ pub async fn paper_layout_summary(
     let Some((model, prompt_version, total_pages, done_pages, complete, front, source_hash)) = meta else {
         return Ok(None);
     };
-    let current_hash = format!(":v{}", crate::pdf::extractor::PDF_EXTRACT_VERSION);
-    if prompt_version != PROMPT_VERSION || !source_hash.ends_with(&current_hash) {
+    if prompt_version != PROMPT_VERSION
+        || !crate::pdf::layout::layout_version_is_readable(&model, &source_hash)
+    {
         return Ok(None);
     }
     let rows: Vec<(i64, String, String)> = sqlx::query_as(
@@ -426,7 +427,10 @@ pub async fn paper_layout_generate(
     .map_err(|e| format!("db: {e}"))?;
     let prompt_matches = meta.as_ref().is_some_and(|(_, v, _, _, _)| v == PROMPT_VERSION);
     let model_matches = meta.as_ref().is_some_and(|(m, _, _, _, _)| m == &cfg.model);
-    let hash_matches = meta.as_ref().is_some_and(|(_, _, _, _, h)| h == &hash);
+    let hash_matches = meta.as_ref().is_some_and(|(m, _, _, _, h)| {
+        h == &hash
+            || (h.is_empty() && m == "external-import")
+    });
     let mut existing_pages = if !prompt_matches || !hash_matches {
         let _ = sqlx::query("DELETE FROM paper_layout_pages WHERE paper_id = ?")
             .bind(&id)
@@ -1029,13 +1033,15 @@ pub async fn paper_layout_import_output(
     .bind(&id).fetch_one(&state.db).await.unwrap_or(0);
     let complete = done_pages == total_pages as i64 && error_pages == 0;
     let front = serde_json::to_string(&frontmatter).unwrap_or_else(|_| "{}".into());
+    let imported_hash = source_hash(&path, "external-import");
     let now = crate::core::time::now_iso();
     sqlx::query(
         "INSERT INTO paper_layouts
            (paper_id, source_hash, model, prompt_version, layout_json, complete,
             total_pages, done_pages, frontmatter_json, updated_at, created_at)
-         VALUES (?, '', 'external-import', ?, '{}', ?, ?, ?, ?, ?, ?)
+         VALUES (?, ?, 'external-import', ?, '{}', ?, ?, ?, ?, ?, ?)
          ON CONFLICT(paper_id) DO UPDATE SET
+           source_hash=excluded.source_hash,
            prompt_version=excluded.prompt_version,
            complete=excluded.complete,
            total_pages=excluded.total_pages,
@@ -1043,7 +1049,7 @@ pub async fn paper_layout_import_output(
            frontmatter_json=excluded.frontmatter_json,
            updated_at=excluded.updated_at",
     )
-    .bind(&id).bind(PROMPT_VERSION).bind(if complete {1i32} else {0i32})
+    .bind(&id).bind(&imported_hash).bind(PROMPT_VERSION).bind(if complete {1i32} else {0i32})
     .bind(total_pages as i64).bind(done_pages).bind(front)
     .bind(&now).bind(&now)
     .execute(&state.db).await.map_err(|e| format!("db: {e}"))?;

@@ -223,6 +223,7 @@ function ReaderView({ paperId }: { paperId: string }) {
   const [layoutTransErrors, setLayoutTransErrors] = useState<Record<string, string>>({});
   const [paragraphTranslating, setParagraphTranslating] = useState<Record<number, boolean>>({});
   const [layoutBlockTranslating, setLayoutBlockTranslating] = useState<Record<string, boolean>>({});
+  const [layoutTitleTranslating, setLayoutTitleTranslating] = useState(false);
   const layoutTransUnlistenRef = useRef<(() => void) | null>(null);
   const layoutTransRequestId = `layout-${paperId}`;
   const [transRunning, setTransRunning] = useState(false);
@@ -956,6 +957,26 @@ function ReaderView({ paperId }: { paperId: string }) {
         delete next[block.id];
         return next;
       });
+    }
+  };
+
+  const handleTranslateLayoutTitle = async (force: boolean) => {
+    const title = layout?.frontmatter.title?.raw?.trim();
+    if (!title || layoutTitleTranslating) return;
+    setLayoutTitleTranslating(true);
+    setLayoutTransErrors((prev) => {
+      const next = { ...prev };
+      delete next.__title__;
+      return next;
+    });
+    try {
+      const text = await translateText(title, null, translateTargetLang, force);
+      setLayoutTranslations((prev) => ({ ...prev, __title__: text }));
+      if (transMode === 'orig') setTransMode('bilingual');
+    } catch (err) {
+      setLayoutTransErrors((prev) => ({ ...prev, __title__: String(err) }));
+    } finally {
+      setLayoutTitleTranslating(false);
     }
   };
 
@@ -2107,7 +2128,9 @@ function ReaderView({ paperId }: { paperId: string }) {
                     translationErrors={layoutTransErrors}
                     onRetryBlock={handleRetryLayoutBlock}
                     onTranslateBlock={handleTranslateLayoutBlock}
+                    onTranslateTitle={handleTranslateLayoutTitle}
                     blockTranslating={layoutBlockTranslating}
+                    titleTranslating={layoutTitleTranslating}
                     onBlockClick={handleLayoutBlockClick}
                     onFieldClick={handleLayoutFieldClick}
                     immersive={readingMode}

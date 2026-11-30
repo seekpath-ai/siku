@@ -21,7 +21,9 @@ interface Props {
   translationErrors?: Record<string, string>;
   onRetryBlock?: (block: PaperLayoutBlock) => void;
   onTranslateBlock?: (block: PaperLayoutBlock, force: boolean) => void;
+  onTranslateTitle?: (force: boolean) => void;
   blockTranslating?: Record<string, boolean>;
+  titleTranslating?: boolean;
   onBlockClick: (block: PaperLayoutBlock, pageWidth: number, pageHeight: number) => void;
   onFieldClick?: (field: string, bbox: [number, number, number, number] | null, page: number, width: number, height: number) => void;
   immersive?: boolean;
@@ -87,7 +89,9 @@ export function LayoutComparePanel({
   translationErrors = {},
   onRetryBlock,
   onTranslateBlock,
+  onTranslateTitle,
   blockTranslating = {},
+  titleTranslating = false,
   onBlockClick,
   onFieldClick,
   immersive = false,
@@ -314,7 +318,7 @@ export function LayoutComparePanel({
         <header className="border-b border-surface-hover pb-4 mb-4">
           {title && (
             <h1
-              className={`text-lg font-semibold leading-snug mb-2 ${layout.frontmatter.title?.bbox ? 'cursor-pointer hover:text-primary' : ''}`}
+              className={`group relative text-lg font-semibold leading-snug mb-2 pr-16 ${layout.frontmatter.title?.bbox ? 'cursor-pointer hover:text-primary' : ''}`}
               onClick={() => {
                 const b = layout.frontmatter.title?.bbox;
                 if (b) onFieldClick?.('title', b, 1, pages.get(1)?.width ?? 0, pages.get(1)?.height ?? 0);
@@ -323,6 +327,20 @@ export function LayoutComparePanel({
               {titleText}
               {displayMode === 'bilingual' && translatedTitle && (
                 <span className="mt-1 block text-[12px] font-normal text-text-secondary">{title}</span>
+              )}
+              {onTranslateTitle && (
+                <button
+                  onClick={(e) => { e.stopPropagation(); onTranslateTitle(!!translatedTitle); }}
+                  disabled={titleTranslating}
+                  className="absolute right-0 top-0 inline-flex items-center gap-1 rounded border border-surface-hover bg-surface/95 px-1.5 py-0.5 text-[10px] font-normal text-text-secondary opacity-0 shadow-sm transition-opacity hover:text-primary group-hover:opacity-100 focus:opacity-100 disabled:opacity-40"
+                  title={translatedTitle ? '重新翻译标题' : '翻译标题'}
+                >
+                  {titleTranslating ? <Loader2 size={10} className="animate-spin" /> : <Languages size={10} />}
+                  {titleTranslating ? '翻译中' : translatedTitle ? '重新翻译' : '翻译'}
+                </button>
+              )}
+              {translationErrors['__title__'] && (
+                <span className="mt-1 block text-[10px] font-normal text-red-400">{translationErrors['__title__']}</span>
               )}
             </h1>
           )}

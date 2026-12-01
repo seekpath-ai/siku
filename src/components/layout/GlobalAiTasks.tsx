@@ -35,6 +35,13 @@ export function GlobalAiTasks() {
     if (kind === 'review') useReviewStore.getState().reopen();
     else if (kind === 'table') useAiTableStore.getState().reopen();
     else if (kind === 'classify') useAiClassifyStore.setState({ open: true });
+    else if (kind === 'translation' && item?.paperId) {
+      const tabId = `reader-${item.paperId}`;
+      const tabs = useTabStore.getState();
+      if (tabs.findById(tabId)) tabs.activate(tabId);
+      else tabs.open({ id: tabId, title: '文献', route: '/reader/$paperId', params: { paperId: item.paperId } });
+      navigate({ to: '/reader/$paperId', params: { paperId: item.paperId } });
+    }
     else if (item?.paperId) openLayout(item.paperId);
   };
 
@@ -43,6 +50,7 @@ export function GlobalAiTasks() {
     table: tableOpen,
     classify: classifyOpen,
     layout: false,
+    translation: false,
   };
 
   const chips = Object.values(items).filter((item) => item != null && !dialogOpen[item.kind]);

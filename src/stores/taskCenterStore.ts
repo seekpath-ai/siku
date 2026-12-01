@@ -8,11 +8,12 @@ import {
   type PaperLayoutStartEvent,
   type PaperLayoutPageEvent,
   type PaperLayoutEndEvent,
+  type TranslationBatchEvent,
 } from '@/lib/tauri';
 
 /** 全局任务中心：汇总本次会话的长时间 AI 任务。 */
 
-export type TaskKind = 'review' | 'table' | 'classify' | 'layout';
+export type TaskKind = 'review' | 'table' | 'classify' | 'layout' | 'translation';
 export type TaskStatus = 'running' | 'done' | 'partial' | 'cancelled' | 'error' | 'stopped';
 
 export interface TaskCenterItem {
@@ -106,6 +107,28 @@ function upsert(
   });
 }
 
+/** Start/update a translation batch task. Events arrive with request_id. */
+export function beginTranslationTask(
+  requestId: string,
+  paperId: string,
+  title: string,
+  total: number,
+) {
+  upsert(`translation:${requestId}`, 'translation', title, `翻译 0/${total}`, 'running', paperId, {
+    done: 0,
+    total,
+  });
+}
+
+export function failTranslationTask(requestId: string, message: string) {
+  const id = `translation:${requestId}`;
+  const prev = useTaskCenterStore.getState().items[id];
+  upsert(id, 'translation', prev?.title ?? '翻译', message, 'error', prev?.paperId, {
+    done: prev?.done,
+    total: prev?.total,
+  });
+}
+
 const REVIEW_TERMINAL_STAGES = new Set(['done', 'partial', 'cancelled', 'error']);
 
 let listenersReady = false;
@@ -168,6 +191,29 @@ export function ensureTaskCenterListeners() {
             ? '分类归纳层级中'
             : `分类起草 ${p.done}/${p.total}`;
     upsert('classify', 'classify', 'AI 文献分类', label, 'running');
+  }).catch(() => {});
+
+  listen<TranslationBatchEvent>('translation:batch-event', (e) => {
+    const p = e.payload;
+    const id = `translation:${p.request_id}`;
+    const prev = useTaskCenterStore.getState().items[id];
+    if (!prev) return;
+    if (p.type === 'done') {
+      const status: TaskStatus = p.cancelled ? 'cancelled' : (p.failed ?? 0) > 0 ? 'partial' : 'done';
+      const label = status === 'done' ? '翻译 已完成' : status === 'cancelled' ? '翻译 已取消' : `翻译 部分完成 · ${p.failed} 失败`;
+      upsert(id, 'translation', prev.title, label, status, prev.paperId, {
+        done: p.translated,
+        total: prev.total,
+      });
+      return;
+    }
+    if (p.type === 'item' || p.type === 'item-error') {
+      const done = (prev.done ?? 0) + 1;
+      upsert(id, 'translation', prev.title, `翻译 ${done}/${prev.total ?? '?'}`, 'running', prev.paperId, {
+        done,
+        total: prev.total,
+      });
+    }
   }).catch(() => {});
 
   listen<PaperLayoutStartEvent>('paper:layout-start', (e) => {

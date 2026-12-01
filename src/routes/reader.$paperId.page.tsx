@@ -40,7 +40,7 @@ import { useSnippetStore } from '@/stores/snippetStore';
 import { useReaderStore } from '@/stores/readerStore';
 import { useEvidenceStore } from '@/stores/evidenceStore';
 import { useTranslationStore } from '@/stores/translationStore';
-import { useLayoutOpenStore, useTaskCenterStore } from '@/stores/taskCenterStore';
+import { useLayoutOpenStore, useTaskCenterStore, beginTranslationTask, failTranslationTask } from '@/stores/taskCenterStore';
 import {
   readPdfBytes, annotationUpdateTranslation, paperRecordRead,
   exportPdf, openPaperInSystem, paperGetParagraphs, paperReprocessIndex,
@@ -1056,6 +1056,7 @@ function ReaderView({ paperId }: { paperId: string }) {
     setTransRunning(true);
     setTransErrors({});
     setTransProgress({ done: items.length - missing, total: items.length });
+    beginTranslationTask(transRequestId, paperId, `翻译 · ${paper?.title ?? '论文'}`, items.length);
     const unlisten = await listen<TranslationBatchEvent>('translation:batch-event', (event) => {
       const e = event.payload;
       if (e.request_id !== transRequestId) return;
@@ -1082,6 +1083,7 @@ function ReaderView({ paperId }: { paperId: string }) {
         transRequestId,
       );
     } catch (err) {
+      failTranslationTask(transRequestId, `翻译失败: ${err}`);
       await alert(`全文翻译失败: ${err}`, { title: '全文翻译', kind: 'error' });
     } finally {
       setTransRunning(false);
@@ -1177,6 +1179,7 @@ function ReaderView({ paperId }: { paperId: string }) {
     setTransRunning(true);
     setLayoutTransErrors({});
     setTransProgress({ done: items.length - missing.length, total: items.length });
+    beginTranslationTask(layoutTransRequestId, paperId, `翻译 · ${paper?.title ?? '论文'}`, items.length);
     const unlisten = await listen<TranslationBatchEvent>('translation:batch-event', (event) => {
       const e = event.payload;
       if (e.request_id !== layoutTransRequestId) return;
@@ -1200,6 +1203,7 @@ function ReaderView({ paperId }: { paperId: string }) {
     try {
       await translationTranslateBatch(texts, translateTargetLang, layoutTransRequestId);
     } catch (err) {
+      failTranslationTask(layoutTransRequestId, `翻译失败: ${err}`);
       await alert(`Markdown 翻译失败: ${err}`, { title: 'Markdown 翻译', kind: 'error' });
     } finally {
       setTransRunning(false);

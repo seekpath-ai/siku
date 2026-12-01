@@ -13,9 +13,9 @@ import { useReviewStore } from '@/stores/reviewStore';
 import { useAiClassifyStore } from '@/stores/aiClassifyStore';
 import { useTabStore } from '@/stores/tabStore';
 import { useLayoutOpenStore } from '@/stores/taskCenterStore';
-import { paperLayoutCancel } from '@/lib/tauri';
+import { paperLayoutCancel, translationCancelBatch } from '@/lib/tauri';
 
-type PanelKind = 'review' | 'table' | 'classify' | 'layout' | 'batchImport';
+type PanelKind = 'review' | 'table' | 'classify' | 'layout' | 'translation' | 'batchImport';
 
 interface PanelEntry {
   id: string;
@@ -111,6 +111,13 @@ export function TaskCenterButton() {
     if (entry.kind === 'review') useReviewStore.getState().reopen();
     else if (entry.kind === 'table') useAiTableStore.getState().reopen();
     else if (entry.kind === 'classify') useAiClassifyStore.setState({ open: true });
+    else if (entry.kind === 'translation' && entry.paperId) {
+      const tabId = `reader-${entry.paperId}`;
+      const tabs = useTabStore.getState();
+      if (tabs.findById(tabId)) tabs.activate(tabId);
+      else tabs.open({ id: tabId, title: '文献', route: '/reader/$paperId', params: { paperId: entry.paperId } });
+      navigate({ to: '/reader/$paperId', params: { paperId: entry.paperId } });
+    }
     else if (entry.kind === 'layout' && entry.paperId) {
       const tabId = `reader-${entry.paperId}`;
       const tabs = useTabStore.getState();
@@ -196,6 +203,15 @@ export function TaskCenterButton() {
                         onClick={(e) => { e.stopPropagation(); void paperLayoutCancel(entry.paperId!); }}
                         className="p-1 text-text-secondary/50 hover:text-red-400"
                         title="停止任务"
+                      >
+                        <Square size={11} />
+                      </button>
+                    )}
+                    {entry.kind === 'translation' && entry.status === 'running' && (
+                      <button
+                        onClick={(e) => { e.stopPropagation(); void translationCancelBatch(entry.id.replace(/^translation:/, '')); }}
+                        className="p-1 text-text-secondary/50 hover:text-red-400"
+                        title="停止翻译"
                       >
                         <Square size={11} />
                       </button>

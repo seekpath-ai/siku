@@ -871,6 +871,7 @@ pub fn run() {
             commands::library::import_paper_from_link,
             commands::library::paper_reprocess_index,
             commands::library::paper_get_paragraphs,
+            commands::library::paper_asset_base,
             commands::library::paper_get_layout_source,
             commands::layout::paper_layout_summary,
             commands::layout::paper_layout_page,

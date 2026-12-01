@@ -343,6 +343,10 @@ export interface PaperLayoutPage {
 }
 
 /** Anchored paragraphs for the reader's dual-pane view (懒计算+本地缓存). */
+export async function paperAssetBase(): Promise<string> {
+  return invoke<string>('paper_asset_base');
+}
+
 export async function paperGetParagraphs(id: string): Promise<PaperParagraph[]> {
   return invoke<PaperParagraph[]>('paper_get_paragraphs', { id });
 }

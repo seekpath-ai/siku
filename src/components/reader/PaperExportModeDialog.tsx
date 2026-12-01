@@ -1,4 +1,6 @@
+import { useEffect, useState } from 'react';
 import { Modal } from '@/components/ui/Modal';
+
 export type PaperExportMode = 'original' | 'bilingual' | 'translated';
 
 interface Props {
@@ -13,6 +15,12 @@ interface Props {
 const FORMAT_LABEL = { md: 'Markdown', zip: 'ZIP', html: 'HTML' } as const;
 
 export function PaperExportModeDialog({ isOpen, format, hasTranslations, initialMode, onClose, onConfirm }: Props) {
+  const [selectedMode, setSelectedMode] = useState<PaperExportMode>(initialMode);
+
+  useEffect(() => {
+    if (isOpen) setSelectedMode(initialMode);
+  }, [isOpen, initialMode]);
+
   if (!isOpen || !format) return null;
   return (
     <Modal onClose={onClose} backdropClassName="bg-black/40">
@@ -29,9 +37,9 @@ export function PaperExportModeDialog({ isOpen, format, hasTranslations, initial
           ] as const).map(([mode, label, desc]) => (
             <button
               key={mode}
-              onClick={() => onConfirm(mode)}
+              onClick={() => setSelectedMode(mode)}
               className={`w-full rounded border px-3 py-2 text-left transition-colors ${
-                initialMode === mode ? 'border-primary/50 bg-primary/5' : 'border-surface-hover hover:bg-surface-hover/40'
+                selectedMode === mode ? 'border-primary/50 bg-primary/5' : 'border-surface-hover hover:bg-surface-hover/40'
               }`}
             >
               <div className="text-xs text-text-primary">{label}</div>
@@ -44,9 +52,15 @@ export function PaperExportModeDialog({ isOpen, format, hasTranslations, initial
             当前没有已生成的 Markdown 译文；双语/译文模式会全部回退为原文。
           </div>
         )}
-        <div className="mt-4 flex justify-end">
+        <div className="mt-4 flex justify-end gap-2">
           <button onClick={onClose} className="rounded border border-surface-hover px-3 py-1.5 text-xs text-text-secondary hover:bg-surface-hover">
             取消
+          </button>
+          <button
+            onClick={() => onConfirm(selectedMode)}
+            className="rounded bg-primary px-3 py-1.5 text-xs text-white hover:bg-primary/90"
+          >
+            开始导出
           </button>
         </div>
       </div>

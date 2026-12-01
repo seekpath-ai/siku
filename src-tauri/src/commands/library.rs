@@ -830,3 +830,12 @@ pub async fn paper_import_bibtex(
         .await
         .map_err(|e| e.to_string())
 }
+
+/// Base directory for device-local paper assets. Layout Markdown stores
+/// portable relative paths (layout_assets/<paper>/...); renderers must resolve
+/// them against this directory rather than the webview origin.
+#[tauri::command]
+#[instrument(skip(state))]
+pub async fn paper_asset_base(state: State<'_, AppState>) -> Result<String, String> {
+    Ok(state.app_data_dir.to_string_lossy().to_string())
+}

@@ -6,7 +6,7 @@ import { usePetContextStore } from '@/stores/petContextStore';
 import { useDialog } from '@/hooks/useDialog';
 import { useState, useEffect, useRef, useMemo, useCallback } from 'react';
 import {
-  Loader2, FileQuestion, ArrowLeft, ZoomIn, ZoomOut, StickyNote, FileText,
+  Loader2, FileQuestion, ArrowLeft, ZoomIn, ZoomOut, StickyNote, FileText, Square,
   ScanSearch, Download, Upload, MoreVertical, Pencil, Highlighter, Eraser, FileDown,
   BookOpen, LayoutGrid, RotateCw, RotateCcw, Printer, Check, Columns2, ChevronDown, ListTree,
   Languages, Sparkles,
@@ -44,7 +44,7 @@ import { useTranslationStore } from '@/stores/translationStore';
 import { useLayoutOpenStore, useTaskCenterStore, beginTranslationTask, failTranslationTask, useTranslationResumeStore } from '@/stores/taskCenterStore';
 import {
   readPdfBytes, annotationUpdateTranslation, paperRecordRead,
-  exportPdf, openPaperInSystem, paperGetParagraphs, paperReprocessIndex,
+  exportPdf, openPaperInSystem, paperGetParagraphs, paperReprocessIndex, paperAssetBase,
   paperLayoutGet, paperLayoutSummary, paperLayoutGenerate, paperLayoutCancel,
   paperLayoutMergeBlocks, paperLayoutUnmergeBlock, paperLayoutSplitFlow,
   paperLayoutUpdateBlock, paperLayoutRecropBlock, paperLayoutSaveBlockImage,
@@ -362,7 +362,7 @@ function ReaderView({ paperId }: { paperId: string }) {
   const layoutTransUnlistenRef = useRef<(() => void) | null>(null);
   const layoutTransRequestId = `layout-${paperId}`;
   const [transRunning, setTransRunning] = useState(false);
-  const [transProgress, setTransProgress] = useState<{ done: number; total: number } | null>(null);
+  const [, setTransProgress] = useState<{ done: number; total: number } | null>(null);
   const transUnlistenRef = useRef<(() => void) | null>(null);
   const transWarmedRef = useRef(false);
   const transRequestId = `compare-${paperId}`;
@@ -415,6 +415,7 @@ function ReaderView({ paperId }: { paperId: string }) {
   const [paperExportMode, setPaperExportMode] = useState<PaperExportMode>('original');
   const layoutReady = !!layoutSummary && layoutSummary.done_pages > 0;
   const [paperHtmlExport, setPaperHtmlExport] = useState<{ target: string; markdown: string } | null>(null);
+  const [paperAssetDir, setPaperAssetDir] = useState<string | undefined>(undefined);
   const paperHtmlHostRef = useRef<HTMLDivElement | null>(null);
   // Left sidebar picker (目录/缩略图) kebab menu.
   const [sideMenuOpen, setSideMenuOpen] = useState(false);
@@ -434,6 +435,12 @@ function ReaderView({ paperId }: { paperId: string }) {
   // Rotation is only changed via the toolbar buttons below, so mirror the
   // viewer's internal rotation here to keep the thumbnails aligned.
   const [rotation, setRotation] = useState(0);
+
+  useEffect(() => {
+    let active = true;
+    paperAssetBase().then((dir) => { if (active) setPaperAssetDir(dir); }).catch(() => {});
+    return () => { active = false; };
+  }, []);
 
   useEffect(() => {
     setReaderState(paperId, {
@@ -2595,18 +2602,6 @@ function ReaderView({ paperId }: { paperId: string }) {
                   onClose={() => setTranslateSel(null)}
                 />
               )}
-              <PaperExportModeDialog
-                isOpen={paperExportKind !== null}
-                format={paperExportKind}
-                hasTranslations={Object.keys(layoutTranslations).length > 0}
-                initialMode={paperExportMode}
-                onClose={() => setPaperExportKind(null)}
-                onConfirm={(mode) => {
-                  const kind = paperExportKind;
-                  setPaperExportKind(null);
-                  if (kind) void handlePaperExport(kind, mode);
-                }}
-              />
               <ExportStructureInputDialog
                 isOpen={showExportDialog}
                 onClose={() => setShowExportDialog(false)}
@@ -2684,8 +2679,8 @@ function ReaderView({ paperId }: { paperId: string }) {
                     className={`flex items-center gap-1 rounded px-2 py-0.5 text-xs ${transRunning ? 'bg-primary/10 text-primary' : 'text-text-secondary hover:bg-surface-hover disabled:opacity-40'}`}
                     title={transRunning ? '取消翻译（已完成结果会保留在缓存）' : '翻译当前视图，结果缓存到本地'}
                   >
-                    {transRunning ? <Loader2 size={13} className="animate-spin" /> : <Languages size={13} />}
-                    {transRunning && transProgress ? `${transProgress.done}/${transProgress.total}` : '翻译'}
+                    {transRunning ? <Square size={12} /> : <Languages size={13} />}
+                    {transRunning ? '中止' : '翻译'}
                   </button>
                   <div className="flex items-center overflow-hidden rounded border border-surface-hover text-xs">
                     {(['orig', 'bilingual', 'trans'] as const).map((m) => (
@@ -2854,9 +2849,21 @@ function ReaderView({ paperId }: { paperId: string }) {
               />
 
       </div>
+      <PaperExportModeDialog
+        isOpen={paperExportKind !== null}
+        format={paperExportKind}
+        hasTranslations={Object.keys(layoutTranslations).length > 0}
+        initialMode={paperExportMode}
+        onClose={() => setPaperExportKind(null)}
+        onConfirm={(mode) => {
+          const kind = paperExportKind;
+          setPaperExportKind(null);
+          if (kind) void handlePaperExport(kind, mode);
+        }}
+      />
       {paperHtmlExport && (
         <div ref={paperHtmlHostRef} aria-hidden style={{ position: 'fixed', left: -10000, top: 0, width: 860 }} className="prose prose-invert max-w-none bg-background text-text-primary">
-          <WikiMarkdown content={paperHtmlExport.markdown} notes={[]} onNavigate={() => {}} />
+          <WikiMarkdown content={paperHtmlExport.markdown} notes={[]} onNavigate={() => {}} attachmentsDir={paperAssetDir} />
         </div>
       )}
     </div>

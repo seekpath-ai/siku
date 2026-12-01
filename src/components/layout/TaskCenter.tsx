@@ -12,7 +12,7 @@ import { useAiTableStore } from '@/stores/aiTableStore';
 import { useReviewStore } from '@/stores/reviewStore';
 import { useAiClassifyStore } from '@/stores/aiClassifyStore';
 import { useTabStore } from '@/stores/tabStore';
-import { useLayoutOpenStore } from '@/stores/taskCenterStore';
+import { useLayoutOpenStore, useTranslationResumeStore } from '@/stores/taskCenterStore';
 import { paperLayoutCancel, translationCancelBatch } from '@/lib/tauri';
 
 type PanelKind = 'review' | 'table' | 'classify' | 'layout' | 'translation' | 'batchImport';
@@ -26,6 +26,7 @@ interface PanelEntry {
   updatedAt: number;
   disabled?: boolean;
   paperId?: string;
+  translationKind?: 'text' | 'layout';
 }
 
 function StatusIcon({ status }: { status: TaskStatus }) {
@@ -128,6 +129,18 @@ export function TaskCenterButton() {
     }
   };
 
+  const resumeTranslation = (entry: PanelEntry) => {
+    if (!entry.paperId) return;
+    setOpen(false);
+    useTaskCenterStore.getState().dismiss(entry.id);
+    useTranslationResumeStore.getState().request(entry.paperId, entry.translationKind ?? 'text');
+    const tabId = `reader-${entry.paperId}`;
+    const tabs = useTabStore.getState();
+    if (tabs.findById(tabId)) tabs.activate(tabId);
+    else tabs.open({ id: tabId, title: '文献', route: '/reader/$paperId', params: { paperId: entry.paperId } });
+    navigate({ to: '/reader/$paperId', params: { paperId: entry.paperId } });
+  };
+
   const clearFinished = () => {
     useTaskCenterStore.getState().clearFinished();
     const s = useBatchImportStore.getState();
@@ -214,6 +227,15 @@ export function TaskCenterButton() {
                         title="停止翻译"
                       >
                         <Square size={11} />
+                      </button>
+                    )}
+                    {entry.kind === 'translation' && entry.status === 'interrupted' && entry.paperId && (
+                      <button
+                        onClick={(e) => { e.stopPropagation(); resumeTranslation(entry); }}
+                        className="rounded border border-surface-hover px-1.5 py-0.5 text-[10px] text-text-secondary hover:text-primary"
+                        title="继续翻译"
+                      >
+                        继续翻译
                       </button>
                     )}
                   </div>

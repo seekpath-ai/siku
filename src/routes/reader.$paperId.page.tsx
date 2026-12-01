@@ -40,7 +40,7 @@ import { useSnippetStore } from '@/stores/snippetStore';
 import { useReaderStore } from '@/stores/readerStore';
 import { useEvidenceStore } from '@/stores/evidenceStore';
 import { useTranslationStore } from '@/stores/translationStore';
-import { useLayoutOpenStore, useTaskCenterStore, beginTranslationTask, failTranslationTask } from '@/stores/taskCenterStore';
+import { useLayoutOpenStore, useTaskCenterStore, beginTranslationTask, failTranslationTask, useTranslationResumeStore } from '@/stores/taskCenterStore';
 import {
   readPdfBytes, annotationUpdateTranslation, paperRecordRead,
   exportPdf, openPaperInSystem, paperGetParagraphs, paperReprocessIndex,
@@ -1056,7 +1056,7 @@ function ReaderView({ paperId }: { paperId: string }) {
     setTransRunning(true);
     setTransErrors({});
     setTransProgress({ done: items.length - missing, total: items.length });
-    beginTranslationTask(transRequestId, paperId, `翻译 · ${paper?.title ?? '论文'}`, items.length);
+    beginTranslationTask(transRequestId, paperId, `翻译 · ${paper?.title ?? '论文'}`, items.length, 'text');
     const unlisten = await listen<TranslationBatchEvent>('translation:batch-event', (event) => {
       const e = event.payload;
       if (e.request_id !== transRequestId) return;
@@ -1224,7 +1224,7 @@ function ReaderView({ paperId }: { paperId: string }) {
     setTransRunning(true);
     setLayoutTransErrors({});
     setTransProgress({ done: items.length - missing.length, total: items.length });
-    beginTranslationTask(layoutTransRequestId, paperId, `翻译 · ${paper?.title ?? '论文'}`, items.length);
+    beginTranslationTask(layoutTransRequestId, paperId, `翻译 · ${paper?.title ?? '论文'}`, items.length, 'layout');
     const unlisten = await listen<TranslationBatchEvent>('translation:batch-event', (event) => {
       const e = event.payload;
       if (e.request_id !== layoutTransRequestId) return;
@@ -1350,6 +1350,18 @@ function ReaderView({ paperId }: { paperId: string }) {
       });
     }
   };
+
+  const translationResumeKind = useTranslationResumeStore((s) => s.paperId === paperId ? s.kind : null);
+  useEffect(() => {
+    if (!translationResumeKind || transRunning) return;
+    if (translationResumeKind === 'layout' && layout) {
+      useTranslationResumeStore.getState().consume();
+      void handleTranslateLayout();
+    } else if (translationResumeKind === 'text' && compareParagraphs) {
+      useTranslationResumeStore.getState().consume();
+      void handleTranslateAll();
+    }
+  }, [translationResumeKind, transRunning, layout, compareParagraphs]);
 
   const handleTranslateLayoutTitle = async (force: boolean) => {
     const title = layout?.frontmatter.title?.raw?.trim();

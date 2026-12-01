@@ -1752,6 +1752,12 @@ pub async fn init(app_handle: &tauri::AppHandle) -> anyhow::Result<Db> {
     sqlx::query("CREATE INDEX IF NOT EXISTS idx_translation_jobs_paper ON translation_jobs(paper_id)")
         .execute(&db)
         .await?;
+    // A task cannot survive an app restart. Any row still marked running was
+    // left by the previous process; surface it as interrupted instead of
+    // pretending it is still progressing.
+    sqlx::query("UPDATE translation_jobs SET status = 'interrupted' WHERE status = 'running'")
+        .execute(&db)
+        .await?;
     sqlx::query(
         "CREATE TABLE IF NOT EXISTS translation_job_items (
             request_id TEXT NOT NULL,

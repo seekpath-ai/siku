@@ -154,14 +154,14 @@ pub async fn translation_translate_marked(
 pub async fn translation_jobs_active(
     state: State<'_, AppState>,
 ) -> Result<Vec<serde_json::Value>, String> {
-    let rows: Vec<(String, String, String, i64, i64, i64, String)> = sqlx::query_as(
-        "SELECT request_id, paper_id, title, total, done, failed, status
+    let rows: Vec<(String, String, String, i64, i64, i64, String, String)> = sqlx::query_as(
+        "SELECT request_id, paper_id, title, total, done, failed, status, kind
          FROM translation_jobs ORDER BY updated_at DESC LIMIT 30",
     )
     .fetch_all(&state.db)
     .await
     .map_err(|e| e.to_string())?;
-    Ok(rows.into_iter().map(|(request_id, paper_id, title, total, done, failed, status)| {
+    Ok(rows.into_iter().map(|(request_id, paper_id, title, total, done, failed, status, kind)| {
         serde_json::json!({
             "request_id": request_id,
             "paper_id": paper_id,
@@ -170,6 +170,7 @@ pub async fn translation_jobs_active(
             "done": done,
             "failed": failed,
             "status": status,
+            "kind": kind,
         })
     }).collect())
 }

@@ -15,7 +15,7 @@ import {
 /** 全局任务中心：汇总本次会话的长时间 AI 任务。 */
 
 export type TaskKind = 'review' | 'table' | 'classify' | 'layout' | 'translation';
-export type TaskStatus = 'running' | 'done' | 'partial' | 'cancelled' | 'error' | 'stopped';
+export type TaskStatus = 'running' | 'done' | 'partial' | 'cancelled' | 'error' | 'stopped' | 'interrupted';
 
 export interface TaskCenterItem {
   /** 唯一任务 ID。layout 使用 layout:<paperId>，其它沿用 kind。 */
@@ -33,6 +33,7 @@ export interface TaskCenterItem {
   model?: string;
   done?: number;
   total?: number;
+  translationKind?: 'text' | 'layout';
 }
 
 interface TaskCenterState {
@@ -74,6 +75,21 @@ export const useLayoutOpenStore = create<LayoutOpenState>((set) => ({
   consume: (paperId) => set((s) => (s.paperId === paperId ? { paperId: null, running: false } : s)),
 }));
 
+interface TranslationResumeState {
+  paperId: string | null;
+  kind: 'text' | 'layout' | null;
+  request: (paperId: string, kind: 'text' | 'layout') => void;
+  consume: () => void;
+}
+
+/** Task-center "继续翻译": Reader consumes this after its data is ready. */
+export const useTranslationResumeStore = create<TranslationResumeState>((set) => ({
+  paperId: null,
+  kind: null,
+  request: (paperId, kind) => set({ paperId, kind }),
+  consume: () => set({ paperId: null, kind: null }),
+}));
+
 function upsert(
   id: string,
   kind: TaskKind,
@@ -102,6 +118,7 @@ function upsert(
           model: meta?.model ?? prev?.model,
           done: meta?.done ?? prev?.done,
           total: meta?.total ?? prev?.total,
+          translationKind: prev?.translationKind,
         },
       },
     };
@@ -114,11 +131,16 @@ export function beginTranslationTask(
   paperId: string,
   title: string,
   total: number,
+  kind: 'text' | 'layout' = 'text',
 ) {
-  upsert(`translation:${requestId}`, 'translation', title, `翻译 0/${total}`, 'running', paperId, {
+  const id = `translation:${requestId}`;
+  upsert(id, 'translation', title, `翻译 0/${total}`, 'running', paperId, {
     done: 0,
     total,
   });
+  useTaskCenterStore.setState((state) => ({
+    items: { ...state.items, [id]: { ...state.items[id], translationKind: kind } },
+  }));
 }
 
 export function failTranslationTask(requestId: string, message: string) {
@@ -254,15 +276,20 @@ export function ensureTaskCenterListeners() {
       const status: TaskStatus = job.status === 'done' ? 'done'
         : job.status === 'partial' ? 'partial'
         : job.status === 'cancelled' ? 'cancelled'
-        : job.status === 'error' ? 'error' : 'running';
+        : job.status === 'error' ? 'error'
+        : job.status === 'interrupted' ? 'interrupted' : 'running';
       const label = status === 'done' ? '翻译 已完成'
         : status === 'partial' ? `翻译 部分完成 · ${job.failed} 失败`
         : status === 'cancelled' ? '翻译 已取消'
         : status === 'error' ? '翻译 失败'
+        : status === 'interrupted' ? '翻译 已中断'
         : `翻译 ${job.done}/${job.total || '?'}`;
       upsert(id, 'translation', job.title || '翻译', label, status, job.paper_id, {
         done: job.done, total: job.total,
       });
+      useTaskCenterStore.setState((state) => ({
+        items: { ...state.items, [id]: { ...state.items[id], translationKind: job.kind } },
+      }));
     }
   }).catch(() => {});
 }

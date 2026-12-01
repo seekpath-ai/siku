@@ -1785,7 +1785,8 @@ export interface TranslationJobSummary {
   total: number;
   done: number;
   failed: number;
-  status: 'running' | 'done' | 'partial' | 'cancelled' | 'error';
+  status: 'running' | 'done' | 'partial' | 'cancelled' | 'error' | 'interrupted';
+  kind?: 'text' | 'layout';
 }
 
 export interface TranslationJobSnapshot extends TranslationJobSummary {

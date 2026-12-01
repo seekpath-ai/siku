@@ -7,7 +7,7 @@ import { useDialog } from '@/hooks/useDialog';
 import { useState, useEffect, useRef, useMemo, useCallback } from 'react';
 import {
   Loader2, FileQuestion, ArrowLeft, ZoomIn, ZoomOut, StickyNote, FileText,
-  ScanSearch, Download, Upload, MoreVertical, Pencil, Highlighter, Eraser,
+  ScanSearch, Download, Upload, MoreVertical, Pencil, Highlighter, Eraser, FileDown,
   BookOpen, LayoutGrid, RotateCw, RotateCcw, Printer, Check, Columns2, ChevronDown, ListTree,
   Languages, Sparkles,
 } from 'lucide-react';
@@ -44,14 +44,16 @@ import { useLayoutOpenStore, useTaskCenterStore, beginTranslationTask, failTrans
 import {
   readPdfBytes, annotationUpdateTranslation, paperRecordRead,
   exportPdf, openPaperInSystem, paperGetParagraphs, paperReprocessIndex,
-  paperLayoutGet, paperLayoutGenerate, paperLayoutCancel,
+  paperLayoutGet, paperLayoutSummary, paperLayoutGenerate, paperLayoutCancel,
   paperLayoutMergeBlocks, paperLayoutUnmergeBlock, paperLayoutSplitFlow,
   paperLayoutUpdateBlock, paperLayoutRecropBlock, paperLayoutSaveBlockImage,
   translateText, translationTranslateMarked, translationLookupCached, translationTranslateBatch, translationCancelBatch, translationJobGet,
+  noteExportBundle, noteExportImageDataUrl, saveTextFile,
   type TranslationBatchEvent,
 } from '@/lib/tauri';
 import { listen } from '@/lib/events';
 import type { PaperParagraph, PaperLayout, PaperLayoutBlock, PaperLayoutPageEvent, PaperLayoutStartEvent, PaperLayoutStreamEvent, PaperLayoutEndEvent } from '@/lib/tauri';
+import { WikiMarkdown } from '@/components/notes/WikiMarkdown';
 import type { DrawingTool, Stroke } from '@/components/reader/drawing';
 import { DRAWING_COLORS, DEFAULT_PEN_COLOR, DEFAULT_HIGHLIGHTER_COLOR } from '@/components/reader/drawing';
 
@@ -407,6 +409,9 @@ function ReaderView({ paperId }: { paperId: string }) {
   const [showImportDialog, setShowImportDialog] = useState(false);
   const [moreOpen, setMoreOpen] = useState(false);
   const moreRef = useRef<HTMLDivElement>(null);
+  const [layoutReady, setLayoutReady] = useState(false);
+  const [paperHtmlExport, setPaperHtmlExport] = useState<{ target: string; markdown: string } | null>(null);
+  const paperHtmlHostRef = useRef<HTMLDivElement | null>(null);
   // Left sidebar picker (目录/缩略图) kebab menu.
   const [sideMenuOpen, setSideMenuOpen] = useState(false);
   const sideMenuRef = useRef<HTMLDivElement>(null);
@@ -541,6 +546,15 @@ function ReaderView({ paperId }: { paperId: string }) {
     document.addEventListener('click', onClick, true);
     return () => document.removeEventListener('click', onClick, true);
   }, [moreOpen]);
+
+  useEffect(() => {
+    if (!moreOpen) return;
+    let active = true;
+    paperLayoutSummary(paperId)
+      .then((summary) => { if (active) setLayoutReady(!!summary?.complete); })
+      .catch(() => { if (active) setLayoutReady(false); });
+    return () => { active = false; };
+  }, [moreOpen, paperId]);
 
   // Close the left-sidebar picker dropdown when clicking outside.
   useEffect(() => {
@@ -1964,6 +1978,107 @@ function ReaderView({ paperId }: { paperId: string }) {
     }
   };
 
+  const buildPaperMarkdown = (data: PaperLayout): string => {
+    const fm = data.frontmatter as Record<string, { raw?: string; values?: string[] }>;
+    const title = fm.title?.raw?.trim() || paper?.title || '未命名论文';
+    const authors = fm.authors?.values?.length ? fm.authors.values.join(', ') : fm.authors?.raw?.trim();
+    const lines = [`# ${title}`];
+    if (authors) lines.push('', authors);
+    for (const page of data.pages) {
+      for (const block of page.blocks) {
+        if (!block.visible) continue;
+        const text = (block.markdown || block.source_text || '').trim();
+        if (text) lines.push('', text);
+      }
+    }
+    return lines.join('\n');
+  };
+
+  const handlePaperExport = async (kind: 'md' | 'zip' | 'html') => {
+    setMoreOpen(false);
+    if (!layoutReady) {
+      await alert('需要先完成 AI 版式识别，才能导出结构化 Markdown。', {
+        title: '需要 AI 版式',
+        kind: 'warning',
+      });
+      return;
+    }
+    try {
+      const data = layout ?? await paperLayoutGet(paperId);
+      if (!data) {
+        await alert('AI 版式尚未生成。', { title: '导出', kind: 'warning' });
+        return;
+      }
+      const markdown = buildPaperMarkdown(data);
+      const base = (paper?.title || paperId).replace(/[\\/:*?"<>|]/g, '_');
+      const { save } = await import('@tauri-apps/plugin-dialog');
+      if (kind === 'html') {
+        const target = await save({ defaultPath: `${base}.html`, filters: [{ name: 'HTML', extensions: ['html'] }] });
+        if (target) setPaperHtmlExport({ target, markdown });
+        return;
+      }
+      const isZip = kind === 'zip';
+      const target = await save({
+        defaultPath: `${base}.${isZip ? 'zip' : 'md'}`,
+        filters: [{ name: isZip ? 'ZIP' : 'Markdown', extensions: [isZip ? 'zip' : 'md'] }],
+      });
+      if (!target) return;
+      const result = await noteExportBundle(target, markdown, '', isZip);
+      await alert(`已导出${isZip ? ' ZIP' : ' Markdown'}：${result.images} 张图片`, {
+        title: '导出完成',
+        kind: 'success',
+      });
+    } catch (err) {
+      await alert(String(err), { title: '导出失败', kind: 'error' });
+    }
+  };
+
+  useEffect(() => {
+    if (!paperHtmlExport) return;
+    let cancelled = false;
+    const timer = window.setTimeout(async () => {
+      try {
+        const host = paperHtmlHostRef.current;
+        if (!host) return;
+        const imgs = [...host.querySelectorAll('img')];
+        await Promise.all(imgs.map((img) => img.complete ? Promise.resolve() : new Promise<void>((resolve) => {
+          img.addEventListener('load', () => resolve(), { once: true });
+          img.addEventListener('error', () => resolve(), { once: true });
+          window.setTimeout(resolve, 2500);
+        })));
+        for (const img of imgs) {
+          const src = img.getAttribute('src');
+          if (!src || src.startsWith('data:')) continue;
+          try {
+            const original = img.getAttribute('data-export-src') || '';
+            if (original && !/^(https?:|data:|asset:)/i.test(original)) {
+              img.setAttribute('src', await noteExportImageDataUrl(original, ''));
+            } else if (src && !src.startsWith('data:')) {
+              const resp = await fetch(src);
+              const blob = await resp.blob();
+              const bytes = new Uint8Array(await blob.arrayBuffer());
+              let binary = '';
+              for (let i = 0; i < bytes.length; i += 0x8000) binary += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+              img.setAttribute('src', `data:${blob.type || 'image/png'};base64,${btoa(binary)}`);
+            }
+          } catch { /* keep asset URL */ }
+        }
+        if (cancelled) return;
+        const clone = host.cloneNode(true) as HTMLElement;
+        clone.querySelectorAll('button').forEach((b) => b.remove());
+        const title = (paper?.title || '论文').replace(/[<>&"]/g, (c) => ({ '<': '&lt;', '>': '&gt;', '&': '&amp;', '"': '&quot;' }[c] ?? c));
+        const html = `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${title}</title><style>body{max-width:860px;margin:40px auto;padding:0 24px;color:#1f2937;background:#fff;font:16px/1.75 -apple-system,BlinkMacSystemFont,"Segoe UI","Noto Sans SC",sans-serif}h1,h2,h3{line-height:1.3;margin:1.4em 0 .6em}img{max-width:100%;height:auto;border-radius:4px}pre{background:#f3f4f6;padding:14px;border-radius:6px;overflow:auto}code{font-family:ui-monospace,Consolas,monospace}table{border-collapse:collapse;width:100%;margin:1em 0}th,td{border:1px solid #d1d5db;padding:6px 10px;text-align:left}blockquote{border-left:3px solid #d1d5db;margin:1em 0;padding-left:1em;color:#4b5563}</style></head><body>${clone.innerHTML}</body></html>`;
+        await saveTextFile(paperHtmlExport.target, html);
+        await alert('已导出 HTML', { title: '导出完成', kind: 'success' });
+      } catch (err) {
+        await alert(String(err), { title: '导出 HTML 失败', kind: 'error' });
+      } finally {
+        if (!cancelled) setPaperHtmlExport(null);
+      }
+    }, 350);
+    return () => { cancelled = true; window.clearTimeout(timer); };
+  }, [paperHtmlExport, paper?.title]);
+
   const handlePasswordSubmit = (pw: string) => {
     setPassword(pw);
   };
@@ -2306,6 +2421,28 @@ function ReaderView({ paperId }: { paperId: string }) {
                 <Printer size={13} />
                 打印
               </button>
+              <div className="my-1 border-t border-surface-hover/70" />
+              <div className="px-3 pb-0.5 pt-1 text-[10px] uppercase tracking-wider text-text-secondary/40">导出</div>
+              {[
+                ['md', '导出 Markdown'],
+                ['zip', '导出 ZIP'],
+                ['html', '导出 HTML'],
+              ].map(([kind, label]) => (
+                <button
+                  key={kind}
+                  aria-disabled={!layoutReady}
+                  title={layoutReady ? label : '需要先完成 AI 版式识别'}
+                  onClick={() => { void handlePaperExport(kind as 'md' | 'zip' | 'html'); }}
+                  className={`w-full flex items-center gap-2 px-3 py-1.5 text-xs transition-colors ${
+                    layoutReady
+                      ? 'text-text-secondary hover:bg-surface-hover hover:text-text-primary'
+                      : 'text-text-secondary/40 cursor-not-allowed'
+                  }`}
+                >
+                  <FileDown size={13} />
+                  {label}
+                </button>
+              ))}
               <div className="my-1 border-t border-surface-hover/70" />
               <div className="px-3 pb-0.5 pt-1 text-[10px] uppercase tracking-wider text-text-secondary/40">AI 标注</div>
               <button
@@ -2671,6 +2808,11 @@ function ReaderView({ paperId }: { paperId: string }) {
               />
 
       </div>
+      {paperHtmlExport && (
+        <div ref={paperHtmlHostRef} aria-hidden style={{ position: 'fixed', left: -10000, top: 0, width: 860 }} className="prose prose-invert max-w-none bg-background text-text-primary">
+          <WikiMarkdown content={paperHtmlExport.markdown} notes={[]} onNavigate={() => {}} />
+        </div>
+      )}
     </div>
   );
 }

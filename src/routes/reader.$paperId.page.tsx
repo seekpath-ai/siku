@@ -20,6 +20,7 @@ import { LayoutRunSidebar } from '@/components/reader/LayoutRunSidebar';
 import { TranslateScopeDialog, type TranslationScope } from '@/components/reader/TranslateScopeDialog';
 import { LayoutGenerateScopeDialog } from '@/components/reader/LayoutGenerateScopeDialog';
 import { MergeBlocksDialog } from '@/components/reader/MergeBlocksDialog';
+import { PaperExportModeDialog, type PaperExportMode } from '@/components/reader/PaperExportModeDialog';
 import { TextTranslateScopeDialog } from '@/components/reader/TextTranslateScopeDialog';
 import type { StructureOverlayRegion } from '@/components/reader/StructureOverlay';
 import { PdfOutline } from '@/components/reader/PdfOutline';
@@ -410,6 +411,8 @@ function ReaderView({ paperId }: { paperId: string }) {
   const [moreOpen, setMoreOpen] = useState(false);
   const moreRef = useRef<HTMLDivElement>(null);
   const [layoutSummary, setLayoutSummary] = useState<PaperLayoutSummary | null>(null);
+  const [paperExportKind, setPaperExportKind] = useState<'md' | 'zip' | 'html' | null>(null);
+  const [paperExportMode, setPaperExportMode] = useState<PaperExportMode>('original');
   const layoutReady = !!layoutSummary && layoutSummary.done_pages > 0;
   const [paperHtmlExport, setPaperHtmlExport] = useState<{ target: string; markdown: string } | null>(null);
   const paperHtmlHostRef = useRef<HTMLDivElement | null>(null);
@@ -1979,24 +1982,45 @@ function ReaderView({ paperId }: { paperId: string }) {
     }
   };
 
-  const buildPaperMarkdown = (data: PaperLayout): string => {
+  const buildPaperMarkdown = (data: PaperLayout, mode: PaperExportMode): string => {
     const fm = data.frontmatter as Record<string, { raw?: string; values?: string[] }>;
     const title = fm.title?.raw?.trim() || paper?.title || '未命名论文';
+    const titleTrans = layoutTranslations['__title__']?.trim();
     const authors = fm.authors?.values?.length ? fm.authors.values.join(', ') : fm.authors?.raw?.trim();
-    const lines = [`# ${title}`];
+    let heading = `# ${title}`;
+    if (mode === 'translated' && titleTrans) heading = `# ${titleTrans}`;
+    else if (mode === 'bilingual' && titleTrans) heading += `\n\n> 译文：${titleTrans}`;
+    const lines = [heading];
     if (authors) lines.push('', authors);
+    const skip = new Set(['figure', 'table', 'formula', 'code', 'metadata', 'page-header', 'page-footer']);
     for (const page of data.pages) {
       for (const block of page.blocks) {
         if (!block.visible) continue;
-        const text = (block.markdown || block.source_text || '').trim();
-        if (text) lines.push('', text);
+        const original = (block.markdown || block.source_text || '').trim();
+        if (!original) continue;
+        const trans = layoutTranslations[block.id]?.trim();
+        let text = original;
+        if (trans && !skip.has(block.type)) {
+          if (mode === 'translated') text = trans;
+          else if (mode === 'bilingual') text = `${original}\n\n> 译文：${trans}`;
+        }
+        lines.push('', text);
       }
     }
     return lines.join('\n');
   };
 
-  const handlePaperExport = async (kind: 'md' | 'zip' | 'html') => {
+  const openPaperExport = async (kind: 'md' | 'zip' | 'html') => {
     setMoreOpen(false);
+    if (!layoutReady) {
+      await alert('需要先完成 AI 版式识别，才能导出结构化 Markdown。', { title: '需要 AI 版式', kind: 'warning' });
+      return;
+    }
+    setPaperExportMode(transMode === 'bilingual' ? 'bilingual' : transMode === 'trans' ? 'translated' : 'original');
+    setPaperExportKind(kind);
+  };
+
+  const handlePaperExport = async (kind: 'md' | 'zip' | 'html', mode: PaperExportMode) => {
     if (!layoutReady) {
       await alert('需要先完成 AI 版式识别，才能导出结构化 Markdown。', {
         title: '需要 AI 版式',
@@ -2017,7 +2041,7 @@ function ReaderView({ paperId }: { paperId: string }) {
         await alert('AI 版式尚未生成。', { title: '导出', kind: 'warning' });
         return;
       }
-      const markdown = buildPaperMarkdown(data);
+      const markdown = buildPaperMarkdown(data, mode);
       const base = (paper?.title || paperId).replace(/[\\/:*?"<>|]/g, '_');
       const { save } = await import('@tauri-apps/plugin-dialog');
       if (kind === 'html') {
@@ -2442,7 +2466,7 @@ function ReaderView({ paperId }: { paperId: string }) {
                   key={kind}
                   aria-disabled={!layoutReady}
                   title={!layoutReady ? '需要先完成 AI 版式识别' : layoutSummary && !layoutSummary.complete ? `已识别 ${layoutSummary.done_pages}/${layoutSummary.total_pages} 页，仅导出已识别内容` : label}
-                  onClick={() => { void handlePaperExport(kind as 'md' | 'zip' | 'html'); }}
+                  onClick={() => { void openPaperExport(kind as 'md' | 'zip' | 'html'); }}
                   className={`w-full flex items-center gap-2 px-3 py-1.5 text-xs transition-colors ${
                     layoutReady
                       ? 'text-text-secondary hover:bg-surface-hover hover:text-text-primary'
@@ -2571,6 +2595,18 @@ function ReaderView({ paperId }: { paperId: string }) {
                   onClose={() => setTranslateSel(null)}
                 />
               )}
+              <PaperExportModeDialog
+                isOpen={paperExportKind !== null}
+                format={paperExportKind}
+                hasTranslations={Object.keys(layoutTranslations).length > 0}
+                initialMode={paperExportMode}
+                onClose={() => setPaperExportKind(null)}
+                onConfirm={(mode) => {
+                  const kind = paperExportKind;
+                  setPaperExportKind(null);
+                  if (kind) void handlePaperExport(kind, mode);
+                }}
+              />
               <ExportStructureInputDialog
                 isOpen={showExportDialog}
                 onClose={() => setShowExportDialog(false)}

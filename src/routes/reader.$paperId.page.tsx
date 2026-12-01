@@ -52,7 +52,7 @@ import {
   type TranslationBatchEvent,
 } from '@/lib/tauri';
 import { listen } from '@/lib/events';
-import type { PaperParagraph, PaperLayout, PaperLayoutBlock, PaperLayoutPageEvent, PaperLayoutStartEvent, PaperLayoutStreamEvent, PaperLayoutEndEvent } from '@/lib/tauri';
+import type { PaperParagraph, PaperLayout, PaperLayoutBlock, PaperLayoutPageEvent, PaperLayoutStartEvent, PaperLayoutStreamEvent, PaperLayoutEndEvent, PaperLayoutSummary } from '@/lib/tauri';
 import { WikiMarkdown } from '@/components/notes/WikiMarkdown';
 import type { DrawingTool, Stroke } from '@/components/reader/drawing';
 import { DRAWING_COLORS, DEFAULT_PEN_COLOR, DEFAULT_HIGHLIGHTER_COLOR } from '@/components/reader/drawing';
@@ -409,7 +409,8 @@ function ReaderView({ paperId }: { paperId: string }) {
   const [showImportDialog, setShowImportDialog] = useState(false);
   const [moreOpen, setMoreOpen] = useState(false);
   const moreRef = useRef<HTMLDivElement>(null);
-  const [layoutReady, setLayoutReady] = useState(false);
+  const [layoutSummary, setLayoutSummary] = useState<PaperLayoutSummary | null>(null);
+  const layoutReady = !!layoutSummary && layoutSummary.done_pages > 0;
   const [paperHtmlExport, setPaperHtmlExport] = useState<{ target: string; markdown: string } | null>(null);
   const paperHtmlHostRef = useRef<HTMLDivElement | null>(null);
   // Left sidebar picker (目录/缩略图) kebab menu.
@@ -551,8 +552,8 @@ function ReaderView({ paperId }: { paperId: string }) {
     if (!moreOpen) return;
     let active = true;
     paperLayoutSummary(paperId)
-      .then((summary) => { if (active) setLayoutReady(!!summary?.complete); })
-      .catch(() => { if (active) setLayoutReady(false); });
+      .then((summary) => { if (active) setLayoutSummary(summary); })
+      .catch(() => { if (active) setLayoutSummary(null); });
     return () => { active = false; };
   }, [moreOpen, paperId]);
 
@@ -2003,6 +2004,13 @@ function ReaderView({ paperId }: { paperId: string }) {
       });
       return;
     }
+    if (layoutSummary && !layoutSummary.complete) {
+      const ok = await confirm(
+        `当前 AI 版式仅完成 ${layoutSummary.done_pages}/${layoutSummary.total_pages} 页；导出将只包含已识别页面。是否继续？`,
+        '导出部分版式',
+      );
+      if (!ok) return;
+    }
     try {
       const data = layout ?? await paperLayoutGet(paperId);
       if (!data) {
@@ -2298,7 +2306,9 @@ function ReaderView({ paperId }: { paperId: string }) {
         <button
           onClick={async () => {
             if (readingMode) { setReadingMode(false); return; }
-            if (layout) {
+            const existing = layout ?? await paperLayoutGet(paperId).catch(() => null);
+            if (existing) {
+              setLayout(existing);
               setPanel('compare');
               setCompareView('layout');
               setLayoutRunOpen(false);
@@ -2431,7 +2441,7 @@ function ReaderView({ paperId }: { paperId: string }) {
                 <button
                   key={kind}
                   aria-disabled={!layoutReady}
-                  title={layoutReady ? label : '需要先完成 AI 版式识别'}
+                  title={!layoutReady ? '需要先完成 AI 版式识别' : layoutSummary && !layoutSummary.complete ? `已识别 ${layoutSummary.done_pages}/${layoutSummary.total_pages} 页，仅导出已识别内容` : label}
                   onClick={() => { void handlePaperExport(kind as 'md' | 'zip' | 'html'); }}
                   className={`w-full flex items-center gap-2 px-3 py-1.5 text-xs transition-colors ${
                     layoutReady

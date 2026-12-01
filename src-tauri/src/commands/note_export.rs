@@ -129,14 +129,19 @@ fn rewrite_images(markdown: &str, assets_dir: &Path, attachments_dir: &Path) -> 
 
 /// Read a local attachment as a data URL for self-contained HTML export.
 #[tauri::command]
-#[instrument(skip(_state))]
+#[instrument(skip(state))]
 pub async fn note_export_image_data_url(
-    _state: State<'_, crate::AppState>,
+    state: State<'_, crate::AppState>,
     src: String,
     attachments_dir: String,
 ) -> Result<String, String> {
     use base64::Engine;
-    let path = resolve_image(&src, Path::new(&attachments_dir))
+    let base = if attachments_dir.trim().is_empty() {
+        state.app_data_dir.clone()
+    } else {
+        PathBuf::from(&attachments_dir)
+    };
+    let path = resolve_image(&src, &base)
         .ok_or_else(|| format!("图片不存在: {src}"))?;
     let bytes = fs::read(&path).map_err(|e| e.to_string())?;
     let mime = match path.extension().and_then(|s| s.to_str()).unwrap_or("").to_ascii_lowercase().as_str() {
@@ -151,9 +156,9 @@ pub async fn note_export_image_data_url(
 
 /// Export a note as Markdown + a sibling assets folder, or as a zip bundle.
 #[tauri::command]
-#[instrument(skip(_state))]
+#[instrument(skip(state))]
 pub async fn note_export_bundle(
-    _state: State<'_, crate::AppState>,
+    state: State<'_, crate::AppState>,
     target: String,
     markdown: String,
     attachments_dir: String,
@@ -162,7 +167,11 @@ pub async fn note_export_bundle(
     let target_path = PathBuf::from(&target);
     let parent = target_path.parent().unwrap_or_else(|| Path::new("."));
     fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-    let attachments = PathBuf::from(attachments_dir);
+    let attachments = if attachments_dir.trim().is_empty() {
+        state.app_data_dir.clone()
+    } else {
+        PathBuf::from(attachments_dir)
+    };
     let assets_dir = folder_for(&target_path);
     fs::create_dir_all(&assets_dir).map_err(|e| e.to_string())?;
     let (rewritten, copied, missing) = rewrite_images(&markdown, &assets_dir, &attachments);

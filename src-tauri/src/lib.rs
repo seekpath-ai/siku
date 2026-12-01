@@ -1098,6 +1098,7 @@ pub fn run() {
             commands::translation::translation_lookup_cached,
             commands::translation::translation_translate_batch,
             commands::translation::translation_cancel_batch,
+            commands::translation::translation_jobs_active,
             // Region detection
             // LLM Providers
             commands::llm_provider::llm_provider_list,

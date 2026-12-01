@@ -1081,6 +1081,8 @@ function ReaderView({ paperId }: { paperId: string }) {
         items.map((item) => item.text),
         translateTargetLang,
         transRequestId,
+        paperId,
+        paper?.title,
       );
     } catch (err) {
       failTranslationTask(transRequestId, `翻译失败: ${err}`);
@@ -1201,7 +1203,7 @@ function ReaderView({ paperId }: { paperId: string }) {
     layoutTransUnlistenRef.current = unlisten;
     if (transMode === 'orig') setTransMode('bilingual');
     try {
-      await translationTranslateBatch(texts, translateTargetLang, layoutTransRequestId);
+      await translationTranslateBatch(texts, translateTargetLang, layoutTransRequestId, paperId, paper?.title);
     } catch (err) {
       failTranslationTask(layoutTransRequestId, `翻译失败: ${err}`);
       await alert(`Markdown 翻译失败: ${err}`, { title: 'Markdown 翻译', kind: 'error' });

@@ -1768,8 +1768,26 @@ export async function translationTranslateBatch(
   texts: string[],
   targetLang: string | undefined,
   requestId: string,
+  paperId?: string,
+  title?: string,
 ): Promise<void> {
-  return invoke<void>('translation_translate_batch', { texts, targetLang, requestId });
+  return invoke<void>('translation_translate_batch', {
+    texts, targetLang, requestId, paperId, title,
+  });
+}
+
+export interface TranslationJobSummary {
+  request_id: string;
+  paper_id: string;
+  title: string;
+  total: number;
+  done: number;
+  failed: number;
+  status: 'running' | 'done' | 'partial' | 'cancelled' | 'error';
+}
+
+export async function translationJobsActive(): Promise<TranslationJobSummary[]> {
+  return invoke<TranslationJobSummary[]>('translation_jobs_active');
 }
 
 export async function translationCancelBatch(requestId: string): Promise<void> {

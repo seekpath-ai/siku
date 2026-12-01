@@ -1728,6 +1728,30 @@ pub async fn init(app_handle: &tauri::AppHandle) -> anyhow::Result<Db> {
     // extractor upgrades (geometry fixes change the paragraph output).
     add_column_if_missing(&db, "paper_paragraphs", "version", "INTEGER NOT NULL DEFAULT 1").await?;
 
+    // Persistent translation batch jobs. Device-local; used by the task
+    // center to restore progress after the reader unmounts or the app
+    // restarts. Translation cache still owns the actual translated text.
+    sqlx::query(
+        "CREATE TABLE IF NOT EXISTS translation_jobs (
+            request_id TEXT PRIMARY KEY NOT NULL,
+            paper_id TEXT NOT NULL DEFAULT '',
+            title TEXT NOT NULL DEFAULT '',
+            target_lang TEXT NOT NULL DEFAULT '',
+            total INTEGER NOT NULL DEFAULT 0,
+            done INTEGER NOT NULL DEFAULT 0,
+            failed INTEGER NOT NULL DEFAULT 0,
+            status TEXT NOT NULL DEFAULT 'running',
+            items_json TEXT NOT NULL DEFAULT '[]',
+            created_at TEXT NOT NULL DEFAULT '',
+            updated_at TEXT NOT NULL DEFAULT ''
+        )",
+    )
+    .execute(&db)
+    .await?;
+    sqlx::query("CREATE INDEX IF NOT EXISTS idx_translation_jobs_paper ON translation_jobs(paper_id)")
+        .execute(&db)
+        .await?;
+
     // Optional AI layout result cache. Device-local; source_hash +
     // prompt_version + model decide staleness. No sync.
     sqlx::query(

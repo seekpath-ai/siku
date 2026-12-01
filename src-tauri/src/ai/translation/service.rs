@@ -286,6 +286,8 @@ pub async fn translate_texts_batch(
     texts: Vec<String>,
     target_lang: Option<&str>,
     request_id: &str,
+    paper_id: Option<&str>,
+    title: Option<&str>,
     cancel: tokio_util::sync::CancellationToken,
 ) -> Result<(), String> {
     use std::sync::atomic::{AtomicUsize, Ordering};
@@ -293,6 +295,26 @@ pub async fn translate_texts_batch(
 
     let target = target_lang.unwrap_or("zh").to_string();
     let source = "auto";
+
+    if let Some(paper_id) = paper_id.filter(|p| !p.is_empty()) {
+        let items_json = serde_json::to_string(&texts).unwrap_or_else(|_| "[]".into());
+        let now = crate::core::time::now_iso();
+        let _ = sqlx::query(
+            "INSERT OR REPLACE INTO translation_jobs
+             (request_id, paper_id, title, target_lang, total, done, failed, status, items_json, created_at, updated_at)
+             VALUES (?, ?, ?, ?, ?, 0, 0, 'running', ?, ?, ?)",
+        )
+        .bind(request_id)
+        .bind(paper_id)
+        .bind(title.unwrap_or("翻译"))
+        .bind(&target)
+        .bind(texts.len() as i64)
+        .bind(items_json)
+        .bind(&now)
+        .bind(&now)
+        .execute(db)
+        .await;
+    }
 
     let llm_config = crate::core::settings_service::load_llm_config(db).await?;
     if llm_config.api_key.is_empty() && llm_config.provider != llm::LlmProvider::Ollama {
@@ -399,11 +421,27 @@ pub async fn translate_texts_batch(
     // Drain: on cancel, in-flight tasks observe the token via select! above.
     while set.join_next().await.is_some() {}
 
+    let translated_count = translated.load(Ordering::Relaxed);
+    let failed_count = failed.load(Ordering::Relaxed);
+    let cancelled = cancel.is_cancelled();
+    if paper_id.is_some() {
+        let status = if cancelled { "cancelled" } else if failed_count > 0 { "partial" } else { "done" };
+        let _ = sqlx::query(
+            "UPDATE translation_jobs SET done = ?, failed = ?, status = ?, updated_at = ? WHERE request_id = ?",
+        )
+        .bind(translated_count as i64)
+        .bind(failed_count as i64)
+        .bind(status)
+        .bind(crate::core::time::now_iso())
+        .bind(request_id)
+        .execute(db)
+        .await;
+    }
     emit(serde_json::json!({
         "type": "done",
-        "translated": translated.load(Ordering::Relaxed),
-        "failed": failed.load(Ordering::Relaxed),
-        "cancelled": cancel.is_cancelled(),
+        "translated": translated_count,
+        "failed": failed_count,
+        "cancelled": cancelled,
     }));
     Ok(())
 }

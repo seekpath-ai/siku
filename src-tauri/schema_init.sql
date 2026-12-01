@@ -1026,3 +1026,19 @@ CREATE TABLE IF NOT EXISTS remote_channel_lease (
     expires_at TEXT NOT NULL DEFAULT '',
     PRIMARY KEY (channel)
 );
+
+-- Persistent translation batch jobs (task-center restoration)
+CREATE TABLE IF NOT EXISTS translation_jobs (
+    request_id TEXT PRIMARY KEY NOT NULL,
+    paper_id TEXT NOT NULL DEFAULT '',
+    title TEXT NOT NULL DEFAULT '',
+    target_lang TEXT NOT NULL DEFAULT '',
+    total INTEGER NOT NULL DEFAULT 0,
+    done INTEGER NOT NULL DEFAULT 0,
+    failed INTEGER NOT NULL DEFAULT 0,
+    status TEXT NOT NULL DEFAULT 'running',
+    items_json TEXT NOT NULL DEFAULT '[]',
+    created_at TEXT NOT NULL DEFAULT '',
+    updated_at TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS idx_translation_jobs_paper ON translation_jobs(paper_id);

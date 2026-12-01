@@ -9,6 +9,7 @@ import {
   type PaperLayoutPageEvent,
   type PaperLayoutEndEvent,
   type TranslationBatchEvent,
+  translationJobsActive,
 } from '@/lib/tauri';
 
 /** 全局任务中心：汇总本次会话的长时间 AI 任务。 */
@@ -243,5 +244,25 @@ export function ensureTaskCenterListeners() {
       p.paper_id,
       { done: p.done, total: p.total, model: p.model },
     );
+  }).catch(() => {});
+
+  // Restore recent jobs from SQLite after app restart. Live progress still
+  // comes from translation:batch-event; this only repopulates the task list.
+  void translationJobsActive().then((jobs) => {
+    for (const job of jobs) {
+      const id = `translation:${job.request_id}`;
+      const status: TaskStatus = job.status === 'done' ? 'done'
+        : job.status === 'partial' ? 'partial'
+        : job.status === 'cancelled' ? 'cancelled'
+        : job.status === 'error' ? 'error' : 'running';
+      const label = status === 'done' ? '翻译 已完成'
+        : status === 'partial' ? `翻译 部分完成 · ${job.failed} 失败`
+        : status === 'cancelled' ? '翻译 已取消'
+        : status === 'error' ? '翻译 失败'
+        : `翻译 ${job.done}/${job.total || '?'}`;
+      upsert(id, 'translation', job.title || '翻译', label, status, job.paper_id, {
+        done: job.done, total: job.total,
+      });
+    }
   }).catch(() => {});
 }

@@ -87,6 +87,8 @@ pub async fn translation_translate_batch(
     texts: Vec<String>,
     target_lang: Option<String>,
     request_id: String,
+    paper_id: Option<String>,
+    title: Option<String>,
 ) -> Result<(), String> {
     let key = format!("translation-batch:{request_id}");
     let token = tokio_util::sync::CancellationToken::new();
@@ -100,6 +102,8 @@ pub async fn translation_translate_batch(
         texts,
         target_lang.as_deref(),
         &request_id,
+        paper_id.as_deref(),
+        title.as_deref(),
         token,
     )
     .await;
@@ -138,4 +142,30 @@ pub async fn translation_translate_marked(
         force.unwrap_or(false),
     )
     .await
+}
+
+/// Active/recent translation jobs for task-center hydration after restart.
+#[tauri::command]
+#[instrument(skip(state))]
+pub async fn translation_jobs_active(
+    state: State<'_, AppState>,
+) -> Result<Vec<serde_json::Value>, String> {
+    let rows: Vec<(String, String, String, i64, i64, i64, String)> = sqlx::query_as(
+        "SELECT request_id, paper_id, title, total, done, failed, status
+         FROM translation_jobs ORDER BY updated_at DESC LIMIT 30",
+    )
+    .fetch_all(&state.db)
+    .await
+    .map_err(|e| e.to_string())?;
+    Ok(rows.into_iter().map(|(request_id, paper_id, title, total, done, failed, status)| {
+        serde_json::json!({
+            "request_id": request_id,
+            "paper_id": paper_id,
+            "title": title,
+            "total": total,
+            "done": done,
+            "failed": failed,
+            "status": status,
+        })
+    }).collect())
 }

@@ -54,6 +54,7 @@ import {
 } from '@/lib/tauri';
 import { listen } from '@/lib/events';
 import type { PaperParagraph, PaperLayout, PaperLayoutBlock, PaperLayoutPageEvent, PaperLayoutStartEvent, PaperLayoutStreamEvent, PaperLayoutEndEvent, PaperLayoutSummary } from '@/lib/tauri';
+import katexCss from 'katex/dist/katex.min.css?raw';
 import { WikiMarkdown } from '@/components/notes/WikiMarkdown';
 import type { DrawingTool, Stroke } from '@/components/reader/drawing';
 import { DRAWING_COLORS, DEFAULT_PEN_COLOR, DEFAULT_HIGHLIGHTER_COLOR } from '@/components/reader/drawing';
@@ -2121,7 +2122,7 @@ function ReaderView({ paperId }: { paperId: string }) {
         const clone = host.cloneNode(true) as HTMLElement;
         clone.querySelectorAll('button').forEach((b) => b.remove());
         const title = (paper?.title || '论文').replace(/[<>&"]/g, (c) => ({ '<': '&lt;', '>': '&gt;', '&': '&amp;', '"': '&quot;' }[c] ?? c));
-        const html = `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${title}</title><style>body{max-width:860px;margin:40px auto;padding:0 24px;color:#1f2937;background:#fff;font:16px/1.75 -apple-system,BlinkMacSystemFont,"Segoe UI","Noto Sans SC",sans-serif}h1,h2,h3{line-height:1.3;margin:1.4em 0 .6em}img{max-width:100%;height:auto;border-radius:4px}pre{background:#f3f4f6;padding:14px;border-radius:6px;overflow:auto}code{font-family:ui-monospace,Consolas,monospace}table{border-collapse:collapse;width:100%;margin:1em 0}th,td{border:1px solid #d1d5db;padding:6px 10px;text-align:left}blockquote{border-left:3px solid #d1d5db;margin:1em 0;padding-left:1em;color:#4b5563}.katex-mathml{display:none!important}.katex-html{display:inline-block}.katex-display{display:block;text-align:center;margin:1em 0}</style></head><body>${clone.innerHTML}</body></html>`;
+        const html = `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${title}</title><style>body{max-width:860px;margin:40px auto;padding:0 24px;color:#1f2937;background:#fff;font:16px/1.75 -apple-system,BlinkMacSystemFont,"Segoe UI","Noto Sans SC",sans-serif}h1,h2,h3{line-height:1.3;margin:1.4em 0 .6em}img{max-width:100%;height:auto;border-radius:4px}pre{background:#f3f4f6;padding:14px;border-radius:6px;overflow:auto}code{font-family:ui-monospace,Consolas,monospace}table{border-collapse:collapse;width:100%;margin:1em 0}th,td{border:1px solid #d1d5db;padding:6px 10px;text-align:left}blockquote{border-left:3px solid #d1d5db;margin:1em 0;padding-left:1em;color:#4b5563}${katexCss}</style></head><body>${clone.innerHTML}</body></html>`;
         await saveTextFile(paperHtmlExport.target, html);
         await alert('已导出 HTML', { title: '导出完成', kind: 'success' });
       } catch (err) {

@@ -1037,8 +1037,20 @@ CREATE TABLE IF NOT EXISTS translation_jobs (
     done INTEGER NOT NULL DEFAULT 0,
     failed INTEGER NOT NULL DEFAULT 0,
     status TEXT NOT NULL DEFAULT 'running',
+    kind TEXT NOT NULL DEFAULT 'text',
     items_json TEXT NOT NULL DEFAULT '[]',
     created_at TEXT NOT NULL DEFAULT '',
     updated_at TEXT NOT NULL DEFAULT ''
 );
 CREATE INDEX IF NOT EXISTS idx_translation_jobs_paper ON translation_jobs(paper_id);
+
+CREATE TABLE IF NOT EXISTS translation_job_items (
+    request_id TEXT NOT NULL,
+    item_key TEXT NOT NULL,
+    source_text TEXT NOT NULL DEFAULT '',
+    translated_text TEXT NOT NULL DEFAULT '',
+    status TEXT NOT NULL DEFAULT 'pending',
+    error TEXT NOT NULL DEFAULT '',
+    updated_at TEXT NOT NULL DEFAULT '',
+    PRIMARY KEY (request_id, item_key)
+);

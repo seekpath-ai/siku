@@ -279,6 +279,36 @@ pub async fn lookup_cached_batch(
 ///
 /// Cache hits are resolved synchronously before any LLM call and emit an
 /// `item` event immediately. A failed item never aborts the batch.
+async fn save_job_item(
+    db: &SqlitePool,
+    request_id: &str,
+    key: &str,
+    source: &str,
+    status: &str,
+    translated_text: &str,
+    error: &str,
+) {
+    let _ = sqlx::query(
+        "INSERT INTO translation_job_items
+         (request_id, item_key, source_text, translated_text, status, error, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(request_id, item_key) DO UPDATE SET
+           translated_text = excluded.translated_text,
+           status = excluded.status,
+           error = excluded.error,
+           updated_at = excluded.updated_at",
+    )
+    .bind(request_id)
+    .bind(key)
+    .bind(source)
+    .bind(translated_text)
+    .bind(status)
+    .bind(error)
+    .bind(crate::core::time::now_iso())
+    .execute(db)
+    .await;
+}
+
 #[instrument(skip(db, app_handle, texts, cancel))]
 pub async fn translate_texts_batch(
     app_handle: &tauri::AppHandle,
@@ -288,6 +318,8 @@ pub async fn translate_texts_batch(
     request_id: &str,
     paper_id: Option<&str>,
     title: Option<&str>,
+    keys: Vec<String>,
+    kind: &str,
     cancel: tokio_util::sync::CancellationToken,
 ) -> Result<(), String> {
     use std::sync::atomic::{AtomicUsize, Ordering};
@@ -301,19 +333,28 @@ pub async fn translate_texts_batch(
         let now = crate::core::time::now_iso();
         let _ = sqlx::query(
             "INSERT OR REPLACE INTO translation_jobs
-             (request_id, paper_id, title, target_lang, total, done, failed, status, items_json, created_at, updated_at)
-             VALUES (?, ?, ?, ?, ?, 0, 0, 'running', ?, ?, ?)",
+             (request_id, paper_id, title, target_lang, total, done, failed, status, kind, items_json, created_at, updated_at)
+             VALUES (?, ?, ?, ?, ?, 0, 0, 'running', ?, ?, ?, ?)",
         )
         .bind(request_id)
         .bind(paper_id)
         .bind(title.unwrap_or("翻译"))
         .bind(&target)
         .bind(texts.len() as i64)
+        .bind(kind)
         .bind(items_json)
         .bind(&now)
         .bind(&now)
         .execute(db)
         .await;
+        let _ = sqlx::query("DELETE FROM translation_job_items WHERE request_id = ?")
+            .bind(request_id)
+            .execute(db)
+            .await;
+        for (i, text) in texts.iter().enumerate() {
+            let key = keys.get(i).cloned().unwrap_or_else(|| format!("item:{i}"));
+            save_job_item(db, request_id, &key, text, "pending", "", "").await;
+        }
     }
 
     let llm_config = crate::core::settings_service::load_llm_config(db).await?;
@@ -341,6 +382,7 @@ pub async fn translate_texts_batch(
         if cancel.is_cancelled() {
             break;
         }
+        let item_key = keys.get(index).cloned().unwrap_or_else(|| format!("item:{index}"));
         // Empty paragraphs need no call at all.
         if text.trim().is_empty() {
             emit(serde_json::json!({ "type": "item", "index": index, "content": "" }));
@@ -350,12 +392,14 @@ pub async fn translate_texts_batch(
         match cache::lookup(db, &text, &target, &model).await {
             Ok(Some(cached)) => {
                 translated.fetch_add(1, Ordering::Relaxed);
+                if paper_id.is_some() { save_job_item(db, request_id, &item_key, &text, "done", &cached, "").await; }
                 emit(serde_json::json!({ "type": "item", "index": index, "content": cached }));
                 continue;
             }
             Ok(None) => {}
             Err(e) => {
                 failed.fetch_add(1, Ordering::Relaxed);
+                if paper_id.is_some() { save_job_item(db, request_id, &item_key, &text, "error", "", &e).await; }
                 emit(serde_json::json!({ "type": "item-error", "index": index, "content": e }));
                 continue;
             }
@@ -374,11 +418,14 @@ pub async fn translate_texts_batch(
         let failed = failed.clone();
         let app_handle = app_handle.clone();
         let rid = request_id.to_string();
+        let save_key = item_key.clone();
+        let save_text = text.clone();
+        let save_source = paper_id.map(|p| p.to_string());
         set.spawn(async move {
             let _permit = permit;
             let emit = |payload: serde_json::Value| {
                 let mut p = payload;
-                p["request_id"] = serde_json::Value::String(rid);
+                p["request_id"] = serde_json::Value::String(rid.clone());
                 let _ = app_handle.emit("translation:batch-event", p);
             };
             if cancel.is_cancelled() {
@@ -400,10 +447,18 @@ pub async fn translate_texts_batch(
                 {
                     let _ = cache::store(&db, &text, &target, &resp.content, &model).await;
                     translated.fetch_add(1, Ordering::Relaxed);
+                    if save_source.is_some() {
+                        save_job_item(&db, &rid, &save_key, &save_text, "done", &resp.content, "").await;
+                    }
                     emit(serde_json::json!({ "type": "item", "index": index, "content": resp.content }));
                 }
                 Ok(resp) => {
                     failed.fetch_add(1, Ordering::Relaxed);
+                    let msg = format!("译文为空或被输出额度截断（finish_reason={}），请调高模型 max_tokens 后重试",
+                        resp.finish_reason.as_deref().unwrap_or("未知"));
+                    if save_source.is_some() {
+                        save_job_item(&db, &rid, &save_key, &save_text, "error", "", &msg).await;
+                    }
                     emit(serde_json::json!({
                         "type": "item-error", "index": index,
                         "content": format!("译文为空或被输出额度截断（finish_reason={}），请调高模型 max_tokens 后重试",
@@ -412,6 +467,9 @@ pub async fn translate_texts_batch(
                 }
                 Err(e) => {
                     failed.fetch_add(1, Ordering::Relaxed);
+                    if save_source.is_some() {
+                        save_job_item(&db, &rid, &save_key, &save_text, "error", "", &e).await;
+                    }
                     emit(serde_json::json!({ "type": "item-error", "index": index, "content": e }));
                 }
             }

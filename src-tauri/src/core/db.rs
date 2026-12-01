@@ -1748,9 +1748,22 @@ pub async fn init(app_handle: &tauri::AppHandle) -> anyhow::Result<Db> {
     )
     .execute(&db)
     .await?;
+    add_column_if_missing(&db, "translation_jobs", "kind", "TEXT NOT NULL DEFAULT 'text'").await?;
     sqlx::query("CREATE INDEX IF NOT EXISTS idx_translation_jobs_paper ON translation_jobs(paper_id)")
         .execute(&db)
         .await?;
+    sqlx::query(
+        "CREATE TABLE IF NOT EXISTS translation_job_items (
+            request_id TEXT NOT NULL,
+            item_key TEXT NOT NULL,
+            source_text TEXT NOT NULL DEFAULT '',
+            translated_text TEXT NOT NULL DEFAULT '',
+            status TEXT NOT NULL DEFAULT 'pending',
+            error TEXT NOT NULL DEFAULT '',
+            updated_at TEXT NOT NULL DEFAULT '',
+            PRIMARY KEY (request_id, item_key)
+        )",
+    ).execute(&db).await?;
 
     // Optional AI layout result cache. Device-local; source_hash +
     // prompt_version + model decide staleness. No sync.

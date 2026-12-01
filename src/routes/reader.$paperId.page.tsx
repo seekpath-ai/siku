@@ -47,7 +47,7 @@ import {
   paperLayoutGet, paperLayoutGenerate, paperLayoutCancel,
   paperLayoutMergeBlocks, paperLayoutUnmergeBlock, paperLayoutSplitFlow,
   paperLayoutUpdateBlock, paperLayoutRecropBlock, paperLayoutSaveBlockImage,
-  translateText, translationTranslateMarked, translationLookupCached, translationTranslateBatch, translationCancelBatch,
+  translateText, translationTranslateMarked, translationLookupCached, translationTranslateBatch, translationCancelBatch, translationJobGet,
   type TranslationBatchEvent,
 } from '@/lib/tauri';
 import { listen } from '@/lib/events';
@@ -1083,6 +1083,8 @@ function ReaderView({ paperId }: { paperId: string }) {
         transRequestId,
         paperId,
         paper?.title,
+        items.map((item) => `text:${item.index}`),
+        'text',
       );
     } catch (err) {
       failTranslationTask(transRequestId, `翻译失败: ${err}`);
@@ -1128,6 +1130,47 @@ function ReaderView({ paperId }: { paperId: string }) {
     if (title) items.unshift({ id: '__title__', text: title });
     return items;
   }, [layout, layoutFlows]);
+
+  // Recover a persisted translation batch after the reader remounts. Live
+  // progress still arrives via translation:batch-event; this snapshot fills
+  // completed items and reattach progress for jobs that are still running.
+  useEffect(() => {
+    let cancelled = false;
+    let timer: number | undefined;
+    const load = async () => {
+      try {
+        const job = await translationJobGet(paperId);
+        if (cancelled || !job) return;
+        if (job.status === 'running') {
+          setTransRunning(true);
+          setTransProgress({ done: job.done, total: job.total });
+        } else {
+          setTransRunning(false);
+          setTransProgress(null);
+        }
+        if (job.kind === 'text') {
+          const next: Record<number, string> = {};
+          for (const item of job.items) {
+            if (item.status !== 'done' || !item.translated_text) continue;
+            const m = /^text:(\d+)$/.exec(item.item_key);
+            if (m) next[Number(m[1])] = item.translated_text;
+          }
+          if (Object.keys(next).length) setTranslations((prev) => ({ ...prev, ...next }));
+        } else if (job.kind === 'layout') {
+          for (const item of job.items) {
+            if (item.status !== 'done' || !item.translated_text) continue;
+            const target = layoutTranslationItems.find((i) => i.id === item.item_key);
+            if (target) applyFlowTranslation(target, item.translated_text);
+          }
+        }
+        if (job.status === 'running') timer = window.setTimeout(load, 1500);
+      } catch {
+        // Task-center status is still available if the snapshot read fails.
+      }
+    };
+    void load();
+    return () => { cancelled = true; if (timer !== undefined) window.clearTimeout(timer); };
+  }, [paperId, layoutTranslationItems, applyFlowTranslation]);
 
   const translationSections = useMemo(() => getLayoutSections(layout), [layout]);
   const translationCountFor = useCallback((scope: TranslationScope, skipReferences: boolean, skipAppendix: boolean, selectedSections: string[] = []) => (
@@ -1203,7 +1246,7 @@ function ReaderView({ paperId }: { paperId: string }) {
     layoutTransUnlistenRef.current = unlisten;
     if (transMode === 'orig') setTransMode('bilingual');
     try {
-      await translationTranslateBatch(texts, translateTargetLang, layoutTransRequestId, paperId, paper?.title);
+      await translationTranslateBatch(texts, translateTargetLang, layoutTransRequestId, paperId, paper?.title, items.map((item) => item.id), 'layout');
     } catch (err) {
       failTranslationTask(layoutTransRequestId, `翻译失败: ${err}`);
       await alert(`Markdown 翻译失败: ${err}`, { title: 'Markdown 翻译', kind: 'error' });

@@ -89,6 +89,8 @@ pub async fn translation_translate_batch(
     request_id: String,
     paper_id: Option<String>,
     title: Option<String>,
+    keys: Option<Vec<String>>,
+    kind: Option<String>,
 ) -> Result<(), String> {
     let key = format!("translation-batch:{request_id}");
     let token = tokio_util::sync::CancellationToken::new();
@@ -104,6 +106,8 @@ pub async fn translation_translate_batch(
         &request_id,
         paper_id.as_deref(),
         title.as_deref(),
+        keys.unwrap_or_default(),
+        kind.as_deref().unwrap_or("text"),
         token,
     )
     .await;
@@ -168,4 +172,46 @@ pub async fn translation_jobs_active(
             "status": status,
         })
     }).collect())
+}
+
+/// Latest translation job + per-item snapshot for Reader recovery.
+#[tauri::command]
+#[instrument(skip(state))]
+pub async fn translation_job_get(
+    state: State<'_, AppState>,
+    paper_id: String,
+) -> Result<Option<serde_json::Value>, String> {
+    let row: Option<(String, String, String, i64, i64, i64, String, String)> = sqlx::query_as(
+        "SELECT request_id, paper_id, title, total, done, failed, status, kind
+         FROM translation_jobs WHERE paper_id = ? ORDER BY updated_at DESC LIMIT 1",
+    )
+    .bind(&paper_id)
+    .fetch_optional(&state.db)
+    .await
+    .map_err(|e| e.to_string())?;
+    let Some((request_id, paper_id, title, total, done, failed, status, kind)) = row else { return Ok(None); };
+    let items: Vec<(String, String, String, String)> = sqlx::query_as(
+        "SELECT item_key, source_text, translated_text, status
+         FROM translation_job_items WHERE request_id = ? ORDER BY item_key",
+    )
+    .bind(&request_id)
+    .fetch_all(&state.db)
+    .await
+    .map_err(|e| e.to_string())?;
+    Ok(Some(serde_json::json!({
+        "request_id": request_id,
+        "paper_id": paper_id,
+        "title": title,
+        "total": total,
+        "done": done,
+        "failed": failed,
+        "status": status,
+        "kind": kind,
+        "items": items.into_iter().map(|(item_key, source_text, translated_text, status)| serde_json::json!({
+            "item_key": item_key,
+            "source_text": source_text,
+            "translated_text": translated_text,
+            "status": status,
+        })).collect::<Vec<_>>(),
+    })))
 }

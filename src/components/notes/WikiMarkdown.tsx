@@ -246,6 +246,7 @@ function MdImage({
     <img
       src={resolvedSrc}
       alt={alt}
+      data-export-src={src}
       {...rest}
       onError={() => setFailed(true)}
       className={`max-w-full rounded ${rest.className ?? ''}`}

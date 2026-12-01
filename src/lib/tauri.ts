@@ -2280,6 +2280,30 @@ export async function saveTextFile(path: string, content: string): Promise<void>
   return invoke<void>('save_text_file', { path, content });
 }
 
+export interface NoteExportResult {
+  path: string;
+  images: number;
+  missing: string[];
+}
+
+export async function noteExportImageDataUrl(src: string, attachmentsDir: string): Promise<string> {
+  return invoke<string>('note_export_image_data_url', { src, attachmentsDir });
+}
+
+export async function noteExportBundle(
+  target: string,
+  markdown: string,
+  attachmentsDir: string,
+  zip: boolean,
+): Promise<NoteExportResult> {
+  return invoke<NoteExportResult>('note_export_bundle', {
+    target,
+    markdown,
+    attachmentsDir,
+    zip,
+  });
+}
+
 // ============================================================
 // Attachments
 // ============================================================

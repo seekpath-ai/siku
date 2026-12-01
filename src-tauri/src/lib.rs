@@ -1177,6 +1177,8 @@ pub fn run() {
             commands::file_browser::read_text_file,
             commands::file_browser::read_document_file,
             commands::file_browser::save_text_file,
+            commands::note_export::note_export_bundle,
+            commands::note_export::note_export_image_data_url,
             // Image cache
             commands::image_cache::cache_remote_image,
             commands::image_cache::resolve_cached_image_path,

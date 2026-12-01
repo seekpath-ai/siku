@@ -40,7 +40,7 @@ import { ContextMenu, type ContextMenuItem } from '@/components/ui/ContextMenu';
 import { escapePw } from '@/lib/passwordToken';
 import { scanHeadings, mapHeadingsToEls, type HeadingItem } from '@/lib/headings';
 import { readClipboardShot, shotStamp, base64ToBytes } from '@/lib/clipboardImage';
-import { saveTextFile, fileBrowserRevealInSystem, noteVersionRestore, vaultAttachmentsDir, saveAttachmentBytes } from '@/lib/tauri';
+import { saveTextFile, fileBrowserRevealInSystem, noteVersionRestore, vaultAttachmentsDir, saveAttachmentBytes, noteExportBundle, noteExportImageDataUrl } from '@/lib/tauri';
 import { EditorView } from '@codemirror/view';
 import { MarkdownEditor, getTableMenuContext, applyTableMenuAction, toggleInlineMark, applyLineBlock, insertBlockTemplate, insertWikiLink, insertExternalLink, type TableMenuContext, type TableMenuActionId, type LineBlockAction, type BlockTemplate } from '@/components/editor/MarkdownEditor';
 import type { Note, NoteVersion } from '@/lib/types';
@@ -82,7 +82,7 @@ export function NoteEditor({ note, notes, onUpdate, onUpdateAliases, onNavigate,
   const [titleInput, setTitleInput] = useState(note.title);
   const [mode, setMode] = useState<ViewMode>(() => useNoteEditorStore.getState().getState(note.id).mode);
   const [attachmentsDir, setAttachmentsDir] = useState<string | undefined>(undefined);
-  const { confirm } = useDialog();
+  const { alert, confirm } = useDialog();
   const [menuOpen, setMenuOpen] = useState(false);
   const [versionOpen, setVersionOpen] = useState(false);
   // Split-view synchronized scrolling (editor <-> preview).
@@ -296,7 +296,7 @@ export function NoteEditor({ note, notes, onUpdate, onUpdateAliases, onNavigate,
     });
   }, []);
 
-  // 导出为 PDF：先弹出导出选项（编号/封面），确认后渲染打印副本并打开系统
+  // 导出PDF：先弹出导出选项（编号/封面），确认后渲染打印副本并打开系统
   // 打印对话框（GTK/WebView2 均支持另存为 PDF）。Markdown 原文导出见 handleExport。
   const [pdfOptionsOpen, setPdfOptionsOpen] = useState(false);
   const [printOptions, setPrintOptions] = useState<PdfExportOptions | null>(null);
@@ -316,18 +316,116 @@ export function NoteEditor({ note, notes, onUpdate, onUpdateAliases, onNavigate,
     [onVersionRestored]
   );
 
-  const handleExport = useCallback(async () => {    try {
+  const exportTitle = note.title || '未命名笔记';
+
+  const handleExport = useCallback(async () => {
+    try {
       const { save } = await import('@tauri-apps/plugin-dialog');
       const target = await save({
-        defaultPath: `${note.title || '未命名笔记'}.md`,
+        defaultPath: `${exportTitle}.md`,
         filters: [{ name: 'Markdown', extensions: ['md'] }],
       });
       if (!target) return;
-      await saveTextFile(target, content);
+      const result = await noteExportBundle(target, content, attachmentsDir ?? '', false);
+      const missing = result.missing.length ? `；${result.missing.length} 张图片缺失` : '';
+      await alert(`已导出：${result.images} 张图片${missing}`, { title: '导出Markdown', kind: 'success' });
     } catch (err) {
-      console.error('export note:', err);
+      await alert(String(err), { title: '导出失败', kind: 'error' });
     }
-  }, [note.title, content]);
+  }, [exportTitle, content, attachmentsDir]);
+
+  const handleExportZip = useCallback(async () => {
+    try {
+      const { save } = await import('@tauri-apps/plugin-dialog');
+      const target = await save({
+        defaultPath: `${exportTitle}.zip`,
+        filters: [{ name: 'ZIP', extensions: ['zip'] }],
+      });
+      if (!target) return;
+      const result = await noteExportBundle(target, content, attachmentsDir ?? '', true);
+      const missing = result.missing.length ? `；${result.missing.length} 张图片缺失` : '';
+      await alert(`已导出 ZIP：${result.images} 张图片${missing}`, { title: '导出 ZIP', kind: 'success' });
+    } catch (err) {
+      await alert(String(err), { title: '导出失败', kind: 'error' });
+    }
+  }, [exportTitle, content, attachmentsDir]);
+
+  const [htmlExportTarget, setHtmlExportTarget] = useState<string | null>(null);
+  const htmlExportHostRef = useRef<HTMLDivElement | null>(null);
+
+  const handleExportHtml = useCallback(async () => {
+    try {
+      const { save } = await import('@tauri-apps/plugin-dialog');
+      const target = await save({
+        defaultPath: `${exportTitle}.html`,
+        filters: [{ name: 'HTML', extensions: ['html'] }],
+      });
+      if (target) setHtmlExportTarget(target);
+    } catch (err) {
+      console.error('export html:', err);
+    }
+  }, [exportTitle]);
+
+  useEffect(() => {
+    if (!htmlExportTarget) return;
+    let cancelled = false;
+    const timer = window.setTimeout(async () => {
+      try {
+        const host = htmlExportHostRef.current;
+        if (!host) return;
+        const imgs = [...host.querySelectorAll('img')];
+        await Promise.all(imgs.map((img) => img.complete ? Promise.resolve() : new Promise<void>((resolve) => {
+          img.addEventListener('load', () => resolve(), { once: true });
+          img.addEventListener('error', () => resolve(), { once: true });
+          window.setTimeout(resolve, 2500);
+        })));
+        for (const img of imgs) {
+          const src = img.getAttribute('src');
+          if (!src || src.startsWith('data:')) continue;
+          const original = img.getAttribute('data-export-src') || '';
+          try {
+            if (original && !/^(https?:|data:|asset:)/i.test(original)) {
+              img.setAttribute('src', await noteExportImageDataUrl(original, attachmentsDir ?? ''));
+              continue;
+            }
+            const resp = await fetch(src);
+            const blob = await resp.blob();
+            const bytes = new Uint8Array(await blob.arrayBuffer());
+            let binary = '';
+            for (let i = 0; i < bytes.length; i += 0x8000) {
+              binary += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+            }
+            img.setAttribute('src', `data:${blob.type || 'image/png'};base64,${btoa(binary)}`);
+          } catch {
+            // Keep the asset URL if it cannot be embedded.
+          }
+        }
+        if (cancelled) return;
+        const clone = host.cloneNode(true) as HTMLElement;
+        clone.querySelectorAll('button').forEach((b) => b.remove());
+        const title = exportTitle.replace(/[<>&"]/g, (c) => ({ '<': '&lt;', '>': '&gt;', '&': '&amp;', '"': '&quot;' }[c] ?? c));
+        const html = `<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${title}</title>
+<style>
+body{max-width:820px;margin:40px auto;padding:0 24px;color:#1f2937;background:#fff;font:16px/1.75 -apple-system,BlinkMacSystemFont,"Segoe UI","Noto Sans SC",sans-serif}
+h1,h2,h3,h4{line-height:1.3;margin:1.5em 0 .6em}h1{font-size:2em}h2{font-size:1.5em}h3{font-size:1.25em}
+p{margin:.8em 0}a{color:#2563eb}img{max-width:100%;height:auto;border-radius:4px}
+pre{background:#f3f4f6;padding:14px;border-radius:6px;overflow:auto}code{font-family:ui-monospace,SFMono-Regular,Consolas,monospace;font-size:.9em}
+:not(pre)>code{background:#f3f4f6;padding:2px 4px;border-radius:3px}
+blockquote{border-left:3px solid #d1d5db;margin:1em 0;padding-left:1em;color:#4b5563}
+table{border-collapse:collapse;width:100%;margin:1em 0}th,td{border:1px solid #d1d5db;padding:6px 10px;text-align:left}
+th{background:#f9fafb}.prose{max-width:none}
+</style></head><body>${clone.innerHTML}</body></html>`;
+        await saveTextFile(htmlExportTarget, html);
+        await alert('已导出HTML', { title: '导出 HTML', kind: 'success' });
+      } catch (err) {
+        await alert(String(err), { title: '导出 HTML 失败', kind: 'error' });
+      } finally {
+        if (!cancelled) setHtmlExportTarget(null);
+      }
+    }, 350);
+    return () => { cancelled = true; window.clearTimeout(timer); };
+  }, [htmlExportTarget, exportTitle]);
 
   // Close the overflow menu when clicking outside it.
   useEffect(() => {
@@ -374,7 +472,7 @@ export function NoteEditor({ note, notes, onUpdate, onUpdateAliases, onNavigate,
         filters: [{ name: 'Markdown', extensions: ['md'] }],
       });
       if (!target) return;
-      await saveTextFile(target, content);
+      await noteExportBundle(target, content, attachmentsDir ?? '', false);
       await fileBrowserRevealInSystem(target);
     } catch (err) {
       console.error('reveal note:', err);
@@ -924,19 +1022,37 @@ export function NoteEditor({ note, notes, onUpdate, onUpdateAliases, onNavigate,
                   className="flex items-center gap-2 px-3 py-1.5 text-[12px] text-text-secondary hover:bg-surface-hover hover:text-text-primary w-full text-left"
                   onClick={() => {
                     setMenuOpen(false);
-                    handleExportPdf();
+                    handleExport();
                   }}
                 >
-                  <FileDown size={13} /> 导出为PDF
+                  <FileDown size={13} /> 导出Markdown
                 </button>
                 <button
                   className="flex items-center gap-2 px-3 py-1.5 text-[12px] text-text-secondary hover:bg-surface-hover hover:text-text-primary w-full text-left"
                   onClick={() => {
                     setMenuOpen(false);
-                    handleExport();
+                    handleExportZip();
                   }}
                 >
-                  <FileDown size={13} /> 导出为 Markdown
+                  <FileDown size={13} /> 导出ZIP
+                </button>
+                <button
+                  className="flex items-center gap-2 px-3 py-1.5 text-[12px] text-text-secondary hover:bg-surface-hover hover:text-text-primary w-full text-left"
+                  onClick={() => {
+                    setMenuOpen(false);
+                    handleExportHtml();
+                  }}
+                >
+                  <FileDown size={13} /> 导出HTML
+                </button>
+                <button
+                  className="flex items-center gap-2 px-3 py-1.5 text-[12px] text-text-secondary hover:bg-surface-hover hover:text-text-primary w-full text-left"
+                  onClick={() => {
+                    setMenuOpen(false);
+                    handleExportPdf();
+                  }}
+                >
+                  <FileDown size={13} /> 导出PDF
                 </button>
                 <button
                   className="flex items-center gap-2 px-3 py-1.5 text-[12px] text-text-secondary hover:bg-surface-hover hover:text-text-primary w-full text-left"
@@ -1161,6 +1277,22 @@ export function NoteEditor({ note, notes, onUpdate, onUpdateAliases, onNavigate,
           options={printOptions}
           onDone={handlePrintDone}
         />
+      )}
+
+      {htmlExportTarget && (
+        <div
+          ref={htmlExportHostRef}
+          aria-hidden
+          style={{ position: 'fixed', left: -10000, top: 0, width: 820 }}
+          className="prose prose-invert max-w-none bg-background text-text-primary"
+        >
+          <WikiMarkdown
+            content={content}
+            notes={notes}
+            onNavigate={() => {}}
+            attachmentsDir={attachmentsDir}
+          />
+        </div>
       )}
 
       {editorMenu && (

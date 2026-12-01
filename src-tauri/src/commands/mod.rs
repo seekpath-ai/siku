@@ -10,6 +10,7 @@ pub mod chat;
 pub mod collections;
 pub mod cron;
 pub mod file_browser;
+pub mod note_export;
 pub mod files;
 pub mod git_host;
 pub mod graph;

@@ -598,6 +598,18 @@ body.in-tauri {
   background: rgb(var(--codex-primary) / 0.02);
 }
 
+/* Reading-mode selection: match the CodeMirror editor's blue selection so
+   selecting text in the note preview does not fall back to a theme-dependent
+   native highlight. */
+.prose ::selection {
+  background-color: rgb(59 130 246 / 0.45);
+  color: inherit;
+}
+.prose ::-moz-selection {
+  background-color: rgb(59 130 246 / 0.45);
+  color: inherit;
+}
+
 /* ── Typography (prose) — map app theme into prose-invert variables ── */
 .prose.prose-invert {
   --tw-prose-body: rgb(var(--text-primary) / 0.85);
@@ -1054,4 +1066,28 @@ body.in-tauri {
   @bottom-center {
     content: none;
   }
+}
+
+/* CodeMirror paints selection in a layer behind .cm-content. Opaque fenced
+ * code backgrounds (`#20202A`) therefore hide the selection entirely, and
+ * oneDark's default #3E4451 selection reads as gray. Lift the selection layer
+ * above the content and force the app's blue; the layer is pointer-transparent
+ * so click/drag behavior stays on the editor content. */
+.cm-editor .cm-selectionLayer {
+  z-index: 1;
+  pointer-events: none;
+}
+.cm-editor .cm-cursorLayer {
+  z-index: 2;
+}
+.cm-editor .cm-selectionLayer .cm-selectionBackground {
+  background-color: rgb(59 130 246 / 0.45) !important;
+}
+
+/* Fenced code blocks use an opaque surface; keep it translucent enough that
+ * the selection layer remains visible even if a browser paints the layer
+ * under the line background. */
+.cm-live-codeblock,
+.cm-live-codeblock-line {
+  background: rgb(32 32 42 / 0.82);
 }

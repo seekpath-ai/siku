@@ -414,7 +414,7 @@ pre{background:#f3f4f6;padding:14px;border-radius:6px;overflow:auto}code{font-fa
 :not(pre)>code{background:#f3f4f6;padding:2px 4px;border-radius:3px}
 blockquote{border-left:3px solid #d1d5db;margin:1em 0;padding-left:1em;color:#4b5563}
 table{border-collapse:collapse;width:100%;margin:1em 0}th,td{border:1px solid #d1d5db;padding:6px 10px;text-align:left}
-th{background:#f9fafb}.prose{max-width:none}
+th{background:#f9fafb}.prose{max-width:none}.katex-mathml{display:none!important}.katex-html{display:inline-block}.katex-display{display:block;text-align:center;margin:1em 0}
 </style></head><body>${clone.innerHTML}</body></html>`;
         await saveTextFile(htmlExportTarget, html);
         await alert('已导出HTML', { title: '导出 HTML', kind: 'success' });

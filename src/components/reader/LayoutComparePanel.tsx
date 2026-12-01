@@ -550,7 +550,7 @@ export function LayoutComparePanel({
                       </div>
                     </div>
                   ) : showOriginal && (
-                    <div className="max-w-full overflow-x-auto">
+                    <div className="max-w-full overflow-x-auto overflow-y-hidden">
                       <WikiMarkdown
                         content={markdown}
                         notes={[]}
@@ -561,7 +561,7 @@ export function LayoutComparePanel({
                   )}
                   {showTranslated && translatedMd && !(block.type === 'figure' || block.type === 'table') && (
                     <div className={displayMode === 'bilingual' ? 'mt-1.5 border-t border-surface-hover/40 pt-1.5' : ''}>
-                      <div className="max-w-full overflow-x-auto">
+                      <div className="max-w-full overflow-x-auto overflow-y-hidden">
                         <WikiMarkdown
                           content={translatedMd}
                           notes={[]}

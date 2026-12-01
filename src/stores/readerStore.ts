@@ -4,6 +4,15 @@ import { persist } from 'zustand/middleware';
 export interface ReaderState {
   page: number;
   zoom: number;
+  /** Whether the reader was left in Markdown immersive mode. */
+  readingMode?: boolean;
+  panel?: 'zhisi' | 'notes' | 'compare' | null;
+  compareView?: 'text' | 'layout';
+  leftSidebar?: 'outline' | 'thumbnails' | null;
+  panelWidth?: number;
+  leftSidebarWidth?: number;
+  showStructure?: boolean;
+  zoomMode?: 'fit-width' | 'fit-page' | 'actual' | 'custom';
 }
 
 interface ReaderStoreState {
@@ -13,7 +22,7 @@ interface ReaderStoreState {
   getState: (paperId: string) => ReaderState;
 }
 
-const DEFAULT_STATE: ReaderState = { page: 1, zoom: 1 };
+const DEFAULT_STATE: ReaderState = { page: 1, zoom: 1, readingMode: false };
 
 export const useReaderStore = create<ReaderStoreState>()(
   persist(

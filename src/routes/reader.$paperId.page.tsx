@@ -300,8 +300,8 @@ function ReaderView({ paperId }: { paperId: string }) {
   const [pdfLoading, setPdfLoading] = useState(false);
   const [totalPages, setTotalPages] = useState(0);
   const [displayZoom, setDisplayZoom] = useState(savedReaderState.zoom);
-  const [panel, setPanel] = useState<'zhisi' | 'notes' | 'compare' | null>(null);
-  const [readingMode, setReadingMode] = useState(false);
+  const [panel, setPanel] = useState<'zhisi' | 'notes' | 'compare' | null>(() => savedReaderState.panel ?? (savedReaderState.readingMode ? 'compare' : null));
+  const [readingMode, setReadingMode] = useState(() => savedReaderState.readingMode ?? false);
   const [readingWidth, setReadingWidth] = useState<ReadingWidth>(loadReadingWidth);
   const [readingTocOpen, setReadingTocOpen] = useState(() => localStorage.getItem('siku_reading_toc') !== '0');
   /** Dual-pane sync: PDF and text follow each other while scrolling. */
@@ -314,13 +314,13 @@ function ReaderView({ paperId }: { paperId: string }) {
   /** True while the PDF is the driver: the text pane then aligns instantly to
    *  the top instead of smooth-centering (which lags behind a fast scroll). */
   /** Paragraph the two panes are aligned on (comparison is paragraph level). */
-  const [panelWidth, setPanelWidth] = useState(300);
+  const [panelWidth, setPanelWidth] = useState(savedReaderState.panelWidth ?? 300);
   // Dual-pane anchoring: paragraph hit by the last PDF-side click.
   const [activeParagraph, setActiveParagraph] = useState<number | null>(null);
   // Anchored paragraphs for the 对照 pane (lazy-loaded on first open).
   const [compareParagraphs, setCompareParagraphs] = useState<PaperParagraph[] | null>(null);
   const [compareError, setCompareError] = useState<string | null>(null);
-  const [compareView, setCompareView] = useState<'text' | 'layout'>('text');
+  const [compareView, setCompareView] = useState<'text' | 'layout'>(() => savedReaderState.compareView ?? (savedReaderState.readingMode ? 'layout' : 'text'));
   const [layout, setLayout] = useState<PaperLayout | null>(null);
   const [layoutLoading, setLayoutLoading] = useState(false);
   const [layoutGenerating, setLayoutGenerating] = useState(false);
@@ -369,7 +369,7 @@ function ReaderView({ paperId }: { paperId: string }) {
   const translateTargetLang = useTranslationStore((s) => s.targetLang);
   const [highlightTarget, setHighlightTarget] = useState<PdfViewerProps['highlightTarget']>(null);
   const [clearSelectionSignal, setClearSelectionSignal] = useState(0);
-  const [showStructure, setShowStructure] = useState(false);
+  const [showStructure, setShowStructure] = useState(() => savedReaderState.showStructure ?? false);
   useEffect(() => {
     if (!readingMode) return;
     const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') setReadingMode(false); };
@@ -415,16 +415,34 @@ function ReaderView({ paperId }: { paperId: string }) {
   const { confirm, alert } = useDialog();
 
   // Left sidebar state
-  const [leftSidebar, setLeftSidebar] = useState<LeftSidebarMode>(null);
-  const [leftSidebarWidth, setLeftSidebarWidth] = useState(240);
+  const [leftSidebar, setLeftSidebar] = useState<LeftSidebarMode>(() => savedReaderState.leftSidebar ?? null);
+  const [leftSidebarWidth, setLeftSidebarWidth] = useState(savedReaderState.leftSidebarWidth ?? 240);
 
   // Zoom/rotate state
-  const [zoomMode, setZoomMode] = useState<ZoomMode>('fit-width');
+  const [zoomMode, setZoomMode] = useState<ZoomMode>(() => savedReaderState.zoomMode ?? 'fit-width');
   const [zoomMenuOpen, setZoomMenuOpen] = useState(false);
   const zoomMenuRef = useRef<HTMLDivElement>(null);
   // Rotation is only changed via the toolbar buttons below, so mirror the
   // viewer's internal rotation here to keep the thumbnails aligned.
   const [rotation, setRotation] = useState(0);
+
+  useEffect(() => {
+    setReaderState(paperId, {
+      readingMode,
+      panel,
+      compareView,
+      leftSidebar,
+      panelWidth,
+      leftSidebarWidth,
+      showStructure,
+      zoomMode,
+    });
+  }, [
+    paperId, readingMode, panel, compareView, leftSidebar, panelWidth,
+    leftSidebarWidth, showStructure, zoomMode, setReaderState,
+  ]);
+
+
 
   // Editable page number in the top bar. Null = not editing (shows
   // currentPage). The ref mirrors the state so Escape can cancel an edit
@@ -730,7 +748,7 @@ function ReaderView({ paperId }: { paperId: string }) {
     openLayoutScope(false);
   }, [openLayoutScope]);
 
-  const handleStartLayoutScope = useCallback(async (pages: number[]) => {
+  const handleStartLayoutScope = useCallback(async (pages: number[], immersive = false) => {
     setShowLayoutScope(false);
     setLayoutGenerating(true);
     setLayoutCancelling(false);
@@ -743,6 +761,11 @@ function ReaderView({ paperId }: { paperId: string }) {
     try {
       const value = await paperLayoutGenerate(paperId, layoutScopeForce, pages);
       setLayout(value);
+      if (immersive && value) {
+        setPanel('compare');
+        setCompareView('layout');
+        setReadingMode(true);
+      }
     } catch (e) {
       const msg = String(e).replace(/^Error:\s*/, '');
       setLayoutError(msg.toLowerCase().includes('cancelled') ? '已中止，已生成页面已保留' : msg);
@@ -1843,6 +1866,13 @@ function ReaderView({ paperId }: { paperId: string }) {
     return () => { cancelled = true; };
   }, [paper?.id, pdfReloadKey]);
 
+  useEffect(() => {
+    if (pdfDoc) pdfViewerRef.current?.setZoomMode(zoomMode);
+    // Restore the saved zoom mode once the document is ready. Do not depend on
+    // zoomMode: the toolbar already applies live changes.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [pdfDoc]);
+
   const handleZoomModeChange = (mode: ZoomMode) => {
     setZoomMode(mode);
     setZoomMenuOpen(false);
@@ -2090,14 +2120,30 @@ function ReaderView({ paperId }: { paperId: string }) {
         </button>
         <div className="h-4 w-px shrink-0 bg-surface-hover/70" />
         <button
-          onClick={() => {
+          onClick={async () => {
             if (readingMode) { setReadingMode(false); return; }
-            setPanel('compare');
-            setCompareView('layout');
-            setLayoutRunOpen(false);
-            setReadingMode(true);
+            if (layout) {
+              setPanel('compare');
+              setCompareView('layout');
+              setLayoutRunOpen(false);
+              setReadingMode(true);
+              return;
+            }
+            const ok = await confirm(
+              '尚未生成 AI 版式。生成需要调用多模态大模型，会产生词元消费，请注意您的大模型账号余额。是否继续？',
+              '沉浸阅读',
+            );
+            if (!ok) return;
+            const pages = Array.from(
+              { length: Math.max(totalPages, paper?.page_count ?? 0) },
+              (_, i) => i + 1,
+            );
+            if (pages.length === 0) {
+              await alert('尚未加载 PDF 页数，无法生成 AI 版式。', { title: '沉浸阅读', kind: 'warning' });
+              return;
+            }
+            void handleStartLayoutScope(pages, true);
           }}
-          disabled={!readingMode && !layout}
           title={readingMode ? '退出沉浸阅读 (Esc)' : 'Markdown 单栏沉浸阅读'}
           className={`flex items-center gap-1 px-2 py-0.5 rounded text-xs transition-colors disabled:opacity-30 ${
             readingMode ? 'bg-primary/10 text-primary' : 'text-text-secondary hover:bg-surface-hover'

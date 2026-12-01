@@ -26,7 +26,17 @@ fn is_remote_or_data(src: &str) -> bool {
 fn resolve_image(src: &str, attachments_dir: &Path) -> Option<PathBuf> {
     let raw = src.trim().trim_matches('<').trim_matches('>');
     if raw.is_empty() || is_remote_or_data(raw) { return None; }
-    let decoded = raw.replace("%20", " ");
+    // Markdown/HTML attribute values arrive URI-encoded by the webview
+    // (notably every Windows backslash as %5C). Decode the separators before
+    // deciding whether this is an absolute path.
+    let decoded = raw
+        .replace("%20", " ")
+        .replace("%5C", "\\")
+        .replace("%5c", "\\")
+        .replace("%2F", "/")
+        .replace("%2f", "/")
+        .replace("%3A", ":")
+        .replace("%3a", ":");
     let p = PathBuf::from(&decoded);
     if p.is_absolute() { return p.exists().then_some(p); }
     let mut rel = decoded.as_str();

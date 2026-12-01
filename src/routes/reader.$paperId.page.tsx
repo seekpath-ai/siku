@@ -2100,7 +2100,22 @@ function ReaderView({ paperId }: { paperId: string }) {
               for (let i = 0; i < bytes.length; i += 0x8000) binary += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
               img.setAttribute('src', `data:${blob.type || 'image/png'};base64,${btoa(binary)}`);
             }
-          } catch { /* keep asset URL */ }
+          } catch {
+            // data-export-src may still be a Windows URI (C:%5C...), but the
+            // resolved asset URL can be fetched from the current webview.
+            try {
+              if (src && !src.startsWith('data:')) {
+                const resp = await fetch(src);
+                const blob = await resp.blob();
+                const bytes = new Uint8Array(await blob.arrayBuffer());
+                let binary = '';
+                for (let i = 0; i < bytes.length; i += 0x8000) binary += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+                img.setAttribute('src', `data:${blob.type || 'image/png'};base64,${btoa(binary)}`);
+              }
+            } catch {
+              // keep asset URL
+            }
+          }
         }
         if (cancelled) return;
         const clone = host.cloneNode(true) as HTMLElement;

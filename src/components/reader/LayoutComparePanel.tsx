@@ -439,7 +439,13 @@ export function LayoutComparePanel({
               // Non-translatable blocks (tables, figures, code, formulas) must
               // stay visible in every mode. Only translatable blocks may be
               // replaced by their translation in "译文" mode.
-              const showOriginal = isVisual || !canTranslate || displayMode !== 'trans' || !translatedMd;
+              const isTable = block.type === 'table';
+              // Tables keep their original structure; in translated mode only
+              // the translated table is shown, otherwise the original table
+              // stays above the translated one (bilingual).
+              const showOriginal = isTable
+                ? displayMode !== 'trans' || !translatedMd
+                : (isVisual || !canTranslate || displayMode !== 'trans' || !translatedMd);
               const showTranslated = canTranslate && displayMode !== 'orig' && !!translatedMd;
               return (
                 <section

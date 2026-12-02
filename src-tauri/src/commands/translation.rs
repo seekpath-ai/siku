@@ -216,3 +216,35 @@ pub async fn translation_job_get(
         })).collect::<Vec<_>>(),
     })))
 }
+
+#[derive(serde::Deserialize)]
+pub struct TableCellInput {
+    pub key: String,
+    pub text: String,
+}
+
+#[derive(serde::Serialize)]
+pub struct TableCellOutput {
+    pub key: String,
+    pub text: String,
+}
+
+/// Translate table cells as structured JSON. The model never emits table
+/// syntax; the caller rebuilds the Markdown table from the keyed cells.
+#[tauri::command]
+#[instrument(skip(state, cells))]
+pub async fn translation_translate_table_cells(
+    state: State<'_, AppState>,
+    cells: Vec<TableCellInput>,
+    target_lang: Option<String>,
+    force: Option<bool>,
+) -> Result<Vec<TableCellOutput>, String> {
+    crate::ai::translation::service::translate_table_cells(
+        &state.db,
+        cells.into_iter().map(|c| (c.key, c.text)).collect(),
+        target_lang.as_deref(),
+        force.unwrap_or(false),
+    )
+    .await
+    .map(|out| out.into_iter().map(|(key, text)| TableCellOutput { key, text }).collect())
+}

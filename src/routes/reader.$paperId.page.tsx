@@ -49,13 +49,14 @@ import {
   paperLayoutMergeBlocks, paperLayoutUnmergeBlock, paperLayoutSplitFlow,
   paperLayoutUpdateBlock, paperLayoutRecropBlock, paperLayoutSaveBlockImage,
   translateText, translationTranslateMarked, translationLookupCached, translationTranslateBatch, translationCancelBatch, translationJobGet,
-  noteExportBundle, noteExportImageDataUrl, saveTextFile,
+  noteExportBundle, noteExportImageDataUrl, saveTextFile, translationTranslateTableCells,
   type TranslationBatchEvent,
 } from '@/lib/tauri';
 import { listen } from '@/lib/events';
 import type { PaperParagraph, PaperLayout, PaperLayoutBlock, PaperLayoutPageEvent, PaperLayoutStartEvent, PaperLayoutStreamEvent, PaperLayoutEndEvent, PaperLayoutSummary } from '@/lib/tauri';
 import katexCss from 'katex/dist/katex.min.css?raw';
 import { WikiMarkdown } from '@/components/notes/WikiMarkdown';
+import { applyTableTranslations, collectTableCells, parseMarkdownTable, renderMarkdownTable, translateTableCells } from '@/lib/markdownTable';
 import type { DrawingTool, Stroke } from '@/components/reader/drawing';
 import { DRAWING_COLORS, DEFAULT_PEN_COLOR, DEFAULT_HIGHLIGHTER_COLOR } from '@/components/reader/drawing';
 
@@ -1149,6 +1150,10 @@ function ReaderView({ paperId }: { paperId: string }) {
       for (const block of page.blocks) {
         if (!block.visible || skipped.has(block.type) || !block.source_text.trim()) continue;
         if (flowIds.has(block.id)) continue;
+        // Tables are translated cell-by-cell from their block action; sending
+        // the flattened source through the generic batch would replace the
+        // Markdown table with plain prose.
+        if (block.type === 'table') continue;
         items.push({ id: block.id, text: block.source_text, blocks: [block] });
       }
     }
@@ -1221,6 +1226,24 @@ function ReaderView({ paperId }: { paperId: string }) {
     return () => { stale = true; };
   }, [panel, compareView, transMode, translateTargetLang, layoutTranslationItems, applyFlowTranslation]);
 
+  const translateTableBlock = async (block: PaperLayoutBlock, force: boolean): Promise<string> => {
+    const table = parseMarkdownTable(block.markdown);
+    if (!table) throw new Error('表格 Markdown 解析失败');
+    const cells = collectTableCells(table);
+    const map: Record<string, string> = {};
+    for (let i = 0; i < cells.length; i += 30) {
+      const output = await translationTranslateTableCells(cells.slice(i, i + 30), translateTargetLang, force);
+      for (const item of output) map[item.key] = item.text;
+    }
+    let translated = applyTableTranslations(table, map);
+    if (cells.some((c) => map[c.key] == null)) {
+      translated = await translateTableCells(table, (text) =>
+        translateText(text, null, translateTargetLang, force),
+      );
+    }
+    return renderMarkdownTable(translated);
+  };
+
   const handleTranslateLayout = async (itemsArg?: LayoutTranslationItem[]) => {
     if (!layout) return;
     if (transRunning) {
@@ -1228,6 +1251,31 @@ function ReaderView({ paperId }: { paperId: string }) {
       return;
     }
     const items = itemsArg ?? layoutTranslationItems;
+    // "Translate all" must also cover tables, but tables go through the
+    // cell-structured JSON path rather than the generic text batch.
+    if (itemsArg === undefined && layout) {
+      const tableBlocks = layout.pages
+        .flatMap((p) => p.blocks)
+        .filter((b) => b.visible && b.type === 'table' && !layoutTranslations[b.id]);
+      let translatedAnyTable = false;
+      for (const block of tableBlocks) {
+        setLayoutBlockTranslating((prev) => ({ ...prev, [block.id]: true }));
+        try {
+          const translated = await translateTableBlock(block, false);
+          setLayoutTranslations((prev) => ({ ...prev, [block.id]: translated }));
+          translatedAnyTable = true;
+        } catch (err) {
+          setLayoutTransErrors((prev) => ({ ...prev, [block.id]: String(err) }));
+        } finally {
+          setLayoutBlockTranslating((prev) => {
+            const next = { ...prev };
+            delete next[block.id];
+            return next;
+          });
+        }
+      }
+      if (translatedAnyTable && transMode === 'orig') setTransMode('bilingual');
+    }
     if (items.length === 0) return;
     let known = layoutTranslations;
     const missingNow = items.filter((item) => !flowItemKnown(item, known));
@@ -1334,6 +1382,23 @@ function ReaderView({ paperId }: { paperId: string }) {
       for (const id of ids) delete next[id];
       return next;
     });
+    const table = block.type === 'table' ? parseMarkdownTable(block.markdown) : null;
+    if (table) {
+      try {
+        const translated = await translateTableBlock(block, force);
+        setLayoutTranslations((prev) => ({ ...prev, [block.id]: translated }));
+        if (transMode === 'orig') setTransMode('bilingual');
+      } catch (err) {
+        setLayoutTransErrors((prev) => ({ ...prev, [block.id]: String(err) }));
+      } finally {
+        setLayoutBlockTranslating((prev) => {
+          const next = { ...prev };
+          for (const id of ids) delete next[id];
+          return next;
+        });
+      }
+      return;
+    }
     try {
       if (members.length === 1) {
         const text = await translateText(block.source_text, null, translateTargetLang, force);
@@ -2008,7 +2073,10 @@ function ReaderView({ paperId }: { paperId: string }) {
         if (!original) continue;
         const trans = layoutTranslations[block.id]?.trim();
         let text = original;
-        if (trans && !skip.has(block.type)) {
+        if (trans && block.type === 'table') {
+          if (mode === 'translated') text = trans;
+          else if (mode === 'bilingual') text = `${original}\n\n${trans}`;
+        } else if (trans && !skip.has(block.type)) {
           if (mode === 'translated') text = trans;
           else if (mode === 'bilingual') text = `${original}\n\n> ${trans}`;
         }

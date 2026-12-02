@@ -1802,6 +1802,21 @@ export async function translationJobGet(paperId: string): Promise<TranslationJob
   return invoke<TranslationJobSnapshot | null>('translation_job_get', { paperId });
 }
 
+export interface TableCellTranslation {
+  key: string;
+  text: string;
+}
+
+export async function translationTranslateTableCells(
+  cells: TableCellTranslation[],
+  targetLang?: string,
+  force = false,
+): Promise<TableCellTranslation[]> {
+  return invoke<TableCellTranslation[]>('translation_translate_table_cells', {
+    cells, targetLang, force,
+  });
+}
+
 export async function translationJobsActive(): Promise<TranslationJobSummary[]> {
   return invoke<TranslationJobSummary[]>('translation_jobs_active');
 }

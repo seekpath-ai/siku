@@ -1094,6 +1094,7 @@ pub fn run() {
             // Translation
             commands::translation::translate_text,
             commands::translation::translation_translate_marked,
+            commands::translation::translation_translate_table_cells,
             commands::translation::translate_text_stream,
             commands::translation::translation_clear_cache,
             commands::translation::translation_lookup_cached,

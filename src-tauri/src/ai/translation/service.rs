@@ -551,3 +551,91 @@ Do not merge, drop, or rename markers. Output only the translation including the
     let _ = cache::store(db, text, target, &resp.content, &model).await;
     Ok(resp.content)
 }
+
+/// Translate table cells in one structured JSON request. The table structure
+/// remains entirely local; this function only returns keyed translated text.
+#[instrument(skip(db, cells))]
+pub async fn translate_table_cells(
+    db: &SqlitePool,
+    cells: Vec<(String, String)>,
+    target_lang: Option<&str>,
+    force: bool,
+) -> Result<Vec<(String, String)>, String> {
+    let target = target_lang.unwrap_or("zh");
+    let llm_config = crate::core::settings_service::load_llm_config(db).await?;
+    let model = llm_config.model.clone();
+    if llm_config.api_key.is_empty() && llm_config.provider != llm::LlmProvider::Ollama {
+        return Err("模型未配置 API Key，请先在 设置 → 模型 中补全密钥".to_string());
+    }
+
+    let mut result: std::collections::HashMap<String, String> = std::collections::HashMap::new();
+    let mut missing: Vec<(String, String)> = Vec::new();
+    for (key, text) in &cells {
+        if !force {
+            if let Ok(Some(cached)) = cache::lookup(db, text, target, &model).await {
+                result.insert(key.clone(), cached);
+                continue;
+            }
+        }
+        missing.push((key.clone(), text.clone()));
+    }
+    if missing.is_empty() {
+        return Ok(cells.into_iter().map(|(k, t)| {
+            let v = result.remove(&k).unwrap_or(t);
+            (k, v)
+        }).collect());
+    }
+
+    let payload = serde_json::json!({
+        "target_lang": lang_name(target),
+        "cells": missing.iter().map(|(k, t)| serde_json::json!({"key": k, "text": t})).collect::<Vec<_>>(),
+    });
+    let system = "\
+You are a professional academic translator. Translate only the \"text\" values in the supplied JSON. \
+Return valid JSON only, in exactly this shape: {\"cells\":[{\"key\":\"...\",\"text\":\"...\"}]}. \
+Preserve every key exactly, do not add/remove/merge/rename keys, do not translate numbers, units, code, formulas, or URLs, \
+and do not emit Markdown table syntax.";
+    let messages = vec![
+        ChatMessage { reasoning_content: None, role: "system".to_string(), content: system.to_string(), attachments: None, tool_calls: None, tool_call_id: None, name: None },
+        ChatMessage { reasoning_content: None, role: "user".to_string(), content: payload.to_string(), attachments: None, tool_calls: None, tool_call_id: None, name: None },
+    ];
+    let client = llm::client::create_llm_client(&llm_config)
+        .map_err(|e| format!("failed to create LLM client: {e}"))?;
+    let resp = client.chat_completion(&messages, &[]).await
+        .map_err(|e| format!("table translation failed: {e}"))?;
+    if resp.content.trim().is_empty() {
+        return Err("table translation produced no content".to_string());
+    }
+    let raw = resp.content.trim();
+    let unfenced = raw
+        .strip_prefix("```json").or_else(|| raw.strip_prefix("```"))
+        .unwrap_or(raw)
+        .trim()
+        .trim_end_matches("```")
+        .trim();
+    let json_text = match (unfenced.find('{'), unfenced.rfind('}')) {
+        (Some(start), Some(end)) if end > start => &unfenced[start..=end],
+        _ => unfenced,
+    };
+    let value: serde_json::Value = serde_json::from_str(json_text)
+        .map_err(|e| format!("table translation returned invalid JSON: {e}"))?;
+    if let Some(arr) = value["cells"].as_array() {
+        for item in arr {
+            let Some(key) = item["key"].as_str() else { continue };
+            let Some(text) = item["text"].as_str() else { continue };
+            result.insert(key.to_string(), text.to_string());
+        }
+    }
+
+    for (key, source) in &missing {
+        if let Some(translated) = result.get(key) {
+            let _ = cache::store(db, source, target, translated, &model).await;
+        }
+    }
+    // Only return keys the model actually supplied. Omitting a key lets the
+    // frontend retry that cell individually instead of silently treating the
+    // source text as a completed translation.
+    Ok(cells.into_iter().filter_map(|(k, _t)| {
+        result.remove(&k).map(|v| (k, v))
+    }).collect())
+}

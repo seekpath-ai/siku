@@ -11,11 +11,13 @@ interface Props {
   sections?: { id: string; label: string; level: number; page: number }[];
   countFor: (scope: TranslationScope, skipReferences: boolean, skipAppendix: boolean, selectedSections?: string[]) => number;
   initialScope?: TranslationScope;
-  onStart: (scope: TranslationScope, skipReferences: boolean, skipAppendix: boolean, selectedSections: string[]) => void;
+  initialConcurrency?: number;
+  onStart: (scope: TranslationScope, skipReferences: boolean, skipAppendix: boolean, selectedSections: string[], concurrency: number) => void;
 }
 
-export function TranslateScopeDialog({ isOpen, onClose, currentPage, sections = [], countFor, initialScope = 'body', onStart }: Props) {
+export function TranslateScopeDialog({ isOpen, onClose, currentPage, sections = [], countFor, initialScope = 'body', initialConcurrency = 2, onStart }: Props) {
   const [scope, setScope] = useState<TranslationScope>(initialScope);
+  const [concurrency, setConcurrency] = useState(initialConcurrency);
   const [skipReferences, setSkipReferences] = useState(true);
   const [skipAppendix, setSkipAppendix] = useState(true);
   const [selectedSections, setSelectedSections] = useState<string[]>([]);
@@ -79,13 +81,26 @@ export function TranslateScopeDialog({ isOpen, onClose, currentPage, sections = 
             <label className="flex items-center gap-2"><input type="checkbox" checked={skipAppendix} onChange={(e) => setSkipAppendix(e.target.checked)} />跳过附录</label>
           </div>
         )}
+        <div className="mt-3 flex items-center gap-2 rounded bg-surface p-2 text-[11px] text-text-secondary">
+          <label htmlFor="translation-concurrency">并发数</label>
+          <input
+            id="translation-concurrency"
+            type="number"
+            min={1}
+            max={8}
+            value={concurrency}
+            onChange={(e) => setConcurrency(Math.max(1, Math.min(8, Number(e.target.value) || 1)))}
+            className="w-14 rounded border border-surface-hover bg-background px-2 py-1 text-center text-text-primary"
+          />
+          <span className="text-text-secondary/50">1–8，越高越容易触发接口限流</span>
+        </div>
         <p className="mt-3 text-[11px] text-text-secondary/60">
           本次将翻译 {count} 个条目。图表只翻译 caption，公式不翻译。
         </p>
         <div className="mt-4 flex justify-end gap-2">
           <button onClick={onClose} className="rounded border border-surface-hover px-3 py-1.5 text-xs text-text-secondary hover:bg-surface-hover">取消</button>
           <button
-            onClick={() => { onStart(scope, skipReferences, skipAppendix, selectedSections); onClose(); }}
+            onClick={() => { onStart(scope, skipReferences, skipAppendix, selectedSections, concurrency); onClose(); }}
             disabled={count === 0}
             className="rounded bg-primary px-3 py-1.5 text-xs text-white disabled:opacity-40"
           >

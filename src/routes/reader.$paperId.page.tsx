@@ -364,6 +364,10 @@ function ReaderView({ paperId }: { paperId: string }) {
   const layoutTransUnlistenRef = useRef<(() => void) | null>(null);
   const layoutTransRequestId = `layout-${paperId}`;
   const [transRunning, setTransRunning] = useState(false);
+  const [translationConcurrency, setTranslationConcurrency] = useState(() => {
+    const n = Number(localStorage.getItem('siku.translation.concurrency') || 2);
+    return Math.max(1, Math.min(8, Number.isFinite(n) ? n : 2));
+  });
   const [, setTransProgress] = useState<{ done: number; total: number } | null>(null);
   const transUnlistenRef = useRef<(() => void) | null>(null);
   const transWarmedRef = useRef(false);
@@ -775,7 +779,7 @@ function ReaderView({ paperId }: { paperId: string }) {
     openLayoutScope(false);
   }, [openLayoutScope]);
 
-  const handleStartLayoutScope = useCallback(async (pages: number[], immersive = false) => {
+  const handleStartLayoutScope = useCallback(async (pages: number[], immersive = false, mode: 'normal' | 'strict' = 'normal', concurrency = 2) => {
     setShowLayoutScope(false);
     setLayoutGenerating(true);
     setLayoutCancelling(false);
@@ -786,7 +790,14 @@ function ReaderView({ paperId }: { paperId: string }) {
     setLayoutRunOpen(true);
     setActiveLayoutBlockId(null);
     try {
-      const value = await paperLayoutGenerate(paperId, layoutScopeForce, pages);
+      const effectiveConcurrency = mode === 'strict' ? 1 : Math.max(1, Math.min(8, concurrency));
+      const value = await paperLayoutGenerate(
+        paperId,
+        layoutScopeForce,
+        pages,
+        mode === 'strict',
+        effectiveConcurrency,
+      );
       setLayout(value);
       if (immersive && value) {
         setPanel('compare');
@@ -1024,6 +1035,10 @@ function ReaderView({ paperId }: { paperId: string }) {
 
   // ── 对照面板全文翻译 ──
   useEffect(() => {
+    localStorage.setItem('siku.translation.concurrency', String(translationConcurrency));
+  }, [translationConcurrency]);
+
+  useEffect(() => {
     localStorage.setItem('siku.reader.compareMode', transMode);
   }, [transMode]);
 
@@ -1063,7 +1078,7 @@ function ReaderView({ paperId }: { paperId: string }) {
     layoutTransUnlistenRef.current?.();
   }, []);
 
-  const handleTranslateAll = async (indices?: number[]) => {
+  const handleTranslateAll = async (indices?: number[], concurrency = translationConcurrency) => {
     if (!compareParagraphs) return;
     if (transRunning) {
       void translationCancelBatch(transRequestId);
@@ -1112,6 +1127,7 @@ function ReaderView({ paperId }: { paperId: string }) {
         paper?.title,
         items.map((item) => `text:${item.index}`),
         'text',
+        concurrency,
       );
     } catch (err) {
       failTranslationTask(transRequestId, `翻译失败: ${err}`);
@@ -1128,11 +1144,12 @@ function ReaderView({ paperId }: { paperId: string }) {
     compareParagraphs?.filter((p) => p.page >= startPage && p.page <= endPage).length ?? 0
   ), [compareParagraphs]);
 
-  const handleStartTextTranslation = useCallback((startPage: number, endPage: number) => {
+  const handleStartTextTranslation = useCallback((startPage: number, endPage: number, concurrency: number) => {
     const indices = (compareParagraphs ?? [])
       .map((p, i) => (p.page >= startPage && p.page <= endPage ? i : -1))
       .filter((i) => i >= 0);
-    void handleTranslateAll(indices);
+    setTranslationConcurrency(concurrency);
+    void handleTranslateAll(indices, concurrency);
   }, [compareParagraphs, handleTranslateAll]);
 
   const layoutTranslationItems = useMemo(() => {
@@ -1226,25 +1243,37 @@ function ReaderView({ paperId }: { paperId: string }) {
     return () => { stale = true; };
   }, [panel, compareView, transMode, translateTargetLang, layoutTranslationItems, applyFlowTranslation]);
 
-  const translateTableBlock = async (block: PaperLayoutBlock, force: boolean): Promise<string> => {
+  const translateTableBlock = async (block: PaperLayoutBlock, force: boolean, concurrency = translationConcurrency): Promise<string> => {
     const table = parseMarkdownTable(block.markdown);
     if (!table) throw new Error('表格 Markdown 解析失败');
     const cells = collectTableCells(table);
     const map: Record<string, string> = {};
-    for (let i = 0; i < cells.length; i += 30) {
-      const output = await translationTranslateTableCells(cells.slice(i, i + 30), translateTargetLang, force);
-      for (const item of output) map[item.key] = item.text;
-    }
+    const batches: typeof cells[] = [];
+    for (let i = 0; i < cells.length; i += 30) batches.push(cells.slice(i, i + 30));
+    let cursor = 0;
+    const workers = Array.from(
+      { length: Math.min(Math.max(1, concurrency), batches.length) },
+      async () => {
+        while (true) {
+          const index = cursor++;
+          if (index >= batches.length) return;
+          const output = await translationTranslateTableCells(batches[index], translateTargetLang, force);
+          for (const item of output) map[item.key] = item.text;
+        }
+      },
+    );
+    await Promise.all(workers);
     let translated = applyTableTranslations(table, map);
     if (cells.some((c) => map[c.key] == null)) {
       translated = await translateTableCells(table, (text) =>
         translateText(text, null, translateTargetLang, force),
+        concurrency,
       );
     }
     return renderMarkdownTable(translated);
   };
 
-  const handleTranslateLayout = async (itemsArg?: LayoutTranslationItem[]) => {
+  const handleTranslateLayout = async (itemsArg?: LayoutTranslationItem[], concurrency = translationConcurrency) => {
     if (!layout) return;
     if (transRunning) {
       void translationCancelBatch(layoutTransRequestId);
@@ -1261,7 +1290,7 @@ function ReaderView({ paperId }: { paperId: string }) {
       for (const block of tableBlocks) {
         setLayoutBlockTranslating((prev) => ({ ...prev, [block.id]: true }));
         try {
-          const translated = await translateTableBlock(block, false);
+          const translated = await translateTableBlock(block, false, translationConcurrency);
           setLayoutTranslations((prev) => ({ ...prev, [block.id]: translated }));
           translatedAnyTable = true;
         } catch (err) {
@@ -1320,7 +1349,7 @@ function ReaderView({ paperId }: { paperId: string }) {
     layoutTransUnlistenRef.current = unlisten;
     if (transMode === 'orig') setTransMode('bilingual');
     try {
-      await translationTranslateBatch(texts, translateTargetLang, layoutTransRequestId, paperId, paper?.title, items.map((item) => item.id), 'layout');
+      await translationTranslateBatch(texts, translateTargetLang, layoutTransRequestId, paperId, paper?.title, items.map((item) => item.id), 'layout', concurrency);
     } catch (err) {
       failTranslationTask(layoutTransRequestId, `翻译失败: ${err}`);
       await alert(`Markdown 翻译失败: ${err}`, { title: 'Markdown 翻译', kind: 'error' });
@@ -1337,10 +1366,12 @@ function ReaderView({ paperId }: { paperId: string }) {
     skipReferences: boolean,
     skipAppendix: boolean,
     selectedSections: string[],
+    concurrency: number,
   ) => {
     setTranslationScope(scope);
     const items = layoutTranslationItemsFor(layout, scope, skipReferences, skipAppendix, currentPage, selectedSections);
-    void handleTranslateLayout(items);
+    setTranslationConcurrency(concurrency);
+    void handleTranslateLayout(items, concurrency);
   };
 
   const handleTranslateParagraph = async (index: number, force: boolean) => {
@@ -1385,7 +1416,7 @@ function ReaderView({ paperId }: { paperId: string }) {
     const table = block.type === 'table' ? parseMarkdownTable(block.markdown) : null;
     if (table) {
       try {
-        const translated = await translateTableBlock(block, force);
+        const translated = await translateTableBlock(block, force, translationConcurrency);
         setLayoutTranslations((prev) => ({ ...prev, [block.id]: translated }));
         if (transMode === 'orig') setTransMode('bilingual');
       } catch (err) {
@@ -2908,11 +2939,12 @@ function ReaderView({ paperId }: { paperId: string }) {
               <LayoutGenerateScopeDialog
                 isOpen={showLayoutScope}
                 onClose={() => setShowLayoutScope(false)}
+                paperId={paperId}
                 totalPages={effectiveTotalPages}
                 currentPage={currentPage}
                 force={layoutScopeForce}
                 detectBodyEnd={detectLayoutBodyEnd}
-                onStart={handleStartLayoutScope}
+                onStart={(pages, mode, concurrency) => { void handleStartLayoutScope(pages, false, mode, concurrency); }}
               />
               <TextTranslateScopeDialog
                 isOpen={showTextTranslateScope}
@@ -2920,6 +2952,7 @@ function ReaderView({ paperId }: { paperId: string }) {
                 currentPage={currentPage}
                 totalPages={effectiveTotalPages}
                 countFor={textTranslateCountFor}
+                initialConcurrency={translationConcurrency}
                 onStart={handleStartTextTranslation}
               />
               <TranslateScopeDialog
@@ -2929,6 +2962,7 @@ function ReaderView({ paperId }: { paperId: string }) {
                 countFor={translationCountFor}
                 sections={translationSections}
                 initialScope={translationScope}
+                initialConcurrency={translationConcurrency}
                 onStart={handleStartScopeTranslation}
               />
 

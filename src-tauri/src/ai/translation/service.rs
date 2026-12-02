@@ -320,6 +320,7 @@ pub async fn translate_texts_batch(
     title: Option<&str>,
     keys: Vec<String>,
     kind: &str,
+    concurrency: usize,
     cancel: tokio_util::sync::CancellationToken,
 ) -> Result<(), String> {
     use std::sync::atomic::{AtomicUsize, Ordering};
@@ -375,7 +376,7 @@ pub async fn translate_texts_batch(
 
     let translated = Arc::new(AtomicUsize::new(0));
     let failed = Arc::new(AtomicUsize::new(0));
-    let sem = Arc::new(tokio::sync::Semaphore::new(2));
+    let sem = Arc::new(tokio::sync::Semaphore::new(concurrency.clamp(1, 8)));
     let mut set = tokio::task::JoinSet::new();
 
     for (index, text) in texts.into_iter().enumerate() {

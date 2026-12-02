@@ -8,13 +8,15 @@ interface Props {
   currentPage: number;
   totalPages: number;
   countFor: (startPage: number, endPage: number) => number;
-  onStart: (startPage: number, endPage: number) => void;
+  initialConcurrency?: number;
+  onStart: (startPage: number, endPage: number, concurrency: number) => void;
 }
 
 type Scope = 'current' | 'all' | 'custom';
 
-export function TextTranslateScopeDialog({ isOpen, onClose, currentPage, totalPages, countFor, onStart }: Props) {
+export function TextTranslateScopeDialog({ isOpen, onClose, currentPage, totalPages, countFor, initialConcurrency = 2, onStart }: Props) {
   const [scope, setScope] = useState<Scope>('current');
+  const [concurrency, setConcurrency] = useState(initialConcurrency);
   const [start, setStart] = useState(currentPage);
   const [end, setEnd] = useState(currentPage);
   if (!isOpen) return null;
@@ -57,11 +59,24 @@ export function TextTranslateScopeDialog({ isOpen, onClose, currentPage, totalPa
             <input type="number" min={1} max={totalPages} value={end} onChange={(e) => setEnd(clamp(Number(e.target.value) || 1))} className="w-16 rounded border border-surface-hover bg-surface px-2 py-1 text-center" />
           </div>
         )}
+        <div className="mt-3 flex items-center gap-2 rounded bg-surface p-2 text-[11px] text-text-secondary">
+          <label htmlFor="text-translation-concurrency">并发数</label>
+          <input
+            id="text-translation-concurrency"
+            type="number"
+            min={1}
+            max={8}
+            value={concurrency}
+            onChange={(e) => setConcurrency(Math.max(1, Math.min(8, Number(e.target.value) || 1)))}
+            className="w-14 rounded border border-surface-hover bg-background px-2 py-1 text-center text-text-primary"
+          />
+          <span className="text-text-secondary/50">1–8，越高越容易触发接口限流</span>
+        </div>
         <p className="mt-3 text-[11px] text-text-secondary/60">本次将翻译 {count} 个段落。</p>
         <div className="mt-4 flex justify-end gap-2">
           <button onClick={onClose} className="rounded border border-surface-hover px-3 py-1.5 text-xs text-text-secondary hover:bg-surface-hover">取消</button>
           <button
-            onClick={() => { onStart(range[0], range[1]); onClose(); }}
+            onClick={() => { onStart(range[0], range[1], concurrency); onClose(); }}
             disabled={count === 0}
             className="rounded bg-primary px-3 py-1.5 text-xs text-white disabled:opacity-40"
           >

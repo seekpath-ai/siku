@@ -405,6 +405,8 @@ pub async fn paper_layout_generate(
     id: String,
     force: Option<bool>,
     pages: Option<Vec<u16>>,
+    strict: Option<bool>,
+    concurrency: Option<u32>,
 ) -> Result<PaperLayout, String> {
     let paper = paper_service::get_paper(&state.db, &id)
         .await
@@ -434,6 +436,23 @@ pub async fn paper_layout_generate(
     .await
     .map_err(|e| format!("db: {e}"))?;
     let prompt_matches = meta.as_ref().is_some_and(|(_, v, _, _, _)| v == PROMPT_VERSION);
+    if strict.unwrap_or(false) {
+        if let Some(selected) = pages.as_ref() {
+            let needs_prior = selected.iter().any(|p| *p > 1);
+            if needs_prior && !prompt_matches {
+                return Err("严格模式需要先完成当前版本的 AI 版式识别".into());
+            }
+            for page in selected.iter().copied().filter(|p| *p > 1) {
+                let prev = page - 1;
+                let status: Option<String> = sqlx::query_scalar(
+                    "SELECT status FROM paper_layout_pages WHERE paper_id = ? AND page = ?",
+                ).bind(&id).bind(prev as i64).fetch_optional(&state.db).await.map_err(|e| e.to_string())?;
+                if status.as_deref() != Some("done") {
+                    return Err(format!("严格模式：第 {prev} 页还没有完成的 AI 版式，不能生成第 {page} 页"));
+                }
+            }
+        }
+    }
     let model_matches = meta.as_ref().is_some_and(|(m, _, _, _, _)| m == &cfg.model);
     let hash_matches = meta.as_ref().is_some_and(|(m, _, _, _, h)| {
         h == &hash
@@ -714,6 +733,8 @@ pub async fn paper_layout_generate(
             &task_out_dir,
             task_existing.as_ref(),
             task_target_pages.as_ref(),
+            strict.unwrap_or(false),
+            concurrency.unwrap_or(2) as usize,
             &task_cancel,
             &mut on_page,
             &mut on_stream,
@@ -937,6 +958,7 @@ pub async fn paper_layout_export_input(
     id: String,
     pages: Vec<u16>,
     dest_dir: String,
+    strict: Option<bool>,
 ) -> Result<StructureExportResult, String> {
     let paper = paper_service::get_paper(&state.db, &id).await.map_err(|e| e.to_string())?;
     let rel = paper.file_path.as_deref().ok_or_else(|| "该文献没有关联的 PDF 文件".to_string())?;
@@ -954,12 +976,53 @@ pub async fn paper_layout_export_input(
     if safe.is_empty() { safe = "layout-input".into(); }
     if safe.chars().count() > 80 { safe = safe.chars().take(80).collect(); }
     let folder = format!("{safe}-识别请求");
+    let strict_tails = if strict.unwrap_or(false) {
+        use crate::pdf::layout::{LayoutPageResult, PROMPT_VERSION};
+        let needs_prior = pages.iter().any(|p| *p > 1);
+        if needs_prior {
+            let version: Option<String> = sqlx::query_scalar(
+                "SELECT prompt_version FROM paper_layouts WHERE paper_id = ?",
+            ).bind(&id).fetch_optional(&state.db).await.map_err(|e| e.to_string())?;
+            if version.as_deref() != Some(PROMPT_VERSION) {
+                return Err("严格模式需要先完成当前版本的 AI 版式识别".into());
+            }
+        }
+        let mut tails = std::collections::BTreeMap::new();
+        for page in &pages {
+            if *page <= 1 { tails.insert(*page, String::new()); continue; }
+            let prev = page - 1;
+            let row: Option<(String, String)> = sqlx::query_as(
+                "SELECT status, page_json FROM paper_layout_pages WHERE paper_id = ? AND page = ?",
+            ).bind(&id).bind(prev as i64).fetch_optional(&state.db).await.map_err(|e| e.to_string())?;
+            let Some((status, json)) = row else {
+                return Err(format!("严格模式：第 {prev} 页还没有 AI 版式，不能导出第 {page} 页"));
+            };
+            if status != "done" {
+                return Err(format!("严格模式：第 {prev} 页 AI 版式未完成，不能导出第 {page} 页"));
+            }
+            let result: LayoutPageResult = serde_json::from_str(&json).map_err(|e| e.to_string())?;
+            let mut blocks = result.blocks;
+            blocks.sort_by_key(|b| b.order);
+            let tail = blocks.iter().rev()
+                .find(|b| b.visible && matches!(b.kind.as_str(), "paragraph" | "abstract"))
+                .map(|b| {
+                    let t = b.source_text.trim();
+                    t.chars().rev().take(600).collect::<String>().chars().rev().collect::<String>()
+                })
+                .unwrap_or_default();
+            tails.insert(*page, tail);
+        }
+        Some(tails)
+    } else {
+        None
+    };
     let (dir, written) = prepare_structure_input(
         &path,
         &pages,
         std::path::Path::new(&dest_dir),
         &folder,
         &model,
+        strict_tails.as_ref(),
     ).map_err(|e| e.to_string())?;
     Ok(StructureExportResult { dir: dir.to_string_lossy().to_string(), pages: written })
 }

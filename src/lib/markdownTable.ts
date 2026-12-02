@@ -87,21 +87,36 @@ function shouldTranslateCell(text: string): boolean {
 
 /** Returns a table whose translatable cells are replaced by translated text.
  * Missing/failed translations fall back to the source cell. */
-export function translateTableCells(
+export async function translateTableCells(
   table: MarkdownTable,
   translate: (text: string) => Promise<string>,
+  concurrency = 2,
 ): Promise<MarkdownTable> {
-  const cache = new Map<string, Promise<string>>();
-  const get = (text: string) => {
-    if (!shouldTranslateCell(text)) return Promise.resolve(text);
-    let p = cache.get(text);
-    if (!p) { p = translate(text).catch(() => text); cache.set(text, p); }
-    return p;
+  const texts = new Set<string>();
+  for (const text of table.header) if (shouldTranslateCell(text)) texts.add(text);
+  for (const row of table.rows) for (const text of row) if (shouldTranslateCell(text)) texts.add(text);
+
+  const queue = [...texts];
+  const results = new Map<string, string>();
+  let cursor = 0;
+  const workers = Array.from(
+    { length: Math.min(Math.max(1, concurrency), queue.length) },
+    async () => {
+      while (true) {
+        const index = cursor++;
+        if (index >= queue.length) return;
+        const source = queue[index];
+        results.set(source, await translate(source).catch(() => source));
+      }
+    },
+  );
+  await Promise.all(workers);
+  const pick = (text: string) => results.get(text) ?? text;
+  return {
+    ...table,
+    header: table.header.map(pick),
+    rows: table.rows.map((row) => row.map(pick)),
   };
-  return Promise.all([
-    Promise.all(table.header.map(get)),
-    Promise.all(table.rows.map((row) => Promise.all(row.map(get)))),
-  ]).then(([header, rows]) => ({ ...table, header, rows }));
 }
 
 export interface TableCellTranslationInput {

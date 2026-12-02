@@ -556,8 +556,13 @@ export async function paperLayoutSaveBlockImage(
   return invoke<PaperLayoutBlock>('paper_layout_save_block_image', { id, page, blockId, bytes, extension });
 }
 
-export async function paperLayoutExportInput(id: string, pages: number[], destDir: string): Promise<StructureExportResult> {
-  return invoke<StructureExportResult>('paper_layout_export_input', { id, pages, destDir });
+export async function paperLayoutExportInput(
+  id: string,
+  pages: number[],
+  destDir: string,
+  strict = false,
+): Promise<StructureExportResult> {
+  return invoke<StructureExportResult>('paper_layout_export_input', { id, pages, destDir, strict });
 }
 
 export interface PaperLayoutImportResult {
@@ -615,8 +620,10 @@ export async function paperLayoutGenerate(
   id: string,
   force = false,
   pages?: number[],
+  strict = false,
+  concurrency = 2,
 ): Promise<PaperLayout> {
-  return invoke<PaperLayout>('paper_layout_generate', { id, force, pages });
+  return invoke<PaperLayout>('paper_layout_generate', { id, force, pages, strict, concurrency });
 }
 
 export async function paperLayoutCancel(id: string): Promise<void> {
@@ -1776,9 +1783,10 @@ export async function translationTranslateBatch(
   title?: string,
   keys?: string[],
   kind?: 'text' | 'layout',
+  concurrency = 2,
 ): Promise<void> {
   return invoke<void>('translation_translate_batch', {
-    texts, targetLang, requestId, paperId, title, keys, kind,
+    texts, targetLang, requestId, paperId, title, keys, kind, concurrency,
   });
 }
 

@@ -1100,6 +1100,8 @@ pub async fn generate_layout(
     out_dir: &Path,
     existing: Option<&PaperLayout>,
     target_pages: Option<&std::collections::HashSet<u16>>,
+    strict: bool,
+    concurrency: usize,
     cancel: &CancellationToken,
     on_page: &mut (dyn FnMut(LayoutPageResult, usize, usize, Value) + Send),
     on_stream: &mut (dyn FnMut(u16, &str, &str, u64) + Send),
@@ -1129,6 +1131,13 @@ pub async fn generate_layout(
         .iter()
         .filter(|p| p.error.is_none() && in_scope(p.page))
         .count();
+    if !strict && concurrency > 1 {
+        return generate_layout_parallel(
+            pdf_path, paper_id, cfg, out_dir, &pages, result_pages, target_pages,
+            existing.and_then(|l| l.frontmatter.as_object().cloned()).unwrap_or_default(),
+            concurrency, cancel, on_page, on_stream,
+        ).await;
+    }
     for page in &pages {
         if !in_scope(page.page) {
             continue;
@@ -1176,10 +1185,29 @@ pub async fn generate_layout(
             on_page(failed, scope_done, scope_total, Value::Object(frontmatter.clone()));
             continue;
         }
-        let previous_tail = pages.iter()
-            .find(|p| p.page + 1 == page.page)
-            .map(|p| p.lines.iter().rev().take(4).map(|l| l.text.as_str()).collect::<Vec<_>>().into_iter().rev().collect::<Vec<_>>().join(" "))
-            .unwrap_or_default();
+        // Prefer the already-reconciled previous page. Raw lines include
+        // page numbers, arXiv sidebars, and footer furniture; using the last
+        // visible body block keeps the continuation context clean.
+        let previous_tail = result_pages.iter()
+            .find(|p| p.page + 1 == page.page && p.error.is_none())
+            .and_then(|p| {
+                let mut blocks = p.blocks.clone();
+                blocks.sort_by_key(|b| b.order);
+                blocks.into_iter().rev()
+                    .find(|b| b.visible && matches!(b.kind.as_str(), "paragraph" | "abstract"))
+                    .map(|b| {
+                        let t = b.source_text.trim();
+                        t.chars().rev().take(600).collect::<String>().chars().rev().collect::<String>()
+                    })
+            })
+            .unwrap_or_else(|| {
+                // No reconciled previous page (first page, or previous page
+                // outside the selected scope): retain the old fallback.
+                pages.iter()
+                    .find(|p| p.page + 1 == page.page)
+                    .map(|p| p.lines.iter().rev().take(4).map(|l| l.text.as_str()).collect::<Vec<_>>().into_iter().rev().collect::<Vec<_>>().join(" "))
+                    .unwrap_or_default()
+            });
         let (system, user) = prompt(page, Some(&previous_tail));
         let image_size = image::image_dimensions(&page_png).ok();
         let request_artifact = json!({
@@ -1332,6 +1360,143 @@ pub async fn generate_layout(
     })
 }
 
+/// Normal-mode page-level concurrency. The coordinator owns the aggregate
+/// frontmatter/progress; individual page workers never update paper_layouts.
+async fn generate_layout_parallel(
+    pdf_path: &Path,
+    paper_id: &str,
+    cfg: &LayoutConfig,
+    out_dir: &Path,
+    pages: &[LayoutPage],
+    existing_pages: Vec<LayoutPageResult>,
+    target_pages: Option<&std::collections::HashSet<u16>>,
+    mut frontmatter: serde_json::Map<String, Value>,
+    concurrency: usize,
+    cancel: &CancellationToken,
+    on_page: &mut (dyn FnMut(LayoutPageResult, usize, usize, Value) + Send),
+    on_stream: &mut (dyn FnMut(u16, &str, &str, u64) + Send),
+) -> Result<PaperLayout> {
+    let in_scope = |page: u16| target_pages.map_or(true, |t| t.contains(&page));
+    let scope_total = target_pages.map(|t| t.len()).unwrap_or(pages.len());
+    let mut result_pages = existing_pages;
+    result_pages.sort_by_key(|p| p.page);
+    let mut scope_done = result_pages.iter().filter(|p| p.error.is_none() && in_scope(p.page)).count();
+    let mut pending: Vec<(LayoutPage, String)> = Vec::new();
+    for page in pages.iter().filter(|p| in_scope(p.page)) {
+        if result_pages.iter().any(|p| p.page == page.page && p.error.is_none()) { continue; }
+        result_pages.retain(|p| p.page != page.page);
+        let tail = pages.iter()
+            .find(|p| p.page + 1 == page.page)
+            .map(|p| p.lines.iter().rev().take(4).map(|l| l.text.as_str()).collect::<Vec<_>>().into_iter().rev().collect::<Vec<_>>().join(" "))
+            .unwrap_or_default();
+        pending.push((page.clone(), tail));
+    }
+
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(900))
+        .build()
+        .map_err(|e| SikuError::PdfParse(format!("layout http client: {e}")))?;
+    let (stream_tx, mut stream_rx) = tokio::sync::mpsc::unbounded_channel::<(u16, String, String, u64)>();
+    let mut tasks = tokio::task::JoinSet::new();
+    let mut next = 0usize;
+    let spawn = |tasks: &mut tokio::task::JoinSet<(LayoutPageResult, Value)>,
+                 item: (LayoutPage, String)| {
+        let client = client.clone();
+        let cfg = cfg.clone();
+        let pdf = pdf_path.to_path_buf();
+        let out = out_dir.to_path_buf();
+        let cancel = cancel.clone();
+        let stream_tx = stream_tx.clone();
+        tasks.spawn(async move {
+            let (page, tail) = item;
+            if cancel.is_cancelled() {
+                return (LayoutPageResult { page: page.page, width: page.width, height: page.height, blocks: Vec::new(), diagnostics: None, error: Some(LayoutPageError { stage: "cancelled".into(), message: "cancelled".into(), http_status: None, retryable: true }) }, Value::Null);
+            }
+            let page_png = out.join(format!("page-{:03}.png", page.page));
+            if let Err(e) = crate::pdf::renderer::render_page_png(&pdf, (page.page - 1) as u16, cfg.dpi as f32, &page_png) {
+                return (LayoutPageResult { page: page.page, width: page.width, height: page.height, blocks: Vec::new(), diagnostics: None, error: Some(LayoutPageError { stage: "render".into(), message: e.to_string(), http_status: None, retryable: true }) }, Value::Null);
+            }
+            let (system, user) = prompt(&page, Some(&tail));
+            let started = std::time::Instant::now();
+            let mut emit_stream = |page: u16, kind: &str, content: &str, elapsed: u64| {
+                let _ = stream_tx.send((page, kind.to_string(), content.to_string(), elapsed));
+            };
+            let response = match call_model(&client, &cfg, &page_png, &system, &user, page.page, &cancel, &mut emit_stream).await {
+                Ok(r) => r,
+                Err(e) => return (LayoutPageResult {
+                    page: page.page, width: page.width, height: page.height, blocks: Vec::new(),
+                    diagnostics: Some(LayoutDiagnostic { model: cfg.model.clone(), elapsed_ms: started.elapsed().as_millis() as u64, http_status: e.http_status, ..Default::default() }),
+                    error: Some(LayoutPageError { stage: e.stage.into(), message: e.message, http_status: e.http_status, retryable: true }),
+                }, Value::Null),
+            };
+            let mut page_result = reconcile_page(&page, &response.json, &page_png, &out);
+            page_result.diagnostics = Some(LayoutDiagnostic {
+                model: cfg.model.clone(), elapsed_ms: started.elapsed().as_millis() as u64,
+                http_status: Some(response.http_status), finish_reason: response.finish_reason.clone(),
+                prompt_tokens: response.prompt_tokens, completion_tokens: response.completion_tokens,
+                total_tokens: response.total_tokens, reasoning: response.reasoning.clone(),
+                response_text: Some(response.raw_content.clone()), request_path: None,
+            });
+            let _ = std::fs::write(out.join(format!("response-{:03}.txt", page.page)), &response.raw_content);
+            let mut fm = serde_json::Map::new();
+            if let Some(obj) = response.json["frontmatter"].as_object() {
+                for (k, v) in obj {
+                    if let Some(parsed) = parse_field(&page, v) { fm.insert(k.clone(), parsed); }
+                }
+            }
+            if page.page == 1 {
+                if let Some(emails) = extract_page_emails(&page) { fm.insert("emails".into(), emails); }
+                let metadata_raw = page_result.blocks.iter()
+                    .filter(|b| b.kind == "metadata" && !b.visible)
+                    .flat_map(|b| b.source_text.lines()).map(str::trim)
+                    .filter(|line| !line.is_empty() && !line.contains('@'))
+                    .collect::<Vec<_>>().join("\n");
+                if !metadata_raw.is_empty() {
+                    fm.insert("page_metadata".into(), json!({ "raw": metadata_raw, "source_ids": [] }));
+                }
+            }
+            (page_result, Value::Object(fm))
+        });
+    };
+    while next < pending.len() && tasks.len() < concurrency.clamp(1, 8) {
+        spawn(&mut tasks, pending[next].clone()); next += 1;
+    }
+    loop {
+        if tasks.is_empty() && next >= pending.len() { break; }
+        tokio::select! {
+            Some(joined) = tasks.join_next(), if !tasks.is_empty() => {
+                let (result, fm) = joined.map_err(|e| SikuError::PdfParse(format!("layout page task failed: {e}")))?;
+                if let Some(obj) = fm.as_object() {
+                    for (k, v) in obj {
+                        let empty = frontmatter.get(k).map(|x| x.is_null()).unwrap_or(true);
+                        if empty { frontmatter.insert(k.clone(), v.clone()); }
+                    }
+                }
+                if result.error.is_none() { scope_done += 1; }
+                result_pages.retain(|p| p.page != result.page);
+                result_pages.push(result.clone());
+                on_page(result, scope_done, scope_total, Value::Object(frontmatter.clone()));
+                while next < pending.len() && tasks.len() < concurrency.clamp(1, 8) {
+                    spawn(&mut tasks, pending[next].clone()); next += 1;
+                }
+            }
+            Some((page, kind, content, elapsed)) = stream_rx.recv() => {
+                on_stream(page, &kind, &content, elapsed);
+            }
+        }
+    }
+    while let Ok((page, kind, content, elapsed)) = stream_rx.try_recv() {
+        on_stream(page, &kind, &content, elapsed);
+    }
+    result_pages.sort_by_key(|p| p.page);
+    let complete = result_pages.len() == pages.len() && result_pages.iter().all(|p| p.error.is_none());
+    Ok(PaperLayout {
+        paper_id: paper_id.to_string(), model: cfg.model.clone(),
+        prompt_version: PROMPT_VERSION.to_string(), frontmatter: Value::Object(frontmatter),
+        pages: result_pages, complete,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1397,6 +1562,7 @@ pub fn prepare_structure_input(
     parent: &Path,
     folder_name: &str,
     model_label: &str,
+    strict_tails: Option<&std::collections::BTreeMap<u16, String>>,
 ) -> Result<(std::path::PathBuf, Vec<u16>)> {
     let all_pages = extract_layout_pages(pdf_path)?;
     let dest = parent.join(folder_name);
@@ -1408,10 +1574,14 @@ pub fn prepare_structure_input(
         std::fs::create_dir_all(&dir)?;
         let image = dir.join("page.png");
         crate::pdf::renderer::render_page_png(pdf_path, page.page - 1, 150.0, &image)?;
-        let previous_tail = all_pages.iter()
-            .find(|p| p.page + 1 == page.page)
-            .map(|p| p.lines.iter().rev().take(4).map(|l| l.text.as_str()).collect::<Vec<_>>().into_iter().rev().collect::<Vec<_>>().join(" "))
-            .unwrap_or_default();
+        let previous_tail = if let Some(tails) = strict_tails {
+            tails.get(&page.page).cloned().unwrap_or_default()
+        } else {
+            all_pages.iter()
+                .find(|p| p.page + 1 == page.page)
+                .map(|p| p.lines.iter().rev().take(4).map(|l| l.text.as_str()).collect::<Vec<_>>().into_iter().rev().collect::<Vec<_>>().join(" "))
+                .unwrap_or_default()
+        };
         let (system, user) = prompt(page, Some(&previous_tail));
         std::fs::write(
             dir.join("prompt.txt"),

@@ -91,6 +91,7 @@ pub async fn translation_translate_batch(
     title: Option<String>,
     keys: Option<Vec<String>>,
     kind: Option<String>,
+    concurrency: Option<u32>,
 ) -> Result<(), String> {
     let key = format!("translation-batch:{request_id}");
     let token = tokio_util::sync::CancellationToken::new();
@@ -108,6 +109,7 @@ pub async fn translation_translate_batch(
         title.as_deref(),
         keys.unwrap_or_default(),
         kind.as_deref().unwrap_or("text"),
+        concurrency.unwrap_or(2) as usize,
         token,
     )
     .await;

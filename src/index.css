@@ -1073,15 +1073,23 @@ body.in-tauri {
  * oneDark's default #3E4451 selection reads as gray. Lift the selection layer
  * above the content and force the app's blue; the layer is pointer-transparent
  * so click/drag behavior stays on the editor content. */
+.cm-editor .cm-scroller {
+  position: relative;
+  isolation: isolate;
+}
+.cm-editor .cm-content {
+  position: relative;
+  z-index: 0;
+}
 .cm-editor .cm-selectionLayer {
-  z-index: 1;
+  z-index: 5;
   pointer-events: none;
 }
 .cm-editor .cm-cursorLayer {
-  z-index: 2;
+  z-index: 6;
 }
 .cm-editor .cm-selectionLayer .cm-selectionBackground {
-  background-color: rgb(59 130 246 / 0.45) !important;
+  background-color: rgb(59 130 246 / 0.58) !important;
 }
 
 /* Fenced code blocks use an opaque surface; keep it translucent enough that

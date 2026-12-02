@@ -158,7 +158,9 @@ pub async fn translation_jobs_active(
 ) -> Result<Vec<serde_json::Value>, String> {
     let rows: Vec<(String, String, String, i64, i64, i64, String, String)> = sqlx::query_as(
         "SELECT request_id, paper_id, title, total, done, failed, status, kind
-         FROM translation_jobs ORDER BY updated_at DESC LIMIT 30",
+         FROM translation_jobs
+         WHERE status IN ('running', 'interrupted')
+         ORDER BY updated_at DESC LIMIT 30",
     )
     .fetch_all(&state.db)
     .await

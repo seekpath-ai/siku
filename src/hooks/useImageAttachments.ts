@@ -9,6 +9,8 @@ export interface ImageAttachment {
   name: string;
   mime: string;
   base64: string;
+  /** Source path when picked from disk; absent for screenshots/paste. */
+  path?: string;
   previewUrl: string;
 }
 
@@ -69,7 +71,7 @@ export function useImageAttachments({
   const shotFocusReturn = useRef<number | null>(null);
 
   const addImageData = useCallback(
-    (data: { name: string; mime: string; base64: string; previewUrl: string }) => {
+    (data: { name: string; mime: string; base64: string; previewUrl: string; path?: string }) => {
       setImages((prev) => {
         if (max !== undefined && prev.length >= max) {
           onError?.(`最多附加 ${max} 张图片`, '图片附件');

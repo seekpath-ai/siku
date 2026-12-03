@@ -812,14 +812,18 @@ export function PetConversation({ context, liveSelection = true }: PetConversati
     const text = input.trim();
     if ((!text && images.length === 0 && textAttachments.length === 0) || store.streaming) return;
     const skillHint = skillMention.takeFocusHint();
+    const imagePathBlock = images
+      .filter((a) => a.path)
+      .map((a) => `<image name="${xmlAttr(a.name)}" path="${xmlAttr(a.path!)}" />`)
+      .join('\n');
     const attachments: ChatAttachment[] | undefined = images.length
-      ? images.map((a) => ({ mime: a.mime, base64: a.base64, name: a.name }))
+      ? images.map((a) => ({ mime: a.mime, base64: a.base64, name: a.name, path: a.path }))
       : undefined;
     setInput('');
     clearAttachments();
     clearImages();
     if (inputRef.current) inputRef.current.style.height = 'auto';
-    await store.send([skillHint, toMessageBlock(), text].filter(Boolean).join('\n\n'), attachments);
+    await store.send([skillHint, toMessageBlock(), imagePathBlock, text].filter(Boolean).join('\n\n'), attachments);
   };
 
   const handleQuick = (cmd: string) => {
@@ -1167,4 +1171,8 @@ export function PetConversation({ context, liveSelection = true }: PetConversati
       </div>
     </div>
   );
+}
+
+function xmlAttr(value: string): string {
+  return value.replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;');
 }

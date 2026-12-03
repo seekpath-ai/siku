@@ -34,6 +34,23 @@ export function MessageInput({ disabled }: Props) {
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const { activeSessionId, addMessage, setLoading, isStreaming, sessions, setSessions } = useChatStore();
   const activeSession = sessions.find((s) => s.id === activeSessionId) ?? null;
+  // Keep the draft per conversation in localStorage. The chat page is
+  // unmounted when another app feature tab is activated, so component state
+  // alone would lose whatever the user had typed.
+  const draftKey = activeSessionId ? `siku.chat.draft.${activeSessionId}` : null;
+  useEffect(() => {
+    setInput(draftKey ? (localStorage.getItem(draftKey) ?? '') : '');
+  }, [draftKey]);
+  const updateInput = useCallback((value: string | ((prev: string) => string)) => {
+    setInput((prev) => {
+      const next = typeof value === 'function' ? value(prev) : value;
+      if (draftKey) {
+        if (next) localStorage.setItem(draftKey, next);
+        else localStorage.removeItem(draftKey);
+      }
+      return next;
+    });
+  }, [draftKey]);
   const activeProject = useProjectStore((s) =>
     s.projects.find((p) => p.id === s.activeProjectId)
   );
@@ -161,15 +178,19 @@ export function MessageInput({ disabled }: Props) {
           .join('\n\n')}\n</context>`
       : '';
     const attachBlock = toMessageBlock();
+    const imagePathBlock = images
+      .filter((a) => a.path)
+      .map((a) => `<image name="${xmlAttr(a.name)}" path="${xmlAttr(a.path!)}" />`)
+      .join('\n');
     const skillHint = skillMention.takeFocusHint();
-    const content = [skillHint, contextBlock, attachBlock, text].filter(Boolean).join('\n\n');
+    const content = [skillHint, contextBlock, attachBlock, imagePathBlock, text].filter(Boolean).join('\n\n');
 
     const chatAttachments: ChatAttachment[] | undefined =
       images.length > 0
-        ? images.map((a) => ({ mime: a.mime, base64: a.base64, name: a.name }))
+        ? images.map((a) => ({ mime: a.mime, base64: a.base64, name: a.name, path: a.path }))
         : undefined;
 
-    setInput('');
+    updateInput('');
     clearAttachments();
     clearImages();
     setContexts([]);
@@ -223,7 +244,7 @@ export function MessageInput({ disabled }: Props) {
   // 技能 @ 提及：键入 @（或 /）弹出技能面板，选中按需挂载并插入提示文本。
   const skillMention = useSkillMention({
     input,
-    setInput,
+    setInput: updateInput,
     textareaRef,
     sessionId: activeSessionId,
     selectedSkills: activeSession?.selected_skills ?? [],
@@ -302,10 +323,11 @@ export function MessageInput({ disabled }: Props) {
                 <span
                   key={a.id}
                   className="inline-flex items-center gap-1 px-2 py-1 rounded-md bg-primary/10 text-primary text-[11px] max-w-[220px]"
-                  title={a.path}
+                  title={a.error ? `${a.path}\n${a.error}` : a.path}
                 >
                   <FileText size={11} className="shrink-0" />
                   <span className="truncate">{a.name}</span>
+                  {a.content === null && <span className="text-[9px] text-text-secondary/60 shrink-0">仅路径</span>}
                   <button
                     type="button"
                     onClick={() => removeAttachment(a.id)}
@@ -344,7 +366,7 @@ export function MessageInput({ disabled }: Props) {
             ref={textareaRef}
             value={input}
             onChange={(e) => {
-              setInput(e.target.value);
+              updateInput(e.target.value);
               skillMention.handleChange(e);
             }}
             onKeyDown={handleKeyDown}
@@ -477,4 +499,8 @@ export function MessageInput({ disabled }: Props) {
       )}
     </div>
   );
+}
+
+function xmlAttr(value: string): string {
+  return value.replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;');
 }

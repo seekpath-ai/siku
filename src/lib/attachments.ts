@@ -37,6 +37,7 @@ export interface StagedImage {
   mime: string;
   base64: string;
   previewUrl: string;
+  path?: string;
 }
 
 /** Dispatch picked/dropped paths by extension: images are read inline as
@@ -64,6 +65,7 @@ export async function dispatchAttachmentPaths(
           mime: att.mime,
           base64: att.base64,
           previewUrl: `data:${att.mime};base64,${att.base64}`,
+          path,
         });
       } catch (err) {
         failures.push(`${name}: ${err}`);

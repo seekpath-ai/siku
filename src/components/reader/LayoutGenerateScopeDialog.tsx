@@ -96,7 +96,8 @@ export function LayoutGenerateScopeDialog({ isOpen, onClose, paperId, totalPages
           <div className="flex items-center gap-1.5 text-sm font-medium text-text-primary"><Sparkles size={14} />{force ? '重新生成 AI 版式' : '生成 AI 版式'}</div>
           <button onClick={onClose} className="p-1 text-text-secondary hover:text-text-primary"><X size={15} /></button>
         </div>
-        <p className="mb-3 text-[11px] text-text-secondary/60">选择生成范围。参考文献和附录通常只需阅读，不必翻译或完整识别。</p>
+        <p className="mb-2 text-[11px] text-text-secondary/60">选择生成范围。参考文献和附录通常只需阅读，不必翻译或完整识别。</p>
+        <p className="mb-3 text-[10px] leading-relaxed text-amber-400/80">生成会调用多模态大模型并产生词元消费，请注意账号余额。</p>
         <div className="space-y-1.5">
           {option('all', '全部页面', `共 ${totalPages} 页，完整归档`)}
           {option('body', '正文优先', '检测参考文献/附录起始页，跳过后续页面')}

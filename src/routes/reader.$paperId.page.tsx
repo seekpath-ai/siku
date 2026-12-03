@@ -9,7 +9,7 @@ import {
   Loader2, FileQuestion, ArrowLeft, ZoomIn, ZoomOut, StickyNote, FileText, Square,
   ScanSearch, Download, Upload, MoreVertical, Pencil, Highlighter, Eraser, FileDown,
   BookOpen, LayoutGrid, RotateCw, RotateCcw, Printer, Check, Columns2, ChevronDown, ListTree,
-  Languages, Sparkles,
+  Languages,
 } from 'lucide-react';
 import { PdfViewer } from '@/components/reader/PdfViewer';
 import type { PdfViewerHandle, TextSelection, PdfViewerProps, SnippetRect } from '@/components/reader/PdfViewer';
@@ -351,6 +351,7 @@ function ReaderView({ paperId }: { paperId: string }) {
   const [showTextTranslateScope, setShowTextTranslateScope] = useState(false);
   const [showLayoutScope, setShowLayoutScope] = useState(false);
   const [layoutScopeForce, setLayoutScopeForce] = useState(false);
+  const [layoutImmersivePending, setLayoutImmersivePending] = useState(false);
   const [translationScope, setTranslationScope] = useState<TranslationScope>(
     () => (localStorage.getItem('siku_translation_scope') as TranslationScope) || 'body',
   );
@@ -2461,20 +2462,16 @@ function ReaderView({ paperId }: { paperId: string }) {
               setReadingMode(true);
               return;
             }
-            const ok = await confirm(
-              '尚未生成 AI 版式。生成需要调用多模态大模型，会产生词元消费，请注意您的大模型账号余额。是否继续？',
-              '沉浸阅读',
-            );
-            if (!ok) return;
-            const pages = Array.from(
-              { length: Math.max(totalPages, paper?.page_count ?? 0) },
-              (_, i) => i + 1,
-            );
-            if (pages.length === 0) {
+            const pageCount = Math.max(totalPages, paper?.page_count ?? 0);
+            if (pageCount === 0) {
               await alert('尚未加载 PDF 页数，无法生成 AI 版式。', { title: '沉浸阅读', kind: 'warning' });
               return;
             }
-            void handleStartLayoutScope(pages, true);
+            // Entering immersive reading without a layout must use the same
+            // scope/mode/concurrency dialog as normal generation; otherwise
+            // it silently makes a paid model call with an implicit mode.
+            setLayoutImmersivePending(true);
+            openLayoutScope(false);
           }}
           title={readingMode ? '退出沉浸阅读 (Esc)' : 'Markdown 单栏沉浸阅读'}
           className={`flex items-center gap-1 px-2 py-0.5 rounded text-xs transition-colors disabled:opacity-30 ${
@@ -2781,7 +2778,8 @@ function ReaderView({ paperId }: { paperId: string }) {
                       onClick={() => setCompareView('layout')}
                       className={`flex items-center gap-1 px-2 py-0.5 ${compareView === 'layout' ? 'bg-primary/10 text-primary' : 'text-text-secondary hover:bg-surface-hover'}`}
                     >
-                      <Sparkles size={11} /> Markdown
+                      <span className="rounded bg-primary/15 px-1 py-[1px] text-[9px] font-semibold leading-none text-primary">AI</span>
+                      <span>Markdown</span>
                     </button>
                   </div>
                   <button
@@ -2938,13 +2936,17 @@ function ReaderView({ paperId }: { paperId: string }) {
               />
               <LayoutGenerateScopeDialog
                 isOpen={showLayoutScope}
-                onClose={() => setShowLayoutScope(false)}
+                onClose={() => { setShowLayoutScope(false); setLayoutImmersivePending(false); }}
                 paperId={paperId}
                 totalPages={effectiveTotalPages}
                 currentPage={currentPage}
                 force={layoutScopeForce}
                 detectBodyEnd={detectLayoutBodyEnd}
-                onStart={(pages, mode, concurrency) => { void handleStartLayoutScope(pages, false, mode, concurrency); }}
+                onStart={(pages, mode, concurrency) => {
+                  const immersive = layoutImmersivePending;
+                  setLayoutImmersivePending(false);
+                  void handleStartLayoutScope(pages, immersive, mode, concurrency);
+                }}
               />
               <TextTranslateScopeDialog
                 isOpen={showTextTranslateScope}

@@ -46,6 +46,7 @@ import {
   readPdfBytes, annotationUpdateTranslation, paperRecordRead,
   exportPdf, openPaperInSystem, paperGetParagraphs, paperReprocessIndex, paperAssetBase,
   paperLayoutGet, paperLayoutSummary, paperLayoutGenerate, paperLayoutCancel,
+  paperLayoutTranslationsGet, paperLayoutTranslationSet, paperLayoutTranslationsClear,
   paperLayoutMergeBlocks, paperLayoutUnmergeBlock, paperLayoutSplitFlow,
   paperLayoutUpdateBlock, paperLayoutRecropBlock, paperLayoutSaveBlockImage,
   translateText, translationTranslateMarked, translationLookupCached, translationTranslateBatch, translationCancelBatch, translationJobGet,
@@ -959,6 +960,7 @@ function ReaderView({ paperId }: { paperId: string }) {
         for (const block of selectedLayoutBlocks) delete out[block.id];
         return out;
       });
+      void paperLayoutTranslationsClear(paperId, selectedLayoutBlocks.map((b) => b.id), translateTargetLang);
       setSelectedBlockIds([]);
       setMergeDialogOpen(false);
       setActiveLayoutBlockId(survivor.id);
@@ -982,6 +984,7 @@ function ReaderView({ paperId }: { paperId: string }) {
         delete out[block.id];
         return out;
       });
+      void paperLayoutTranslationsClear(paperId, [block.id], translateTargetLang);
       setActiveLayoutBlockId(null);
     } catch (e) {
       await alert(String(e).replace(/^Error:\s*/, ''), { title: '取消合并', kind: 'error' });
@@ -1001,6 +1004,7 @@ function ReaderView({ paperId }: { paperId: string }) {
         for (const b of members) delete out[b.id];
         return out;
       });
+      void paperLayoutTranslationsClear(paperId, members.map((b) => b.id), translateTargetLang);
     } catch (e) {
       await alert(String(e).replace(/^Error:\s*/, ''), { title: '拆分语义段', kind: 'error' });
     }
@@ -1050,7 +1054,15 @@ function ReaderView({ paperId }: { paperId: string }) {
     setTransErrors({});
     setLayoutTranslations({});
     setLayoutTransErrors({});
-  }, [translateTargetLang]);
+    let cancelled = false;
+    paperLayoutTranslationsGet(paperId, translateTargetLang)
+      .then((stored) => {
+        if (cancelled || Object.keys(stored).length === 0) return;
+        setLayoutTranslations((prev) => ({ ...stored, ...prev }));
+      })
+      .catch(() => {});
+    return () => { cancelled = true; };
+  }, [paperId, translateTargetLang]);
 
   // 译文/双语模式下先从本地缓存预热，不触发任何模型调用。
   useEffect(() => {
@@ -1293,6 +1305,7 @@ function ReaderView({ paperId }: { paperId: string }) {
         try {
           const translated = await translateTableBlock(block, false, translationConcurrency);
           setLayoutTranslations((prev) => ({ ...prev, [block.id]: translated }));
+          void paperLayoutTranslationSet(paperId, block.id, translateTargetLang, translated);
           translatedAnyTable = true;
         } catch (err) {
           setLayoutTransErrors((prev) => ({ ...prev, [block.id]: String(err) }));
@@ -1419,6 +1432,7 @@ function ReaderView({ paperId }: { paperId: string }) {
       try {
         const translated = await translateTableBlock(block, force, translationConcurrency);
         setLayoutTranslations((prev) => ({ ...prev, [block.id]: translated }));
+        void paperLayoutTranslationSet(paperId, block.id, translateTargetLang, translated);
         if (transMode === 'orig') setTransMode('bilingual');
       } catch (err) {
         setLayoutTransErrors((prev) => ({ ...prev, [block.id]: String(err) }));

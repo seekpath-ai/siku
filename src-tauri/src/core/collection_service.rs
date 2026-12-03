@@ -225,3 +225,32 @@ pub async fn remove_papers_from_collection(
     }
     Ok(())
 }
+
+/// Find a top-level collection by name (case-insensitive) or create it.
+/// `collections.name` has no DB uniqueness (CRDT-safe), so this is a
+/// best-effort find-then-create used by import flows.
+pub async fn find_or_create_collection(
+    db: &SqlitePool,
+    name: &str,
+    parent_id: Option<&str>,
+) -> Result<Collection, String> {
+    let name = name.trim();
+    if name.is_empty() {
+        return Err("collection name is empty".to_string());
+    }
+    let existing: Option<Collection> = sqlx::query_as(
+        "SELECT id, name, parent_id, sort_order, created_at
+         FROM collections
+         WHERE name = ? COLLATE NOCASE AND parent_id IS ?
+         LIMIT 1",
+    )
+    .bind(name)
+    .bind(parent_id)
+    .fetch_optional(db)
+    .await
+    .map_err(|e| format!("db: {e}"))?;
+    match existing {
+        Some(c) => Ok(c),
+        None => create_collection(db, name, parent_id).await,
+    }
+}

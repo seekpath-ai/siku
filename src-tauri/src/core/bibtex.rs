@@ -217,6 +217,120 @@ pub fn map_item_type(entry_type: &str) -> &'static str {
     }
 }
 
+
+/// Build a full `PaperInput` from a parsed BibTeX entry. Explicit BibTeX
+/// fields override the current paper; missing fields keep existing values.
+pub fn to_paper_input(entry: &BibtexEntry, current: &crate::core::models::Paper) -> crate::core::models::PaperInput {
+    crate::core::models::PaperInput {
+        title: entry.field(&["title"]).unwrap_or(&current.title).to_string(),
+        authors: entry
+            .field(&["author"])
+            .map(split_authors)
+            .filter(|v| !v.is_empty())
+            .unwrap_or_else(|| serde_json::from_str(&current.authors).unwrap_or_default()),
+        year: entry
+            .field(&["year"])
+            .and_then(|y| y.trim().parse::<i32>().ok())
+            .or(current.year),
+        journal: entry
+            .field(&["journal", "booktitle"])
+            .map(|s| s.to_string())
+            .or_else(|| current.journal.clone()),
+        doi: entry
+            .field(&["doi"])
+            .map(|s| s.to_string())
+            .or_else(|| current.doi.clone()),
+        url: entry
+            .field(&["url"])
+            .map(|s| s.to_string())
+            .or_else(|| current.url.clone()),
+        abstract_text: entry
+            .field(&["abstract"])
+            .map(|s| s.to_string())
+            .or_else(|| current.abstract_text.clone()),
+        keywords: entry
+            .field(&["keywords"])
+            .map(|s| {
+                s.split(',')
+                    .map(|k| k.trim().to_string())
+                    .filter(|k| !k.is_empty())
+                    .collect()
+            })
+            .filter(|v: &Vec<String>| !v.is_empty())
+            .unwrap_or_else(|| serde_json::from_str(&current.keywords).unwrap_or_default()),
+        item_type: if !entry.entry_type.is_empty() {
+            Some(map_item_type(&entry.entry_type).to_string())
+        } else {
+            current.item_type.clone()
+        },
+        volume: entry
+            .field(&["volume"])
+            .map(|s| s.to_string())
+            .or_else(|| current.volume.clone()),
+        issue: entry
+            .field(&["number", "issue"])
+            .map(|s| s.to_string())
+            .or_else(|| current.issue.clone()),
+        pages: entry
+            .field(&["pages"])
+            .map(|s| s.to_string())
+            .or_else(|| current.pages.clone()),
+        conference_name: entry
+            .field(&["booktitle", "conference"])
+            .map(|s| s.to_string())
+            .or_else(|| current.conference_name.clone()),
+        publisher: entry
+            .field(&["publisher"])
+            .map(|s| s.to_string())
+            .or_else(|| current.publisher.clone()),
+        place: entry
+            .field(&["address", "place"])
+            .map(|s| s.to_string())
+            .or_else(|| current.place.clone()),
+        editor: entry
+            .field(&["editor"])
+            .map(split_authors)
+            .filter(|v| !v.is_empty())
+            .unwrap_or_else(|| serde_json::from_str(&current.editor).unwrap_or_default()),
+        series: entry
+            .field(&["series"])
+            .map(|s| s.to_string())
+            .or_else(|| current.series.clone()),
+        edition: entry
+            .field(&["edition"])
+            .map(|s| s.to_string())
+            .or_else(|| current.edition.clone()),
+        isbn: entry
+            .field(&["isbn"])
+            .map(|s| s.to_string())
+            .or_else(|| current.isbn.clone()),
+        issn: entry
+            .field(&["issn"])
+            .map(|s| s.to_string())
+            .or_else(|| current.issn.clone()),
+        language: entry
+            .field(&["language"])
+            .map(|s| s.to_string())
+            .or_else(|| current.language.clone()),
+        num_pages: entry
+            .field(&["numpages"])
+            .and_then(|s| s.trim().parse::<i32>().ok())
+            .or(current.num_pages),
+        archive_location: entry
+            .field(&["archiveprefix", "archive"])
+            .map(|s| s.to_string())
+            .or_else(|| current.archive_location.clone()),
+        call_number: entry
+            .field(&["callnumber"])
+            .map(|s| s.to_string())
+            .or_else(|| current.call_number.clone()),
+        rights: entry
+            .field(&["copyright", "rights"])
+            .map(|s| s.to_string())
+            .or_else(|| current.rights.clone()),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

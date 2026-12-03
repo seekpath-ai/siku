@@ -99,6 +99,9 @@ pub(crate) const OPTIONAL_SYNC_TABLES: &[&str] = &[
     // 由本机按 bbox 从 PDF 重新裁剪；粘贴图片缺失时显示占位。
     "paper_layouts",
     "paper_layout_pages",
+    // 表格等块的持久化译文。属于 AI 版式的派生结果，跨设备复用可避免
+    // 重新翻译；block_id 在两端的同一版式下稳定。
+    "paper_layout_translations",
 ];
 
 /// Fixed uuid of the default vault: every device seeds the same id so the
@@ -1813,6 +1816,21 @@ pub async fn init(app_handle: &tauri::AppHandle) -> anyhow::Result<Db> {
     add_column_if_missing(&db, "paper_layout_pages", "origin", "TEXT NOT NULL DEFAULT 'local-model'").await?;
     sqlx::query(
         "CREATE INDEX IF NOT EXISTS idx_paper_layout_pages_paper ON paper_layout_pages(paper_id, page)",
+    )
+    .execute(&db)
+    .await?;
+    // Persisted per-block layout translations (currently structured tables).
+    // Device-local: the source block ids and target language are stable, while
+    // the translated Markdown can be regenerated at any time.
+    sqlx::query(
+        "CREATE TABLE IF NOT EXISTS paper_layout_translations (
+            paper_id TEXT NOT NULL,
+            block_id TEXT NOT NULL,
+            target_lang TEXT NOT NULL,
+            markdown TEXT NOT NULL DEFAULT '',
+            updated_at TEXT NOT NULL DEFAULT '',
+            PRIMARY KEY (paper_id, block_id, target_lang)
+        )",
     )
     .execute(&db)
     .await?;

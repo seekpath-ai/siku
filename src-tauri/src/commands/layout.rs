@@ -10,6 +10,7 @@ use std::sync::Mutex;
 
 use once_cell::sync::Lazy;
 use tauri::{Emitter, State};
+use tracing::instrument;
 use tokio::task::AbortHandle;
 
 use crate::core::{llm_provider_service, paper_service};
@@ -1560,3 +1561,74 @@ pub async fn paper_layout_split_flow(
     }
     Ok(())
 }
+
+#[tauri::command]
+#[instrument(skip(state))]
+pub async fn paper_layout_translations_get(
+    state: State<'_, crate::AppState>,
+    paper_id: String,
+    target_lang: String,
+) -> Result<std::collections::HashMap<String, String>, String> {
+    let rows: Vec<(String, String)> = sqlx::query_as(
+        "SELECT block_id, markdown FROM paper_layout_translations
+         WHERE paper_id = ? AND target_lang = ? ORDER BY block_id",
+    )
+    .bind(&paper_id)
+    .bind(&target_lang)
+    .fetch_all(&state.db)
+    .await
+    .map_err(|e| format!("db: {e}"))?;
+    Ok(rows.into_iter().collect())
+}
+
+#[tauri::command]
+#[instrument(skip(state))]
+pub async fn paper_layout_translation_set(
+    state: State<'_, crate::AppState>,
+    paper_id: String,
+    block_id: String,
+    target_lang: String,
+    markdown: String,
+) -> Result<(), String> {
+    let now = crate::core::time::now_iso();
+    sqlx::query(
+        "INSERT INTO paper_layout_translations
+            (paper_id, block_id, target_lang, markdown, updated_at)
+         VALUES (?, ?, ?, ?, ?)
+         ON CONFLICT(paper_id, block_id, target_lang)
+         DO UPDATE SET markdown = excluded.markdown, updated_at = excluded.updated_at",
+    )
+    .bind(&paper_id)
+    .bind(&block_id)
+    .bind(&target_lang)
+    .bind(&markdown)
+    .bind(&now)
+    .execute(&state.db)
+    .await
+    .map_err(|e| format!("db: {e}"))?;
+    Ok(())
+}
+
+#[tauri::command]
+#[instrument(skip(state))]
+pub async fn paper_layout_translations_clear(
+    state: State<'_, crate::AppState>,
+    paper_id: String,
+    block_ids: Vec<String>,
+    target_lang: String,
+) -> Result<(), String> {
+    for block_id in block_ids {
+        sqlx::query(
+            "DELETE FROM paper_layout_translations
+             WHERE paper_id = ? AND block_id = ? AND target_lang = ?",
+        )
+        .bind(&paper_id)
+        .bind(&block_id)
+        .bind(&target_lang)
+        .execute(&state.db)
+        .await
+        .map_err(|e| format!("db: {e}"))?;
+    }
+    Ok(())
+}
+

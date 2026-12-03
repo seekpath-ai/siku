@@ -616,6 +616,30 @@ export async function translationTranslateMarked(
   });
 }
 
+export async function paperLayoutTranslationsGet(
+  paperId: string,
+  targetLang: string,
+): Promise<Record<string, string>> {
+  return invoke<Record<string, string>>('paper_layout_translations_get', { paperId, targetLang });
+}
+
+export async function paperLayoutTranslationSet(
+  paperId: string,
+  blockId: string,
+  targetLang: string,
+  markdown: string,
+): Promise<void> {
+  return invoke<void>('paper_layout_translation_set', { paperId, blockId, targetLang, markdown });
+}
+
+export async function paperLayoutTranslationsClear(
+  paperId: string,
+  blockIds: string[],
+  targetLang: string,
+): Promise<void> {
+  return invoke<void>('paper_layout_translations_clear', { paperId, blockIds, targetLang });
+}
+
 export async function paperLayoutGenerate(
   id: string,
   force = false,

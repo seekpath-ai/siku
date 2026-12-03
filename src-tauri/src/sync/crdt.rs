@@ -105,7 +105,7 @@ pub async fn export_changes_since(db: &SqlitePool, since_db_version: i64) -> Res
 /// just-received changes back to the relay (production: an 8598-row / 13.4MB
 /// echo re-deposited every tick). The watermark still advances over the
 /// filtered-out echo rows, so they are never re-scanned.
-#[instrument(skip(db))]
+#[instrument(level = "debug", skip(db))]
 pub async fn export_own_changes_since(db: &SqlitePool, since_db_version: i64) -> Result<ChangesetMessage> {
     export_changes_since_impl(db, since_db_version, true).await
 }

@@ -598,6 +598,7 @@ pub async fn spawn_auto_sync_proxy(
                 }
             }
             let mut snapshot_ticks: u64 = 0;
+            let mut initial_mailbox_logged = false;
 
             loop {
                 if stop.load(std::sync::atomic::Ordering::Relaxed) {
@@ -739,6 +740,7 @@ pub async fn spawn_auto_sync_proxy(
                                 // relay delivers them on join. Apply them even
                                 // without a P2P session.
                                 let batch_is_empty = payload.messages.is_empty();
+                                let batch_len = payload.messages.len();
                                 if let Some(key) = &mailbox_key {
                                     let batch_full = payload.messages.len() >= 100;
                                     let applied = crate::sync::engine::handle_mailbox_batch(
@@ -747,13 +749,23 @@ pub async fn spawn_auto_sync_proxy(
                                     .await;
                                     if let Err(e) = applied {
                                         tracing::warn!(error = %e, "auto-sync: mailbox batch failed");
-                                    } else if !batch_full {
-                                        // Last page of the initial drain: the
-                                        // synced cursor/remote_msg_ids/history
-                                        // have now been applied. Remote IM
-                                        // channels can safely poll.
-                                        crate::sync::engine::set_initial_sync_ready(true);
-                                        tracing::info!("auto-sync: initial mailbox sync complete");
+                                    } else {
+                                        if batch_is_empty {
+                                            tracing::debug!("auto-sync: mailbox poll empty");
+                                        } else {
+                                            tracing::debug!(messages = batch_len, "auto-sync: mailbox batch applied");
+                                        }
+                                        if !batch_full {
+                                            // Last page of the initial drain: the
+                                            // synced cursor/remote_msg_ids/history
+                                            // have now been applied. Remote IM
+                                            // channels can safely poll.
+                                            crate::sync::engine::set_initial_sync_ready(true);
+                                            if !initial_mailbox_logged {
+                                                initial_mailbox_logged = true;
+                                                tracing::info!("auto-sync: initial mailbox sync complete");
+                                            }
+                                        }
                                     }
                                     // A large account-level archive is paged:
                                     // poll again while the last batch was full —
@@ -779,6 +791,10 @@ pub async fn spawn_auto_sync_proxy(
                                     // 本身即「与云端一致」，与是否能解密无关。
                                     crate::sync::engine::set_initial_sync_ready(true);
                                     crate::sync::engine::note_synced_now();
+                                    if !initial_mailbox_logged {
+                                        initial_mailbox_logged = true;
+                                        tracing::info!("auto-sync: initial mailbox sync complete");
+                                    }
                                 }
                             }
                             Some(_) => continue,

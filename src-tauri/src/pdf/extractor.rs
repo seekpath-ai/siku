@@ -44,6 +44,12 @@ pub struct LayoutPage {
     pub width: f32,
     pub height: f32,
     pub lines: Vec<LayoutLine>,
+    /// Placement boxes of raster images on this page (display-frame, y-up).
+    #[serde(default)]
+    pub images: Vec<[f32; 4]>,
+    /// Placement boxes of vector paths/shading/XObject forms (display-frame).
+    #[serde(default)]
+    pub vectors: Vec<[f32; 4]>,
 }
 
 /// One line of the canonical per-page line source. All higher-level views
@@ -219,6 +225,8 @@ fn layout_pages_from_sources(pages: &[PageLineSource]) -> Vec<LayoutPage> {
             width: page.width,
             height: page.height,
             lines,
+            images: page.images.clone(),
+            vectors: page.vectors.clone(),
         })
     }).collect()
 }

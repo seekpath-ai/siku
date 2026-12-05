@@ -844,7 +844,122 @@ fn normalize_label(text: &str) -> String {
     text.chars().filter(|c| c.is_ascii_alphabetic()).collect::<String>().to_lowercase()
 }
 
-fn reconcile_page(page: &LayoutPage, data: &Value, page_png: &Path, out_dir: &Path) -> LayoutPageResult {
+
+fn bbox_area(b: [f32; 4]) -> f32 {
+    ((b[2] - b[0]).max(0.0) * (b[3] - b[1]).max(0.0)).max(0.0)
+}
+
+fn bbox_intersection(a: [f32; 4], b: [f32; 4]) -> f32 {
+    ((a[2].min(b[2]) - a[0].max(b[0])).max(0.0)
+        * (a[3].min(b[3]) - a[1].max(b[1])).max(0.0)).max(0.0)
+}
+
+fn bbox_union(a: [f32; 4], b: [f32; 4]) -> [f32; 4] {
+    [a[0].min(b[0]), a[1].min(b[1]), a[2].max(b[2]), a[3].max(b[3])]
+}
+
+fn center_inside(inner: [f32; 4], outer: [f32; 4]) -> bool {
+    let x = (inner[0] + inner[2]) / 2.0;
+    let y = (inner[1] + inner[3]) / 2.0;
+    x >= outer[0] && x <= outer[2] && y >= outer[1] && y <= outer[3]
+}
+
+/// Correct an LLM-estimated visual bbox against the PDF page objects. The
+/// model sees a rendered page and typically returns a slightly tight box; the
+/// PDF object bounds are authoritative for image/vector extents.
+fn corrected_visual_bbox(page: &LayoutPage, bbox: [f32; 4], kind: &str) -> [f32; 4] {
+    // Only figures use object bounds correction. Tables must keep the
+    // model/Markdown table bbox unchanged: expanding a table to its vector
+    // borders makes the fallback asset cover the whole table and turns it
+    // back into an image.
+    if kind != "figure" {
+        return bbox;
+    }
+    let page_area = (page.width * page.height).max(1.0);
+    let mut out = bbox;
+    let mut expand = |obj: [f32; 4]| {
+        let oa = bbox_area(obj);
+        if oa <= 0.0 || oa / page_area > 0.6 {
+            return;
+        }
+        let overlap = bbox_intersection(bbox, obj);
+        // Include an object when it clearly intersects the model region, or
+        // when its center lies inside it (covers a chart clipped by the LLM).
+        if overlap / oa > 0.2 || center_inside(obj, bbox) {
+            out = bbox_union(out, obj);
+        }
+    };
+    for obj in &page.images { expand(*obj); }
+    for obj in &page.vectors { expand(*obj); }
+
+    // A few points of breathing room prevents clipped borders/ticks without
+    // swallowing adjacent body text.
+    let pad_x = (page.width * 0.004).clamp(1.5, 4.0);
+    let pad_y = (page.height * 0.004).clamp(1.5, 4.0);
+    [
+        (out[0] - pad_x).max(0.0),
+        (out[1] - pad_y).max(0.0),
+        (out[2] + pad_x).min(page.width),
+        (out[3] + pad_y).min(page.height),
+    ]
+}
+
+/// If a figure bbox maps to exactly one raster image (and no vector content),
+/// extract the original image bytes instead of a lossy page crop.
+fn extract_single_image_asset(
+    pdf_path: &Path,
+    page_num: u16,
+    bbox: [f32; 4],
+    out_dir: &Path,
+    block_id: &str,
+    page: &LayoutPage,
+) -> Option<String> {
+    let page_area = (page.width * page.height).max(1.0);
+    let image_hits: Vec<[f32; 4]> = page.images.iter().copied()
+        .filter(|b| {
+            let a = bbox_area(*b);
+            a > 0.0 && a / page_area <= 0.6
+                && (bbox_intersection(bbox, *b) / a > 0.45 || center_inside(*b, bbox))
+        })
+        .collect();
+    if image_hits.len() != 1 { return None; }
+    let vector_hits = page.vectors.iter().any(|b| {
+        let a = bbox_area(*b);
+        a > 0.0 && a / page_area <= 0.6
+            && (bbox_intersection(bbox, *b) / a > 0.2 || center_inside(*b, bbox))
+    });
+    if vector_hits { return None; }
+
+    let _guard = crate::pdf::bindings::pdfium_guard();
+    let pdfium = crate::pdf::bindings::pdfium().ok()?;
+    let doc = pdfium.load_pdf_from_file(pdf_path, None).ok()?;
+    let pdf_page = doc.pages().get((page_num - 1) as i32).ok()?;
+    use pdfium_render::prelude::{PdfPageObjectCommon, PdfPageObjectsCommon};
+    let mut found: Option<image::DynamicImage> = None;
+    for object in pdf_page.objects().iter() {
+        let Some(image_object) = object.as_image_object() else { continue };
+        let Ok(quad) = image_object.bounds() else { continue };
+        let r = quad.to_rect();
+        let obj = [r.left().value, r.bottom().value, r.right().value, r.top().value];
+        let oa = bbox_area(obj);
+        if oa <= 0.0 { continue; }
+        if bbox_intersection(bbox, obj) / oa > 0.45 || center_inside(obj, bbox) {
+            if found.is_some() { return None; }
+            found = image_object.get_processed_image(&doc).ok();
+        }
+    }
+    let image = found?;
+    let path = out_dir.join(format!("asset-{block_id}-image.png"));
+    image.save(&path).ok()?;
+    Some(path.to_string_lossy().to_string())
+}
+fn reconcile_page(
+    page: &LayoutPage,
+    data: &Value,
+    page_png: &Path,
+    out_dir: &Path,
+    pdf_path: Option<&Path>,
+) -> LayoutPageResult {
     let mut used: std::collections::HashSet<String> = std::collections::HashSet::new();
     let mut frontmatter = serde_json::Map::new();
     if let Some(fm) = data["frontmatter"].as_object() {
@@ -897,6 +1012,11 @@ fn reconcile_page(page: &LayoutPage, data: &Value, page_png: &Path, out_dir: &Pa
             };
             if visual_only && bbox_raw.len() != 4 { continue; }
             if !visual_only && ids.is_empty() { continue; }
+            let bbox = if kind == "figure" {
+                corrected_visual_bbox(page, bbox, kind)
+            } else {
+                bbox
+            };
             used.extend(ids.iter().cloned());
             used.extend(contained.iter().cloned());
             let source_text = join_source_text(
@@ -908,8 +1028,20 @@ fn reconcile_page(page: &LayoutPage, data: &Value, page_png: &Path, out_dir: &Pa
             let level = rb["level"].as_i64().filter(|v| (1..=3).contains(v)).map(|v| v as i32);
             let visible = rb["visible"].as_bool().unwrap_or(!matches!(kind, "metadata" | "page-header" | "page-footer"));
             let visible = visible && !matches!(kind, "metadata" | "page-header" | "page-footer");
+            let block_id = format!("p{}-r{}", page.page, i + 1);
+            let mut asset_origin = "pdf-crop";
             let asset = if matches!(kind, "figure" | "table" | "formula") {
-                crop_asset(page_png, out_dir, &format!("p{}-r{}", page.page, i + 1), bbox, page.width, page.height)
+                let extracted = if kind == "figure" {
+                    pdf_path.and_then(|path| {
+                        extract_single_image_asset(path, page.page, bbox, out_dir, &block_id, page)
+                    })
+                } else { None };
+                if extracted.is_some() {
+                    asset_origin = "pdf-image";
+                    extracted
+                } else {
+                    crop_asset(page_png, out_dir, &block_id, bbox, page.width, page.height)
+                }
             } else { None };
             let markdown = match kind {
                 "heading" => format!("{} {}", "#".repeat(level.unwrap_or(1) as usize), source_text),
@@ -930,7 +1062,7 @@ fn reconcile_page(page: &LayoutPage, data: &Value, page_png: &Path, out_dir: &Pa
                 _ => source_text.clone(),
             };
             blocks.push(LayoutBlock {
-                id: format!("p{}-r{}", page.page, i + 1),
+                id: block_id,
                 page: page.page,
                 kind: kind.to_string(),
                 order: rb["order"].as_i64().unwrap_or((i + 1) as i64) as i32,
@@ -951,7 +1083,7 @@ fn reconcile_page(page: &LayoutPage, data: &Value, page_png: &Path, out_dir: &Pa
                 field: rb["field"].as_str().map(str::to_string),
                 confidence: rb["confidence"].as_f64().map(|v| v as f32),
                 asset,
-                asset_origin: Some("pdf-crop".into()),
+                asset_origin: Some(asset_origin.into()),
                 edited: false,
             });
         }
@@ -1274,7 +1406,7 @@ pub async fn generate_layout(
         };
         let data = &response.json;
         let elapsed_ms = started.elapsed().as_millis() as u64;
-        let mut page_result = reconcile_page(page, data, &page_png, out_dir);
+        let mut page_result = reconcile_page(page, data, &page_png, out_dir, Some(pdf_path));
         page_result.diagnostics = Some(LayoutDiagnostic {
             model: cfg.model.clone(),
             elapsed_ms,
@@ -1429,7 +1561,7 @@ async fn generate_layout_parallel(
                     error: Some(LayoutPageError { stage: e.stage.into(), message: e.message, http_status: e.http_status, retryable: true }),
                 }, Value::Null),
             };
-            let mut page_result = reconcile_page(&page, &response.json, &page_png, &out);
+            let mut page_result = reconcile_page(&page, &response.json, &page_png, &out, Some(&pdf));
             page_result.diagnostics = Some(LayoutDiagnostic {
                 model: cfg.model.clone(), elapsed_ms: started.elapsed().as_millis() as u64,
                 http_status: Some(response.http_status), finish_reason: response.finish_reason.clone(),
@@ -1547,7 +1679,7 @@ mod tests {
         let response = call_model(
             &client, &cfg, &png, &system, &user, 1, &cancel, &mut |_, _, _, _| {}
         ).await.expect("model");
-        let result = reconcile_page(page, &response.json, &png, &out);
+        let result = reconcile_page(page, &response.json, &png, &out, Some(&pdf));
         assert!(!result.blocks.is_empty());
         assert!(result.blocks.iter().any(|b| b.visible));
         eprintln!("page blocks: {}", result.blocks.len());
@@ -1611,5 +1743,5 @@ pub fn import_structure_page(
         .ok_or_else(|| SikuError::PdfParse(format!("page {page_num} not found")))?;
     let image = out_dir.join(format!("page-{page_num:03}.png"));
     crate::pdf::renderer::render_page_png(pdf_path, page_num - 1, 150.0, &image)?;
-    Ok(reconcile_page(page, data, &image, out_dir))
+    Ok(reconcile_page(page, data, &image, out_dir, Some(pdf_path)))
 }

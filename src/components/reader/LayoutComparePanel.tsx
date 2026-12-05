@@ -11,6 +11,10 @@ interface Props {
   loading?: boolean;
   error: string | null;
   onGenerate: () => void;
+  onRetryPage?: (page: number) => void;
+  onRetryAllFailed?: (pages: number[]) => void;
+  pageGenerating?: Record<number, boolean>;
+  queuedPages?: number[];
   onCancel?: () => void;
   cancelling?: boolean;
   progress?: { done: number; total: number } | null;
@@ -86,6 +90,10 @@ export function LayoutComparePanel({
   loading,
   error,
   onGenerate,
+  onRetryPage,
+  onRetryAllFailed,
+  pageGenerating = {},
+  queuedPages = [],
   onCancel,
   cancelling,
   progress,
@@ -187,6 +195,11 @@ export function LayoutComparePanel({
       behavior: 'smooth',
     });
   }, [activeBlockId]);
+
+  const failedPages = useMemo(
+    () => (layout ? layout.pages.filter((p) => p.error).map((p) => p.page) : []),
+    [layout],
+  );
 
   if (!layout) {
     if (generating) {
@@ -405,10 +418,22 @@ export function LayoutComparePanel({
         </header>
       )}
 
+      {failedPages.length > 0 && (
+        <div className="mb-3 flex items-center justify-between rounded-lg border border-red-500/25 bg-red-500/5 px-3 py-2 text-[11px] text-text-secondary">
+          <span>失败 {failedPages.length} 页{queuedPages.length > 0 ? ` · 队列 ${queuedPages.length} 页` : ''}</span>
+          <button
+            onClick={() => onRetryAllFailed?.(failedPages)}
+            className="rounded border border-red-400/30 px-2 py-1 text-[10px] text-red-300 hover:bg-red-500/10"
+          >
+            重试全部失败页
+          </button>
+        </div>
+      )}
+
       <div className="space-y-3">
         {layout.pages.map((page) => (
           <div key={page.page}>
-            {page.error ? (
+            {page.error && !queuedPages.includes(page.page) ? (
               <div className="mb-3 rounded-lg border border-red-500/30 bg-red-500/5 px-3 py-2.5">
                 <div className="text-[12px] font-medium text-red-400">
                   第 {page.page} 页生成失败
@@ -418,14 +443,28 @@ export function LayoutComparePanel({
                 </div>
                 <pre className="mt-1 max-h-28 overflow-y-auto whitespace-pre-wrap break-words text-[11px] text-red-400/80">{page.error.message}</pre>
                 <button
-                  onClick={onGenerate}
-                  disabled={generating}
+                  onClick={() => onRetryPage?.(page.page)}
+                  disabled={!!pageGenerating[page.page]}
                   className="mt-2 rounded border border-surface-hover px-2 py-1 text-[11px] text-text-secondary hover:text-primary disabled:opacity-40"
                 >
-                  {generating ? '生成中…' : '重试失败页'}
+                  {pageGenerating[page.page]
+                    ? `第 ${page.page} 页生成中…`
+                    : queuedPages.includes(page.page)
+                      ? '已加入重试队列'
+                      : '重试失败页'}
                 </button>
               </div>
-            ) : page.blocks.filter((b) => b.visible && b.markdown.trim()).map((block) => {
+            ) : pageGenerating[page.page] && page.blocks.length === 0 ? (
+              <div className="mb-3 flex items-center gap-2 rounded-lg border border-primary/30 bg-primary/5 px-3 py-2.5 text-[11px] text-primary/90">
+                <Loader2 size={13} className="animate-spin" />
+                正在重新生成第 {page.page} 页…
+              </div>
+            ) : queuedPages.includes(page.page) ? (
+              <div className="mb-3 flex items-center gap-2 rounded-lg border border-amber-400/25 bg-amber-400/5 px-3 py-2.5 text-[11px] text-amber-300/90">
+                <Loader2 size={13} />
+                第 {page.page} 页已加入重试队列，等待当前生成完成…
+              </div>
+            ) : page.blocks.filter((b) => b.visible && b.markdown.trim() && b.type !== 'footnote').map((block) => {
               const selectionIndex = selectedBlockIds.indexOf(block.id);
               const markdown = block.asset
                 ? block.markdown.split(block.asset).join(convertFileSrc(block.asset))
@@ -597,6 +636,28 @@ export function LayoutComparePanel({
                 </section>
               );
             })}
+            {page.blocks.some((b) => b.visible && b.type === 'footnote' && b.markdown.trim()) && (
+              <div className="mt-4 border-t border-surface-hover/40 pt-2">
+                <div className="mb-1 text-[10px] font-medium tracking-wide text-text-secondary/45">脚注</div>
+                {page.blocks
+                  .filter((b) => b.visible && b.type === 'footnote' && b.markdown.trim())
+                  .map((footnote) => {
+                    const content = footnote.asset
+                      ? footnote.markdown.split(footnote.asset).join(convertFileSrc(footnote.asset))
+                      : footnote.markdown;
+                    return (
+                      <div key={footnote.id} className="min-w-0 max-w-full overflow-x-auto overflow-y-hidden text-[10px] leading-relaxed text-text-secondary/55">
+                        <WikiMarkdown
+                          content={content}
+                          notes={[]}
+                          onNavigate={() => {}}
+                          className="prose prose-invert max-w-none prose-p:my-0.5 prose-a:text-text-secondary/60"
+                        />
+                      </div>
+                    );
+                  })}
+              </div>
+            )}
           </div>
         ))}
       </div>

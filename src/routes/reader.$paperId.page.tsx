@@ -330,6 +330,8 @@ function ReaderView({ paperId }: { paperId: string }) {
   const [layout, setLayout] = useState<PaperLayout | null>(null);
   const [layoutLoading, setLayoutLoading] = useState(false);
   const [layoutGenerating, setLayoutGenerating] = useState(false);
+  const [layoutPageGenerating, setLayoutPageGenerating] = useState<Record<number, boolean>>({});
+  const [layoutQueuedPages, setLayoutQueuedPages] = useState<number[]>([]);
   const [layoutError, setLayoutError] = useState<string | null>(null);
   const [layoutProgress, setLayoutProgress] = useState<{ done: number; total: number } | null>(null);
   const [layoutRun, setLayoutRun] = useState<{ model: string; total: number; startedAt: number } | null>(null);
@@ -342,6 +344,9 @@ function ReaderView({ paperId }: { paperId: string }) {
   const [mergeBusy, setMergeBusy] = useState(false);
   const [mergeError, setMergeError] = useState<string | null>(null);
   const layoutCacheReq = useRef(0);
+  const layoutGeneratingRef = useRef(false);
+  const layoutRetryQueueRef = useRef<number[]>([]);
+  const runLayoutPagesRef = useRef<(pages: number[]) => Promise<void>>(async () => {});
   const layoutHighlightTimer = useRef<number | undefined>(undefined);
   // ── 对照面板全文翻译 ──
   // 显示模式持久化在 localStorage（译文本体在后端 SQLite 缓存里）。
@@ -823,25 +828,87 @@ function ReaderView({ paperId }: { paperId: string }) {
     openLayoutScope(true);
   }, [layout, confirm, openLayoutScope]);
 
-  const handleRegeneratePage = useCallback(async (page: number) => {
-    const target = layout?.pages.find((p) => p.page === page);
-    if (target?.blocks.some((b) => b.edited)) {
-      const ok = await confirm(`第 ${page} 页包含手动修改，重新生成会覆盖这些修改。是否继续？`, '重新生成页面');
+  const runLayoutPages = useCallback(async (pages: number[]) => {
+    const unique = [...new Set(pages)];
+    if (unique.length === 0) return;
+    const edited = unique.filter((page) => layout?.pages.find((p) => p.page === page)?.blocks.some((b) => b.edited));
+    if (edited.length > 0) {
+      const ok = await confirm(
+        `第 ${edited.join('、')} 页包含手动修改，重新生成会覆盖这些修改。是否继续？`,
+        '重新生成页面',
+      );
       if (!ok) return;
     }
+    layoutGeneratingRef.current = true;
     setLayoutGenerating(true);
     setLayoutCancelling(false);
     setLayoutError(null);
     setLayoutRunOpen(true);
-    setLayoutProgress({ done: 0, total: 1 });
+    setLayoutProgress({ done: 0, total: unique.length });
+    setLayoutPageGenerating((prev) => {
+      const next = { ...prev };
+      for (const page of unique) next[page] = true;
+      return next;
+    });
+    // Optimistically remove the red failure card while the page is being
+    // retried. The result will restore it if the retry fails again.
+    setLayout((prev) => prev ? {
+      ...prev,
+      pages: prev.pages.map((p) => unique.includes(p.page) ? { ...p, error: null } : p),
+    } : prev);
     try {
-      setLayout(await paperLayoutGenerate(paperId, true, [page]));
+      setLayout(await paperLayoutGenerate(paperId, true, unique));
     } catch (e) {
       setLayoutError(String(e).replace(/^Error:\s*/, ''));
+      // The optimistic retry state cleared the red card; restore the
+      // previous page errors if the command itself failed before returning a
+      // page result.
+      setLayout((prev) => prev ? {
+        ...prev,
+        pages: prev.pages.map((p) => {
+          const before = layout?.pages.find((b) => b.page === p.page);
+          return unique.includes(p.page) && !p.error && before?.error
+            ? { ...p, error: before.error }
+            : p;
+        }),
+      } : prev);
     } finally {
+      layoutGeneratingRef.current = false;
       setLayoutGenerating(false);
+      setLayoutPageGenerating((prev) => {
+        const next = { ...prev };
+        for (const page of unique) delete next[page];
+        return next;
+      });
+      const next = layoutRetryQueueRef.current.splice(0);
+      setLayoutQueuedPages([]);
+      if (next.length > 0) void runLayoutPagesRef.current(next);
     }
   }, [paperId, layout, confirm]);
+
+  useEffect(() => {
+    runLayoutPagesRef.current = runLayoutPages;
+  }, [runLayoutPages]);
+
+  const requestLayoutRetry = useCallback((pages: number[]) => {
+    const unique = [...new Set(pages)];
+    if (unique.length === 0) return;
+    if (layoutGeneratingRef.current) {
+      const merged = [...new Set([...layoutRetryQueueRef.current, ...unique])];
+      layoutRetryQueueRef.current = merged;
+      setLayoutQueuedPages(merged);
+      return;
+    }
+    void runLayoutPagesRef.current(unique);
+  }, []);
+
+  const handleRegeneratePage = useCallback((page: number) => {
+    requestLayoutRetry([page]);
+  }, [requestLayoutRetry]);
+
+  const handleRetryAllFailed = useCallback((pages: number[]) => {
+    requestLayoutRetry(pages);
+  }, [requestLayoutRetry]);
 
   const handleCancelLayout = useCallback(async () => {
     setLayoutCancelling(true);
@@ -2862,6 +2929,10 @@ function ReaderView({ paperId }: { paperId: string }) {
                     loading={layoutLoading && !layout}
                     error={layoutError}
                     onGenerate={handleGenerateLayout}
+                    onRetryPage={handleRegeneratePage}
+                    onRetryAllFailed={handleRetryAllFailed}
+                    pageGenerating={layoutPageGenerating}
+                    queuedPages={layoutQueuedPages}
                     onCancel={handleCancelLayout}
                     cancelling={layoutCancelling}
                     progress={effectiveLayoutProgress}

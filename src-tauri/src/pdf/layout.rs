@@ -414,6 +414,7 @@ Return ONLY valid JSON, no Markdown fence, no prose.";
                 "id": line_id(page.page, i),
                 "bbox": l.bbox.iter().map(|v| (v * 10.0).round() / 10.0).collect::<Vec<_>>(),
                 "text": l.text.chars().take(900).collect::<String>(),
+                "font_size": (l.font_size * 10.0).round() / 10.0,
             })
         })
         .collect();
@@ -422,11 +423,7 @@ Return ONLY valid JSON, no Markdown fence, no prose.";
         .map(|t| format!("Previous page tail (context only; do not duplicate):\n{t}\n\n"))
         .unwrap_or_default();
     let user = format!(
-        "Page {}; page size {:.1} x {:.1} PDF points.\n\n{}Source lines (authoritative; each id is one visual line):\n{}\n\nReturn this JSON shape:\n{{\"page\":{},\"frontmatter\":{{\"title\":{{\"source_ids\":[],\"raw\":\"\",\"confidence\":0.0}},\"authors\":{{\"source_ids\":[],\"raw\":\"\",\"values\":[]}},\"affiliations\":{{\"source_ids\":[],\"raw\":\"\"}},\"corresponding\":{{\"source_ids\":[],\"raw\":\"\"}},\"keywords\":{{\"source_ids\":[],\"raw\":\"\",\"values\":[]}},\"venue\":{{\"source_ids\":[],\"raw\":\"\"}},\"doi\":{{\"source_ids\":[],\"raw\":\"\"}},\"dates\":{{\"source_ids\":[],\"raw\":\"\"}},\"license\":{{\"source_ids\":[],\"raw\":\"\"}}}},\"blocks\":[{{\"source_ids\":[\"p{}-l1\"],\"type\":\"heading|paragraph|list|code|table|figure|formula|caption|abstract|reference|metadata|page-header|page-footer|other\",\"field\":null,\"order\":1,\"level\":null,\"bbox\":[0,0,1000,1000],\"visible\":true,\"markdown\":null,\"confidence\":0.0,\"contained_source_ids\":[],\"flow_id\":null,\"continues_from\":null,\"continuation\":null,\"continues_previous\":false}}]}}\n\nRules:\n- Each source id is one visual line and appears exactly once across frontmatter + blocks; group consecutive lines into real paragraphs/headings.
-- If one natural paragraph continues from one column to the next on the same page, put both columns' source_ids in ONE paragraph block, in reading order. Do not split merely because x changes or a column gutter is crossed.
-- flow_id is optional and only for a genuinely continued paragraph; blocks with the same flow_id are merged locally. Never give separate paragraphs the same flow_id. Do not guess a continuation from lowercase text alone.
-- If the first paragraph on this page is the continuation of the previous page's last paragraph, set continues_previous: true (or continues_from when the previous block id is visible). Use the context only to decide continuity; do not duplicate context lines as blocks.\n- Do not invent text. Leave markdown null except for a confident formula ($$...$$) or table (Markdown table).\n- A figure/table/formula with no extracted text may use source_ids: [] and a visual bbox.\n- Text inside figures is not body text; keep the visual block and do not emit its labels as paragraphs.\n- Code listings are type \"code\", not figure.\n- Page headers, footers, copyright lines and corresponding-author furniture are metadata/page-header/page-footer and visible=false.\n- bbox is normalized 0..1000 relative to the page.\n- order is top-to-bottom reading order; level is 1..3 for headings.\n",
-        page.page, page.width, page.height, tail, serde_json::to_string(&lines).unwrap_or_default(), page.page, page.page
+        "Page {}; page size {:.1} x {:.1} PDF points.\n\n{}Source lines (authoritative; each id is one visual line):\n{}\n\nReturn this JSON shape:\n{{\"page\":{},\"frontmatter\":{{\"title\":{{\"source_ids\":[],\"raw\":\"\",\"confidence\":0.0}},\"authors\":{{\"source_ids\":[],\"raw\":\"\",\"values\":[]}},\"affiliations\":{{\"source_ids\":[],\"raw\":\"\"}},\"corresponding\":{{\"source_ids\":[],\"raw\":\"\"}},\"keywords\":{{\"source_ids\":[],\"raw\":\"\",\"values\":[]}},\"venue\":{{\"source_ids\":[],\"raw\":\"\"}},\"doi\":{{\"source_ids\":[],\"raw\":\"\"}},\"dates\":{{\"source_ids\":[],\"raw\":\"\"}},\"license\":{{\"source_ids\":[],\"raw\":\"\"}}}},\"blocks\":[{{\"source_ids\":[\"p{}-l1\"],\"type\":\"heading|paragraph|list|code|table|figure|formula|caption|abstract|footnote|reference|metadata|page-header|page-footer|other\",\"field\":null,\"order\":1,\"level\":null,\"bbox\":[0,0,1000,1000],\"visible\":true,\"markdown\":null,\"confidence\":0.0,\"contained_source_ids\":[],\"flow_id\":null,\"continues_from\":null,\"continuation\":null,\"continues_previous\":false}}]}}\n\nRules:\n- Each source id is one visual line and appears exactly once across frontmatter + blocks; group consecutive lines into real paragraphs/headings.\n- If one natural paragraph continues from one column to the next on the same page, put both columns' source_ids in ONE paragraph block, in reading order. Do not split merely because x changes or a column gutter is crossed.\n- flow_id is optional and only for a genuinely continued paragraph; blocks with the same flow_id are merged locally. Never give separate paragraphs the same flow_id. Do not guess a continuation from lowercase text alone.\n- If the first paragraph on this page is the continuation of the previous page's last paragraph, set continues_previous: true (or continues_from when the previous block id is visible). Use the context only to decide continuity; do not duplicate context lines as blocks.\n- Do not invent text. Leave markdown null except for a confident formula ($$...$$) or table (Markdown table).\n- A figure/table/formula with no extracted text may use source_ids: [] and a visual bbox.\n- Text inside figures is not body text; keep the visual block and do not emit its labels as paragraphs.\n- Code listings are type \"code\", not figure.\n- Page headers, footers, copyright lines and corresponding-author furniture are metadata/page-header/page-footer and visible=false.\n- A footnote is a page-bottom annotation that is semantically outside the main reading flow: it is usually separated from body text, often uses a smaller font, and is tied to a marker or note rather than continuing the current paragraph. It may or may not contain a URL; never classify a line as a footnote solely because it is a URL.\n- The type \"reference\" is only for bibliography/reference-list entries under a References/Bibliography heading.\n- bbox is normalized 0..1000 relative to the page.\n- order is top-to-bottom reading order; level is 1..3 for headings.\n",        page.page, page.width, page.height, tail, serde_json::to_string(&lines).unwrap_or_default(), page.page, page.page
     );
     (system.to_string(), user)
 }
@@ -864,101 +861,70 @@ fn center_inside(inner: [f32; 4], outer: [f32; 4]) -> bool {
     x >= outer[0] && x <= outer[2] && y >= outer[1] && y <= outer[3]
 }
 
-/// Correct an LLM-estimated visual bbox against the PDF page objects. The
-/// model sees a rendered page and typically returns a slightly tight box; the
-/// PDF object bounds are authoritative for image/vector extents.
-fn corrected_visual_bbox(page: &LayoutPage, bbox: [f32; 4], kind: &str) -> [f32; 4] {
-    // Only figures use object bounds correction. Tables must keep the
-    // model/Markdown table bbox unchanged: expanding a table to its vector
-    // borders makes the fallback asset cover the whole table and turns it
-    // back into an image.
-    if kind != "figure" {
-        return bbox;
-    }
+/// Resolve a figure's visual region from PDF page objects. PDF has no
+/// semantic "figure" object, so the model's box is only a seed: find the
+/// Image/Path/Form objects containing or intersecting it, then union objects
+/// inside that region. The returned rect is the exact PDF page region used
+/// for rendering; no padding or guessed expansion is added.
+fn resolve_figure_region(page: &LayoutPage, seed: [f32; 4]) -> [f32; 4] {
     let page_area = (page.width * page.height).max(1.0);
-    let mut out = bbox;
-    let mut expand = |obj: [f32; 4]| {
-        let oa = bbox_area(obj);
-        if oa <= 0.0 || oa / page_area > 0.6 {
-            return;
-        }
-        let overlap = bbox_intersection(bbox, obj);
-        // Include an object when it clearly intersects the model region, or
-        // when its center lies inside it (covers a chart clipped by the LLM).
-        if overlap / oa > 0.2 || center_inside(obj, bbox) {
-            out = bbox_union(out, obj);
-        }
-    };
-    for obj in &page.images { expand(*obj); }
-    for obj in &page.vectors { expand(*obj); }
+    let boxes: Vec<[f32; 4]> = page.images.iter().chain(page.vectors.iter())
+        .copied()
+        .filter(|b| {
+            let a = bbox_area(*b);
+            a > 0.0 && a / page_area < 0.85
+        })
+        .collect();
+    if boxes.is_empty() { return seed; }
 
-    // A few points of breathing room prevents clipped borders/ticks without
-    // swallowing adjacent body text.
-    let pad_x = (page.width * 0.004).clamp(1.5, 4.0);
-    let pad_y = (page.height * 0.004).clamp(1.5, 4.0);
+    let seed_area = bbox_area(seed).max(1.0);
+    let mut region = seed;
+    // Seed selection: the model box may sit inside a large image/Form (only a
+    // caption strip was returned), or may contain a small object.
+    for b in &boxes {
+        let area = bbox_area(*b);
+        let overlap = bbox_intersection(seed, *b);
+        if center_inside(*b, seed)
+            || center_inside(seed, *b)
+            || overlap / seed_area > 0.35
+            || overlap / area.max(1.0) > 0.65
+        {
+            region = bbox_union(region, *b);
+        }
+    }
+
+    // Grow through objects inside the selected figure region. This keeps
+    // vector overlays, columns, and subfigures together, while object boxes
+    // (not text lines) bound the region and keep body text out.
+    for _ in 0..2 {
+        let region_area = bbox_area(region).max(1.0);
+        let before = region;
+        for b in &boxes {
+            let area = bbox_area(*b);
+            let overlap = bbox_intersection(region, *b);
+            if center_inside(*b, region)
+                || overlap / region_area > 0.55
+                || overlap / area.max(1.0) > 0.75
+            {
+                region = bbox_union(region, *b);
+            }
+        }
+        if region == before { break; }
+    }
+
     [
-        (out[0] - pad_x).max(0.0),
-        (out[1] - pad_y).max(0.0),
-        (out[2] + pad_x).min(page.width),
-        (out[3] + pad_y).min(page.height),
+        region[0].max(0.0),
+        region[1].max(0.0),
+        region[2].min(page.width),
+        region[3].min(page.height),
     ]
 }
 
-/// If a figure bbox maps to exactly one raster image (and no vector content),
-/// extract the original image bytes instead of a lossy page crop.
-fn extract_single_image_asset(
-    pdf_path: &Path,
-    page_num: u16,
-    bbox: [f32; 4],
-    out_dir: &Path,
-    block_id: &str,
-    page: &LayoutPage,
-) -> Option<String> {
-    let page_area = (page.width * page.height).max(1.0);
-    let image_hits: Vec<[f32; 4]> = page.images.iter().copied()
-        .filter(|b| {
-            let a = bbox_area(*b);
-            a > 0.0 && a / page_area <= 0.6
-                && (bbox_intersection(bbox, *b) / a > 0.45 || center_inside(*b, bbox))
-        })
-        .collect();
-    if image_hits.len() != 1 { return None; }
-    let vector_hits = page.vectors.iter().any(|b| {
-        let a = bbox_area(*b);
-        a > 0.0 && a / page_area <= 0.6
-            && (bbox_intersection(bbox, *b) / a > 0.2 || center_inside(*b, bbox))
-    });
-    if vector_hits { return None; }
-
-    let _guard = crate::pdf::bindings::pdfium_guard();
-    let pdfium = crate::pdf::bindings::pdfium().ok()?;
-    let doc = pdfium.load_pdf_from_file(pdf_path, None).ok()?;
-    let pdf_page = doc.pages().get((page_num - 1) as i32).ok()?;
-    use pdfium_render::prelude::{PdfPageObjectCommon, PdfPageObjectsCommon};
-    let mut found: Option<image::DynamicImage> = None;
-    for object in pdf_page.objects().iter() {
-        let Some(image_object) = object.as_image_object() else { continue };
-        let Ok(quad) = image_object.bounds() else { continue };
-        let r = quad.to_rect();
-        let obj = [r.left().value, r.bottom().value, r.right().value, r.top().value];
-        let oa = bbox_area(obj);
-        if oa <= 0.0 { continue; }
-        if bbox_intersection(bbox, obj) / oa > 0.45 || center_inside(obj, bbox) {
-            if found.is_some() { return None; }
-            found = image_object.get_processed_image(&doc).ok();
-        }
-    }
-    let image = found?;
-    let path = out_dir.join(format!("asset-{block_id}-image.png"));
-    image.save(&path).ok()?;
-    Some(path.to_string_lossy().to_string())
-}
 fn reconcile_page(
     page: &LayoutPage,
     data: &Value,
     page_png: &Path,
     out_dir: &Path,
-    pdf_path: Option<&Path>,
 ) -> LayoutPageResult {
     let mut used: std::collections::HashSet<String> = std::collections::HashSet::new();
     let mut frontmatter = serde_json::Map::new();
@@ -994,7 +960,7 @@ fn reconcile_page(
             contained.retain(|id| !used.contains(id));
             let kind = rb["type"].as_str().unwrap_or("paragraph");
             let kind = match kind {
-                "heading" | "paragraph" | "list" | "code" | "table" | "figure" | "formula" | "caption" | "abstract" | "reference" | "metadata" | "page-header" | "page-footer" | "other" => kind,
+                "heading" | "paragraph" | "list" | "code" | "table" | "figure" | "formula" | "caption" | "abstract" | "footnote" | "reference" | "metadata" | "page-header" | "page-footer" | "other" => kind,
                 _ => "paragraph",
             };
             let visual_only = ids.is_empty() && matches!(kind, "figure" | "table" | "formula");
@@ -1003,19 +969,33 @@ fn reconcile_page(
             // highlight. A model bbox can be off on a single page (observed on
             // page 2 of a 4-page PDF); only visual-only blocks (no source IDs)
             // use the model bbox.
-            let bbox = if !ids.is_empty() {
-                lines_bbox(page, &ids)
-            } else if bbox_raw.len() == 4 {
-                norm_to_pdf(&bbox_raw, page.width, page.height)
+            let model_bbox = if bbox_raw.len() == 4 {
+                Some(norm_to_pdf(&bbox_raw, page.width, page.height))
             } else {
-                continue;
+                None
             };
+            let line_bbox = if !ids.is_empty() {
+                Some(lines_bbox(page, &ids))
+            } else {
+                None
+            };
+            let source_bbox = match line_bbox.or(model_bbox) { Some(b) => b, None => continue };
             if visual_only && bbox_raw.len() != 4 { continue; }
             if !visual_only && ids.is_empty() { continue; }
             let bbox = if kind == "figure" {
-                corrected_visual_bbox(page, bbox, kind)
+                // A figure often lists only its internal label ids in
+                // source_ids. Their line bbox is just the label strip, while
+                // the model bbox covers the whole figure. Use the union as the
+                // seed so the object resolver can recover the full figure.
+                let seed = match (line_bbox, model_bbox) {
+                    (Some(line), Some(model)) => bbox_union(line, model),
+                    (Some(line), None) => line,
+                    (None, Some(model)) => model,
+                    (None, None) => source_bbox,
+                };
+                resolve_figure_region(page, seed)
             } else {
-                bbox
+                source_bbox
             };
             used.extend(ids.iter().cloned());
             used.extend(contained.iter().cloned());
@@ -1029,19 +1009,8 @@ fn reconcile_page(
             let visible = rb["visible"].as_bool().unwrap_or(!matches!(kind, "metadata" | "page-header" | "page-footer"));
             let visible = visible && !matches!(kind, "metadata" | "page-header" | "page-footer");
             let block_id = format!("p{}-r{}", page.page, i + 1);
-            let mut asset_origin = "pdf-crop";
             let asset = if matches!(kind, "figure" | "table" | "formula") {
-                let extracted = if kind == "figure" {
-                    pdf_path.and_then(|path| {
-                        extract_single_image_asset(path, page.page, bbox, out_dir, &block_id, page)
-                    })
-                } else { None };
-                if extracted.is_some() {
-                    asset_origin = "pdf-image";
-                    extracted
-                } else {
-                    crop_asset(page_png, out_dir, &block_id, bbox, page.width, page.height)
-                }
+                crop_asset(page_png, out_dir, &block_id, bbox, page.width, page.height)
             } else { None };
             let markdown = match kind {
                 "heading" => format!("{} {}", "#".repeat(level.unwrap_or(1) as usize), source_text),
@@ -1058,7 +1027,7 @@ fn reconcile_page(
                     let md = normalize_formula_markdown(rb["markdown"].as_str().unwrap_or(""));
                     if md.contains('$') { md } else { asset.as_ref().map(|a| format!("![]({a})")).unwrap_or(source_text.clone()) }
                 }
-                "metadata" | "page-header" | "page-footer" | "reference" => source_text.clone(),
+                "metadata" | "page-header" | "page-footer" | "footnote" | "reference" => source_text.clone(),
                 _ => source_text.clone(),
             };
             blocks.push(LayoutBlock {
@@ -1083,7 +1052,7 @@ fn reconcile_page(
                 field: rb["field"].as_str().map(str::to_string),
                 confidence: rb["confidence"].as_f64().map(|v| v as f32),
                 asset,
-                asset_origin: Some(asset_origin.into()),
+                asset_origin: Some("pdf-crop".into()),
                 edited: false,
             });
         }
@@ -1320,9 +1289,34 @@ pub async fn generate_layout(
         // Prefer the already-reconciled previous page. Raw lines include
         // page numbers, arXiv sidebars, and footer furniture; using the last
         // visible body block keeps the continuation context clean.
-        let previous_tail = result_pages.iter()
-            .find(|p| p.page + 1 == page.page && p.error.is_none())
-            .and_then(|p| {
+        let previous = result_pages.iter().find(|p| p.page + 1 == page.page);
+        if strict && page.page > 1 && previous.is_none_or(|p| p.error.is_some()) {
+            // Strict mode is a dependency chain: never silently fall back to
+            // raw lines when the previous page failed or is unavailable.
+            let failed = LayoutPageResult {
+                page: page.page,
+                width: page.width,
+                height: page.height,
+                blocks: Vec::new(),
+                diagnostics: None,
+                error: Some(LayoutPageError {
+                    stage: "strict-dependency".into(),
+                    message: format!(
+                        "严格模式：第 {} 页没有可用版式，已跳过第 {} 页",
+                        page.page - 1,
+                        page.page
+                    ),
+                    http_status: None,
+                    retryable: false,
+                }),
+            };
+            result_pages.push(failed.clone());
+            scope_done += 1;
+            on_page(failed, scope_done, scope_total, Value::Object(frontmatter.clone()));
+            continue;
+        }
+        let previous_tail = if strict {
+            previous.and_then(|p| {
                 let mut blocks = p.blocks.clone();
                 blocks.sort_by_key(|b| b.order);
                 blocks.into_iter().rev()
@@ -1331,15 +1325,26 @@ pub async fn generate_layout(
                         let t = b.source_text.trim();
                         t.chars().rev().take(600).collect::<String>().chars().rev().collect::<String>()
                     })
-            })
-            .unwrap_or_else(|| {
+            }).unwrap_or_default()
+        } else {
+            previous.and_then(|p| {
+                let mut blocks = p.blocks.clone();
+                blocks.sort_by_key(|b| b.order);
+                blocks.into_iter().rev()
+                    .find(|b| b.visible && matches!(b.kind.as_str(), "paragraph" | "abstract"))
+                    .map(|b| {
+                        let t = b.source_text.trim();
+                        t.chars().rev().take(600).collect::<String>().chars().rev().collect::<String>()
+                    })
+            }).unwrap_or_else(|| {
                 // No reconciled previous page (first page, or previous page
                 // outside the selected scope): retain the old fallback.
                 pages.iter()
                     .find(|p| p.page + 1 == page.page)
                     .map(|p| p.lines.iter().rev().take(4).map(|l| l.text.as_str()).collect::<Vec<_>>().into_iter().rev().collect::<Vec<_>>().join(" "))
                     .unwrap_or_default()
-            });
+            })
+        };
         let (system, user) = prompt(page, Some(&previous_tail));
         let image_size = image::image_dimensions(&page_png).ok();
         let request_artifact = json!({
@@ -1406,7 +1411,7 @@ pub async fn generate_layout(
         };
         let data = &response.json;
         let elapsed_ms = started.elapsed().as_millis() as u64;
-        let mut page_result = reconcile_page(page, data, &page_png, out_dir, Some(pdf_path));
+        let mut page_result = reconcile_page(page, data, &page_png, out_dir);
         page_result.diagnostics = Some(LayoutDiagnostic {
             model: cfg.model.clone(),
             elapsed_ms,
@@ -1549,6 +1554,22 @@ async fn generate_layout_parallel(
                 return (LayoutPageResult { page: page.page, width: page.width, height: page.height, blocks: Vec::new(), diagnostics: None, error: Some(LayoutPageError { stage: "render".into(), message: e.to_string(), http_status: None, retryable: true }) }, Value::Null);
             }
             let (system, user) = prompt(&page, Some(&tail));
+            let image_size = image::image_dimensions(&page_png).ok();
+            let request_artifact = json!({
+                "page": page.page,
+                "model": cfg.model,
+                "base_url": cfg.base_url,
+                "dpi": cfg.dpi,
+                "image_path": page_png.to_string_lossy(),
+                "image_width": image_size.map(|(w, _)| w),
+                "image_height": image_size.map(|(_, h)| h),
+                "page_width": page.width,
+                "page_height": page.height,
+                "system_prompt": system,
+                "user_prompt": user,
+            });
+            let request_path = out.join(format!("request-{:03}.json", page.page));
+            let _ = std::fs::write(&request_path, serde_json::to_string_pretty(&request_artifact).unwrap_or_default());
             let started = std::time::Instant::now();
             let mut emit_stream = |page: u16, kind: &str, content: &str, elapsed: u64| {
                 let _ = stream_tx.send((page, kind.to_string(), content.to_string(), elapsed));
@@ -1561,13 +1582,14 @@ async fn generate_layout_parallel(
                     error: Some(LayoutPageError { stage: e.stage.into(), message: e.message, http_status: e.http_status, retryable: true }),
                 }, Value::Null),
             };
-            let mut page_result = reconcile_page(&page, &response.json, &page_png, &out, Some(&pdf));
+            let mut page_result = reconcile_page(&page, &response.json, &page_png, &out);
             page_result.diagnostics = Some(LayoutDiagnostic {
                 model: cfg.model.clone(), elapsed_ms: started.elapsed().as_millis() as u64,
                 http_status: Some(response.http_status), finish_reason: response.finish_reason.clone(),
                 prompt_tokens: response.prompt_tokens, completion_tokens: response.completion_tokens,
                 total_tokens: response.total_tokens, reasoning: response.reasoning.clone(),
-                response_text: Some(response.raw_content.clone()), request_path: None,
+                response_text: Some(response.raw_content.clone()),
+                request_path: Some(request_path.to_string_lossy().to_string()),
             });
             let _ = std::fs::write(out.join(format!("response-{:03}.txt", page.page)), &response.raw_content);
             let mut fm = serde_json::Map::new();
@@ -1679,7 +1701,7 @@ mod tests {
         let response = call_model(
             &client, &cfg, &png, &system, &user, 1, &cancel, &mut |_, _, _, _| {}
         ).await.expect("model");
-        let result = reconcile_page(page, &response.json, &png, &out, Some(&pdf));
+        let result = reconcile_page(page, &response.json, &png, &out);
         assert!(!result.blocks.is_empty());
         assert!(result.blocks.iter().any(|b| b.visible));
         eprintln!("page blocks: {}", result.blocks.len());
@@ -1743,5 +1765,5 @@ pub fn import_structure_page(
         .ok_or_else(|| SikuError::PdfParse(format!("page {page_num} not found")))?;
     let image = out_dir.join(format!("page-{page_num:03}.png"));
     crate::pdf::renderer::render_page_png(pdf_path, page_num - 1, 150.0, &image)?;
-    Ok(reconcile_page(page, data, &image, out_dir, Some(pdf_path)))
+    Ok(reconcile_page(page, data, &image, out_dir))
 }

@@ -35,10 +35,10 @@ export function LayoutGenerateScopeDialog({ isOpen, onClose, paperId, totalPages
   if (!isOpen) return null;
   const clamp = (v: number) => Math.max(1, Math.min(totalPages || 1, v));
 
-  const strictEligible = (page: number) => {
+  const donePages = new Set(summary?.pages.filter((p) => p.status === 'done').map((p) => p.page) ?? []);
+  const strictEligible = (page: number, selected: Set<number>) => {
     if (page === 1) return true;
-    const done = new Set(summary?.pages.filter((p) => p.status === 'done').map((p) => p.page) ?? []);
-    return done.has(page - 1);
+    return selected.has(page - 1) || donePages.has(page - 1);
   };
 
   const run = async () => {
@@ -66,9 +66,10 @@ export function LayoutGenerateScopeDialog({ isOpen, onClose, paperId, totalPages
         pages = Array.from({ length: totalPages }, (_, i) => i + 1);
       }
       if (mode === 'strict') {
-        const blocked = pages.find((page) => !strictEligible(page));
+        const selected = new Set(pages);
+        const blocked = pages.find((page) => !strictEligible(page, selected));
         if (blocked) {
-          setNote(`严格模式：第 ${blocked} 页需要第 ${blocked - 1} 页已有 AI 版式`);
+          setNote(`严格模式：第 ${blocked} 页需要第 ${blocked - 1} 页已有 AI 版式，或在本批次中先生成`);
           return;
         }
       }

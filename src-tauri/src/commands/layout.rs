@@ -439,17 +439,32 @@ pub async fn paper_layout_generate(
     let prompt_matches = meta.as_ref().is_some_and(|(_, v, _, _, _)| v == PROMPT_VERSION);
     if strict.unwrap_or(false) {
         if let Some(selected) = pages.as_ref() {
-            let needs_prior = selected.iter().any(|p| *p > 1);
-            if needs_prior && !prompt_matches {
+            let selected_set: std::collections::HashSet<u16> = selected.iter().copied().collect();
+            // A predecessor that is itself in this batch will be generated
+            // before this page, so it does not have to be done yet. Only pages
+            // whose predecessor is outside the batch need an existing layout.
+            let needs_external_prior = selected.iter().any(|p| *p > 1 && !selected_set.contains(&(p - 1)));
+            if needs_external_prior && !prompt_matches {
                 return Err("严格模式需要先完成当前版本的 AI 版式识别".into());
             }
             for page in selected.iter().copied().filter(|p| *p > 1) {
                 let prev = page - 1;
-                let status: Option<String> = sqlx::query_scalar(
-                    "SELECT status FROM paper_layout_pages WHERE paper_id = ? AND page = ?",
+                if selected_set.contains(&prev) {
+                    // It will be generated earlier in this same batch; if it
+                    // fails, generate_layout will stop this page at runtime.
+                    continue;
+                }
+                let row: Option<(String, String)> = sqlx::query_as(
+                    "SELECT status, page_json FROM paper_layout_pages WHERE paper_id = ? AND page = ?",
                 ).bind(&id).bind(prev as i64).fetch_optional(&state.db).await.map_err(|e| e.to_string())?;
-                if status.as_deref() != Some("done") {
+                let Some((status, json)) = row else {
                     return Err(format!("严格模式：第 {prev} 页还没有完成的 AI 版式，不能生成第 {page} 页"));
+                };
+                if status != "done" {
+                    return Err(format!("严格模式：第 {prev} 页还没有完成的 AI 版式，不能生成第 {page} 页"));
+                }
+                if serde_json::from_str::<LayoutPageResult>(&json).is_err() {
+                    return Err(format!("严格模式：第 {prev} 页的 AI 版式数据无效，不能生成第 {page} 页"));
                 }
             }
         }
@@ -936,7 +951,7 @@ pub async fn paper_layout_export_bundle(
         "page": page,
         "created_at": crate::core::time::now_iso(),
         "prompt_version": PROMPT_VERSION,
-        "files": ["request.json", "response.txt", "reasoning.txt", "page.png", "diagnostics.json"],
+        "files": ["request.json", "response.txt", "reasoning.txt", "page.png", "diagnostics.json", "page.json"],
     });
     zip.start_file(format!("{prefix}/manifest.json"), options).map_err(|e| e.to_string())?;
     zip.write_all(serde_json::to_string_pretty(&manifest).unwrap_or_default().as_bytes())

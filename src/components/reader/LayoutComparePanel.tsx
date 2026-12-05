@@ -471,6 +471,7 @@ export function LayoutComparePanel({
                 : block.markdown;
               const active = block.id === activeBlockId;
               const isVisual = block.type === 'figure' || block.type === 'table';
+              const isNote = block.type === 'table-note' || block.type === 'figure-note';
               const canTranslate = !NO_TRANSLATE.has(block.type) && block.source_text.trim().length > 0;
               const translated = canTranslate ? translations[block.id] : undefined;
               const translatedMd = translated ? translatedMarkdown(block, translated) : null;
@@ -600,7 +601,9 @@ export function LayoutComparePanel({
                         content={markdown}
                         notes={[]}
                         onNavigate={() => {}}
-                        className="prose prose-invert max-w-none prose-p:my-1 prose-headings:my-2"
+                        className={isNote
+                          ? "prose prose-invert max-w-none prose-p:my-0.5 prose-p:text-[10px] prose-p:leading-4 prose-p:text-text-secondary/55 prose-a:text-text-secondary/60"
+                          : "prose prose-invert max-w-none prose-p:my-1 prose-headings:my-2"}
                       />
                     </div>
                   )}
@@ -651,7 +654,7 @@ export function LayoutComparePanel({
                           content={content}
                           notes={[]}
                           onNavigate={() => {}}
-                          className="prose prose-invert max-w-none prose-p:my-0.5 prose-a:text-text-secondary/60"
+                          className="prose prose-invert max-w-none prose-p:my-0.5 prose-p:text-[10px] prose-p:leading-4 prose-p:text-text-secondary/55 prose-a:text-text-secondary/60"
                         />
                       </div>
                     );

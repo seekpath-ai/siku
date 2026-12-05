@@ -861,6 +861,27 @@ fn center_inside(inner: [f32; 4], outer: [f32; 4]) -> bool {
     x >= outer[0] && x <= outer[2] && y >= outer[1] && y <= outer[3]
 }
 
+/// Remove a figure caption strip that the object-union deliberately or
+/// accidentally absorbed. The caption has its own LayoutBlock; leaving it in
+/// the image makes it render twice.
+fn trim_caption_region(region: [f32; 4], captions: &[[f32; 4]]) -> [f32; 4] {
+    let mut out = region;
+    let height = (out[3] - out[1]).max(1.0);
+    for c in captions {
+        let horizontal = (out[2].min(c[2]) - out[0].max(c[0])).max(0.0)
+            / (c[2] - c[0]).max(1.0);
+        if horizontal < 0.25 { continue; }
+        // Caption below the figure body: cut the bottom strip.
+        if c[3] > out[1] && c[1] < out[1] + height * 0.5 {
+            out[1] = c[3].max(out[1]);
+        } else if c[1] < out[3] && c[3] > out[3] - height * 0.5 {
+            // Caption above the figure body: cut the top strip.
+            out[3] = c[1].min(out[3]);
+        }
+    }
+    if out[2] - out[0] > 8.0 && out[3] - out[1] > 8.0 { out } else { region }
+}
+
 /// Resolve a figure's visual region from PDF page objects. PDF has no
 /// semantic "figure" object, so the model's box is only a seed: find the
 /// Image/Path/Form objects containing or intersecting it, then union objects
@@ -941,6 +962,16 @@ fn reconcile_page(
         }
     }
     let mut blocks: Vec<LayoutBlock> = Vec::new();
+    let caption_boxes: Vec<[f32; 4]> = data["blocks"].as_array().map(|arr| {
+        arr.iter().filter(|b| b["type"].as_str() == Some("caption"))
+            .filter_map(|b| b["bbox"].as_array())
+            .filter(|a| a.len() == 4)
+            .filter_map(|a| {
+                let vals: Vec<f64> = a.iter().filter_map(|v| v.as_f64()).collect();
+                (vals.len() == 4).then(|| norm_to_pdf(&vals, page.width, page.height))
+            })
+            .collect()
+    }).unwrap_or_default();
     if let Some(arr) = data["blocks"].as_array() {
         for (i, rb) in arr.iter().enumerate() {
             let mut ids: Vec<String> = rb["source_ids"]
@@ -993,7 +1024,7 @@ fn reconcile_page(
                     (None, Some(model)) => model,
                     (None, None) => source_bbox,
                 };
-                resolve_figure_region(page, seed)
+                trim_caption_region(resolve_figure_region(page, seed), &caption_boxes)
             } else {
                 source_bbox
             };
@@ -1004,7 +1035,10 @@ fn reconcile_page(
                 &ids,
                 matches!(kind, "code" | "list"),
             );
-            let parts = if ids.is_empty() { vec![bbox] } else { column_parts(page, &ids) };
+            // A figure's source_ids are its internal labels; their line bboxes
+            // would highlight only the label strip. Use the resolved figure
+            // region for the PDF highlight as well.
+            let parts = if kind == "figure" || ids.is_empty() { vec![bbox] } else { column_parts(page, &ids) };
             let level = rb["level"].as_i64().filter(|v| (1..=3).contains(v)).map(|v| v as i32);
             let visible = rb["visible"].as_bool().unwrap_or(!matches!(kind, "metadata" | "page-header" | "page-footer"));
             let visible = visible && !matches!(kind, "metadata" | "page-header" | "page-footer");

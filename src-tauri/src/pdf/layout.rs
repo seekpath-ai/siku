@@ -1646,7 +1646,7 @@ async fn generate_layout_parallel(
             (page_result, Value::Object(fm))
         });
     };
-    while next < pending.len() && tasks.len() < concurrency.clamp(1, 8) {
+    while next < pending.len() && tasks.len() < concurrency.clamp(1, 50) {
         spawn(&mut tasks, pending[next].clone()); next += 1;
     }
     loop {
@@ -1664,7 +1664,7 @@ async fn generate_layout_parallel(
                 result_pages.retain(|p| p.page != result.page);
                 result_pages.push(result.clone());
                 on_page(result, scope_done, scope_total, Value::Object(frontmatter.clone()));
-                while next < pending.len() && tasks.len() < concurrency.clamp(1, 8) {
+                while next < pending.len() && tasks.len() < concurrency.clamp(1, 50) {
                     spawn(&mut tasks, pending[next].clone()); next += 1;
                 }
             }

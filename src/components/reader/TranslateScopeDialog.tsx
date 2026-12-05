@@ -87,12 +87,12 @@ export function TranslateScopeDialog({ isOpen, onClose, currentPage, sections = 
             id="translation-concurrency"
             type="number"
             min={1}
-            max={8}
+            max={50}
             value={concurrency}
-            onChange={(e) => setConcurrency(Math.max(1, Math.min(8, Number(e.target.value) || 1)))}
+            onChange={(e) => setConcurrency(Math.max(1, Math.min(50, Number(e.target.value) || 1)))}
             className="w-14 rounded border border-surface-hover bg-background px-2 py-1 text-center text-text-primary"
           />
-          <span className="text-text-secondary/50">1–8，越高越容易触发接口限流</span>
+          <span className="text-text-secondary/50">1–50，越高越容易触发接口限流</span>
         </div>
         <p className="mt-3 text-[11px] text-text-secondary/60">
           本次将翻译 {count} 个条目。图表只翻译 caption，公式不翻译。

@@ -373,7 +373,7 @@ function ReaderView({ paperId }: { paperId: string }) {
   const [transRunning, setTransRunning] = useState(false);
   const [translationConcurrency, setTranslationConcurrency] = useState(() => {
     const n = Number(localStorage.getItem('siku.translation.concurrency') || 2);
-    return Math.max(1, Math.min(8, Number.isFinite(n) ? n : 2));
+    return Math.max(1, Math.min(50, Number.isFinite(n) ? n : 2));
   });
   const [, setTransProgress] = useState<{ done: number; total: number } | null>(null);
   const transUnlistenRef = useRef<(() => void) | null>(null);
@@ -797,7 +797,7 @@ function ReaderView({ paperId }: { paperId: string }) {
     setLayoutRunOpen(true);
     setActiveLayoutBlockId(null);
     try {
-      const effectiveConcurrency = mode === 'strict' ? 1 : Math.max(1, Math.min(8, concurrency));
+      const effectiveConcurrency = mode === 'strict' ? 1 : Math.max(1, Math.min(50, concurrency));
       const value = await paperLayoutGenerate(
         paperId,
         layoutScopeForce,
@@ -1332,7 +1332,7 @@ function ReaderView({ paperId }: { paperId: string }) {
     for (let i = 0; i < cells.length; i += 30) batches.push(cells.slice(i, i + 30));
     let cursor = 0;
     const workers = Array.from(
-      { length: Math.min(Math.max(1, concurrency), batches.length) },
+      { length: Math.min(Math.max(1, Math.min(50, concurrency)), batches.length) },
       async () => {
         while (true) {
           const index = cursor++;

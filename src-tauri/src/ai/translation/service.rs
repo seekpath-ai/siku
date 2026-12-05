@@ -376,7 +376,7 @@ pub async fn translate_texts_batch(
 
     let translated = Arc::new(AtomicUsize::new(0));
     let failed = Arc::new(AtomicUsize::new(0));
-    let sem = Arc::new(tokio::sync::Semaphore::new(concurrency.clamp(1, 8)));
+    let sem = Arc::new(tokio::sync::Semaphore::new(concurrency.clamp(1, 50)));
     let mut set = tokio::task::JoinSet::new();
 
     for (index, text) in texts.into_iter().enumerate() {

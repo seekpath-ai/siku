@@ -117,8 +117,8 @@ export function LayoutGenerateScopeDialog({ isOpen, onClose, paperId, totalPages
           {mode === 'normal' && (
             <div className="mt-1 flex items-center gap-2">
               <label htmlFor="layout-concurrency">并发数</label>
-              <input id="layout-concurrency" type="number" min={1} max={8} value={concurrency} onChange={(e) => setConcurrency(Math.max(1, Math.min(8, Number(e.target.value) || 1)))} className="w-14 rounded border border-surface-hover bg-background px-1 py-0.5 text-center" />
-              <span className="text-text-secondary/50">1–8</span>
+              <input id="layout-concurrency" type="number" min={1} max={50} value={concurrency} onChange={(e) => setConcurrency(Math.max(1, Math.min(50, Number(e.target.value) || 1)))} className="w-14 rounded border border-surface-hover bg-background px-1 py-0.5 text-center" />
+              <span className="text-text-secondary/50">1–50</span>
             </div>
           )}
         </div>

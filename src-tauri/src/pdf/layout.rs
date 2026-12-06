@@ -962,6 +962,7 @@ fn reconcile_page(
         }
     }
     let mut blocks: Vec<LayoutBlock> = Vec::new();
+    let mut abstract_seen = false;
     let caption_boxes: Vec<[f32; 4]> = data["blocks"].as_array().map(|arr| {
         arr.iter().filter(|b| b["type"].as_str() == Some("caption"))
             .filter_map(|b| b["bbox"].as_array())
@@ -1050,7 +1051,14 @@ fn reconcile_page(
                 "heading" => format!("{} {}", "#".repeat(level.unwrap_or(1) as usize), source_text),
                 "list" => list_markdown(&source_text),
                 "code" => format!("```\n{source_text}\n```"),
-                "abstract" => format!("## Abstract\n\n{source_text}"),
+                "abstract" => {
+                    if abstract_seen {
+                        source_text.clone()
+                    } else {
+                        abstract_seen = true;
+                        format!("## Abstract\n\n{source_text}")
+                    }
+                }
                 "caption" => format!("*{source_text}*"),
                 "figure" => asset.as_ref().map(|a| format!("![]({a})")).unwrap_or(source_text.clone()),
                 "table" => {

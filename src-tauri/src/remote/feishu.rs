@@ -30,17 +30,28 @@ pub fn spawn(
         manager
             .set_channel_status(&status_key, false, "连接中…".to_string(), &app)
             .await;
-        match run(db, &app, &manager, &cfg, cancel).await {
+        let run_cancel = cancel.clone();
+        match run(db, &app, &manager, &cfg, run_cancel).await {
             Ok(()) => {
+                // Don't let a canceled task overwrite the standby/local detail
+                // written by apply_channels.
+                if cancel.is_cancelled() {
+                    return;
+                }
                 manager
                     .set_channel_status(&status_key, false, "已停止".to_string(), &app)
-                    .await
+                    .await;
+                manager.channel_exited(&status_key).await;
             }
             Err(e) => {
+                if cancel.is_cancelled() {
+                    return;
+                }
                 tracing::error!(error = %e, app_id = %cfg.app_id, "feishu channel stopped with error");
                 manager
                     .set_channel_status(&status_key, false, format!("错误：{e}"), &app)
-                    .await
+                    .await;
+                manager.channel_exited(&status_key).await;
             }
         }
     });

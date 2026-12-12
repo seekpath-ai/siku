@@ -841,6 +841,20 @@ pub async fn init(app_handle: &tauri::AppHandle) -> anyhow::Result<Db> {
         .await
         .map_err(|e| anyhow::anyhow!("migration failed for sync_outbox.message_id: {}", e))?;
 
+    // Migration: outbox gains troubleshooting metadata for the "待投递" UI
+    // (kind/summary/last_error/last_attempt_at). The ciphertext stays
+    // untouched; summary is captured from the plaintext changeset at enqueue.
+    for (column, definition) in [
+        ("kind", "TEXT NOT NULL DEFAULT 'changeset'"),
+        ("summary", "TEXT"),
+        ("last_error", "TEXT"),
+        ("last_attempt_at", "TEXT"),
+    ] {
+        add_column_if_missing(&db, "sync_outbox", column, definition)
+            .await
+            .map_err(|e| anyhow::anyhow!("migration failed for sync_outbox.{column}: {e}"))?;
+    }
+
     // Migration: add tags/translation columns to annotations (added 2026-06-19)
     add_column_if_missing(&db, "annotations", "tags", "TEXT DEFAULT '[]'")
         .await

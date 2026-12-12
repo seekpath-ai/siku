@@ -131,27 +131,30 @@ impl ToolRegistry {
         let Some(base) = self.working_dir.as_deref().filter(|b| !b.trim().is_empty()) else {
             return false; // no default directory to be outside of
         };
-        let arg = match tool_name {
-            "file_read" | "file_write" | "file_edit" | "file_grep" | "file_glob" | "file_list"
-            | "read_media_file" => "path",
-            "bash" => "cwd",
-            _ => return false,
-        };
-        let Some(path) = args.get(arg).and_then(|v| v.as_str()) else {
-            return false;
-        };
-        if path.is_empty() {
-            return false;
-        }
-
         let Ok(base_path) = crate::ai::agent::tools::path::resolve_path(Some(base), ".") else {
             return false;
         };
-        let Ok(target) = crate::ai::agent::tools::path::resolve_path(Some(base), path) else {
-            return false;
+        let outside = |key: &str| -> bool {
+            let Some(path) = args
+                .get(key)
+                .and_then(|v| v.as_str())
+                .filter(|p| !p.is_empty())
+            else {
+                return false;
+            };
+            let Ok(target) = crate::ai::agent::tools::path::resolve_path(Some(base), path) else {
+                return false;
+            };
+            // Component-wise comparison, so `…/sandbox2` is not "inside" `…/sandbox`.
+            !target.starts_with(&base_path)
         };
-        // Component-wise comparison, so `…/sandbox2` is not "inside" `…/sandbox`.
-        !target.starts_with(&base_path)
+        match tool_name {
+            "file_read" | "file_write" | "file_edit" | "file_grep" | "file_glob" | "file_list"
+            | "file_stat" | "file_delete" | "file_mkdir" | "read_media_file" => outside("path"),
+            "bash" => outside("cwd"),
+            "file_move" | "file_copy" => outside("source") || outside("destination"),
+            _ => false,
+        }
     }
 
     /// Get tool definitions for the LLM API
@@ -258,7 +261,7 @@ impl ToolRegistry {
     /// always supplies one);
     /// `tasks` is the app-wide background task store (for bash);
     /// `session_id` 归属会话 id，写入 bash 后台任务的 TaskInfo，方便任务中心按会话过滤；
-    /// `app_handle` 用于工具向前端广播变更事件（目前仅 note_write 的 `note:changed`）；
+    /// `app_handle` 用于工具向前端广播变更事件（note_write / 文件夹 / 移动的 `note:changed`）；
     /// `vision_llm` is the agent's multimodal model config (for read_media_file);
     /// `web_proxy` is the per-agent proxy for web tools (None = global).
     pub fn default_registry(
@@ -292,7 +295,10 @@ impl ToolRegistry {
 
         // Note tools
         registry.register(crate::ai::agent::tools::note_read::NoteReadTool::new(db.clone()));
+        registry.register(crate::ai::agent::tools::note_list::NoteListTool::new(db.clone()));
         registry.register(crate::ai::agent::tools::note_write::NoteWriteTool::new(db.clone(), app_handle.clone(), app_data_dir.to_path_buf()));
+        registry.register(crate::ai::agent::tools::note_folder::NoteCreateFolderTool::new(db.clone(), app_handle.clone()));
+        registry.register(crate::ai::agent::tools::note_folder::NoteMoveTool::new(db.clone(), app_handle.clone()));
 
         // UI theme switching from chat (writes AppSettings, emits
         // app:settings_changed; the frontend re-applies CSS vars live).
@@ -344,6 +350,11 @@ impl ToolRegistry {
         registry.register(crate::ai::agent::tools::file_edit::FileEditTool::new());
         registry.register(crate::ai::agent::tools::file_grep::FileGrepTool::new());
         registry.register(crate::ai::agent::tools::file_glob::FileGlobTool::new());
+        registry.register(crate::ai::agent::tools::file_stat::FileStatTool::new());
+        registry.register(crate::ai::agent::tools::file_mutate::FileMoveTool::new());
+        registry.register(crate::ai::agent::tools::file_mutate::FileCopyTool::new());
+        registry.register(crate::ai::agent::tools::file_mutate::FileDeleteTool::new());
+        registry.register(crate::ai::agent::tools::file_mutate::FileMkdirTool::new());
 
         // Shell + background tasks
         registry.register(crate::ai::agent::tools::bash::BashTool::new(tasks.clone(), app_data_dir.to_path_buf(), session_id));

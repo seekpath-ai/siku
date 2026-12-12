@@ -6,6 +6,70 @@ use crate::core::time;
 
 /// Create a note
 #[instrument(skip(db))]
+/// Validate a target parent for creating/moving a note.
+///
+/// `require_folder` distinguishes the generic service (existing code allows
+/// descendants under notes, and the lock tests rely on that) from the agent
+/// tools, where `parent_id` is documented as a folder. The check also
+/// prevents cross-vault parents, locked parents, and moving a folder into
+/// itself or one of its descendants.
+pub async fn validate_note_parent(
+    db: &SqlitePool,
+    vault_id: &str,
+    moving_note_id: Option<&str>,
+    parent_id: Option<&str>,
+    require_folder: bool,
+    require_unlocked: bool,
+) -> Result<(), String> {
+    let Some(parent_id) = parent_id.filter(|p| !p.trim().is_empty()) else {
+        return Ok(());
+    };
+
+    let parent: Option<(String, i32)> = sqlx::query_as(
+        "SELECT vault_id, is_folder FROM notes WHERE id = ?",
+    )
+    .bind(parent_id)
+    .fetch_optional(db)
+    .await
+    .map_err(|e| format!("db: {e}"))?;
+    let Some((parent_vault, is_folder)) = parent else {
+        return Err(format!("目标文件夹不存在: {parent_id}"));
+    };
+    if parent_vault != vault_id {
+        return Err("目标文件夹不属于当前知识库".to_string());
+    }
+    if require_folder && is_folder != 1 {
+        return Err("目标不是文件夹".to_string());
+    }
+    if let Some(note_id) = moving_note_id {
+        if note_id == parent_id {
+            return Err("不能把笔记/文件夹移动到自身".to_string());
+        }
+        // Walk the moving note's subtree. If the target is in it, the move
+        // would create a parent cycle.
+        let in_subtree: Option<(i32,)> = sqlx::query_as(
+            "WITH RECURSIVE subtree(id) AS (
+                 SELECT id FROM notes WHERE id = ?
+                 UNION
+                 SELECT n.id FROM notes n JOIN subtree s ON n.parent_id = s.id
+             )
+             SELECT 1 FROM subtree WHERE id = ? LIMIT 1",
+        )
+        .bind(note_id)
+        .bind(parent_id)
+        .fetch_optional(db)
+        .await
+        .map_err(|e| format!("db: {e}"))?;
+        if in_subtree.is_some() {
+            return Err("不能把文件夹移动到自己的子目录".to_string());
+        }
+    }
+    if require_unlocked && is_note_effectively_locked(db, parent_id).await? {
+        return Err("目标文件夹已锁定，无法写入".to_string());
+    }
+    Ok(())
+}
+
 pub async fn create_note(
     db: &SqlitePool,
     title: &str,
@@ -15,6 +79,8 @@ pub async fn create_note(
     vault_id: &str,
     is_folder: bool,
 ) -> Result<Note, String> {
+    let parent_id = parent_id.filter(|p| !p.trim().is_empty());
+    validate_note_parent(db, vault_id, None, parent_id, false, false).await?;
     let id = uuid::Uuid::new_v4().to_string();
     let now = time::now_iso();
     let content_plain = strip_markdown(content);
@@ -191,6 +257,10 @@ pub async fn delete_note(db: &SqlitePool, id: &str) -> Result<(), String> {
             .bind(nid).bind(nid).execute(db).await.map_err(|e| format!("db: {e}"))?;
         sqlx::query("DELETE FROM note_versions WHERE note_id = ?")
             .bind(nid).execute(db).await.map_err(|e| format!("db: {e}"))?;
+        // Older/minimal test databases may predate note_recovery; cleanup is
+        // best-effort and must not fail the whole deletion.
+        let _ = sqlx::query("DELETE FROM note_recovery WHERE note_id = ?")
+            .bind(nid).execute(db).await;
         sqlx::query("DELETE FROM files WHERE parent_id = ?")
             .bind(nid).execute(db).await.map_err(|e| format!("db: {e}"))?;
         sqlx::query("DELETE FROM notes WHERE id = ?")
@@ -328,17 +398,13 @@ pub async fn move_note(
     sort_order: Option<i32>,
 ) -> Result<Note, String> {
     let now = time::now_iso();
+    let parent_id = parent_id.filter(|p| !p.trim().is_empty());
+    let note = get_note(db, id).await?;
+    validate_note_parent(db, &note.vault_id, Some(id), parent_id, false, false).await?;
 
     // System folders cannot be moved (they stay at the tree root).
-    if parent_id.is_some() {
-        let sys: Option<(i32,)> = sqlx::query_as("SELECT is_system FROM notes WHERE id = ?")
-            .bind(id)
-            .fetch_optional(db)
-            .await
-            .map_err(|e| format!("db: {e}"))?;
-        if let Some((1,)) = sys {
-            return Err("不能移动系统目录「我的图书馆」".to_string());
-        }
+    if parent_id.is_some() && note.is_system == 1 {
+        return Err("不能移动系统目录「我的图书馆」".to_string());
     }
 
     // Always apply parent_id (None binds SQL NULL → move to root).
@@ -1473,6 +1539,51 @@ mod tests {
         for expected in [&child.id, &grandchild.id, &copy.id] {
             assert!(ids.contains(expected), "{expected} must remain effectively locked");
         }
+
+        sqlx::query("SELECT crsql_finalize()").execute(&db).await?;
+        db.close().await;
+        let _ = std::fs::remove_dir_all(&dir);
+        Ok(())
+    }
+
+    /// Parent ids must exist and moves must not create a directory cycle.
+    #[tokio::test]
+    async fn parent_validation_rejects_orphans_and_cycles() -> anyhow::Result<()> {
+        let dir = std::env::temp_dir().join(format!(
+            "siku-note-parent-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir)?;
+        let db = crate::core::db::tests::connect_with_crsqlite(&dir.join("p.db")).await?;
+        sqlx::query(crate::core::db::SCHEMA_INIT_SQL).execute(&db).await?;
+        crate::core::db::register_crr_tables(&db, crate::core::db::CORE_SYNC_TABLES).await?;
+
+        let vault = crate::core::db::DEFAULT_VAULT_ID;
+        let a = create_note(&db, "A", "", None, None, vault, true)
+            .await
+            .map_err(|e| anyhow::anyhow!(e))?;
+        let b = create_note(&db, "B", "", None, Some(&a.id), vault, true)
+            .await
+            .map_err(|e| anyhow::anyhow!(e))?;
+
+        let missing = create_note(&db, "orphan", "", None, Some("missing-parent"), vault, false)
+            .await
+            .expect_err("missing parent must be rejected");
+        assert!(missing.contains("不存在"), "{missing}");
+
+        let cycle = move_note(&db, &a.id, Some(&b.id), None)
+            .await
+            .expect_err("moving a folder under its descendant must be rejected");
+        assert!(cycle.contains("子目录"), "{cycle}");
+
+        let moved = move_note(&db, &b.id, None, None)
+            .await
+            .map_err(|e| anyhow::anyhow!(e))?;
+        assert!(moved.parent_id.is_none());
 
         sqlx::query("SELECT crsql_finalize()").execute(&db).await?;
         db.close().await;

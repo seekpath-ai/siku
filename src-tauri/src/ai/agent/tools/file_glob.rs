@@ -4,6 +4,13 @@ use super::path::{resolve_path, working_dir_from_args};
 
 const MAX_RESULTS: usize = 100;
 const MAX_FILES: usize = 2000;
+/// Directories that are virtually never useful to an agent glob and can make a
+/// repo walk explode. Users can still target them by passing the path
+/// explicitly; this only prunes recursion.
+const IGNORED_DIRS: &[&str] = &[
+    ".git", "node_modules", "target", "dist", "build", ".next", "__pycache__",
+    ".venv", "venv",
+];
 const MAX_DEPTH: usize = 16;
 
 /// Minimal glob matcher supporting `*` (any chars except `/`), `**` (any
@@ -138,6 +145,10 @@ fn walk(
         let path = entry.path();
         let is_dir = entry.file_type().map(|t| t.is_dir()).unwrap_or(false);
         if is_dir {
+            let name = entry.file_name();
+            if name.to_str().is_some_and(|n| IGNORED_DIRS.contains(&n)) {
+                continue;
+            }
             walk(&path, pattern, base, out, depth + 1)?;
             continue;
         }

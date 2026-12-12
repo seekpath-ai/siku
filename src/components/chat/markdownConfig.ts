@@ -4,6 +4,7 @@ import rehypeKatex from 'rehype-katex';
 import { defaultUrlTransform } from 'react-markdown';
 import type { PluggableList } from 'unified';
 import { remarkFilePaths, SIKU_PATH_SCHEME } from '@/lib/remarkFilePaths';
+import { remarkDisplayMath } from '@/lib/remarkDisplayMath';
 import { MarkdownCode, MarkdownPre } from './CodeBlock';
 import { MarkdownLink } from './FilePathLink';
 import { MarkdownImage } from './MarkdownImage';
@@ -11,7 +12,12 @@ import { SIKU_ARTIFACT_SCHEME } from '@/lib/artifact';
 
 /** Shared ReactMarkdown wiring for assistant prose (MessageBubble history and
  *  StreamingContent live output must render identically). */
-export const assistantRemarkPlugins: PluggableList = [remarkGfm, remarkFilePaths, remarkMath];
+export const assistantRemarkPlugins: PluggableList = [
+  remarkGfm,
+  remarkFilePaths,
+  remarkMath,
+  remarkDisplayMath,
+];
 
 export const assistantRehypePlugins: PluggableList = [[rehypeKatex, { throwOnError: false }]];
 

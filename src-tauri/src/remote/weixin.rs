@@ -85,17 +85,28 @@ pub fn spawn(
         manager
             .set_channel_status("weixin", false, "连接中…".to_string(), &app)
             .await;
-        match run_monitor(db, &app, &manager, cfg, cancel).await {
+        let run_cancel = cancel.clone();
+        match run_monitor(db, &app, &manager, cfg, run_cancel).await {
             Ok(()) => {
+                // Intentional cancellation (standby/manual switch) must not
+                // overwrite the new standby/local detail with "已停止".
+                if cancel.is_cancelled() {
+                    return;
+                }
                 manager
                     .set_channel_status("weixin", false, "已停止".to_string(), &app)
-                    .await
+                    .await;
+                manager.channel_exited("weixin").await;
             }
             Err(e) => {
+                if cancel.is_cancelled() {
+                    return;
+                }
                 tracing::error!(error = %e, "weixin channel stopped with error");
                 manager
                     .set_channel_status("weixin", false, format!("错误：{e}"), &app)
-                    .await
+                    .await;
+                manager.channel_exited("weixin").await;
             }
         }
     });
@@ -106,6 +117,18 @@ pub fn spawn(
 /// with optional sync disabled must keep working immediately.
 async fn should_wait_for_initial_sync(db: &sqlx::SqlitePool) -> bool {
     if crate::sync::engine::initial_sync_ready() {
+        return false;
+    }
+    // Local mode is deliberately independent of relay/account sync.
+    let mode = crate::core::settings_service::get_device_setting(
+        db,
+        crate::core::settings_service::REMOTE_MODE_KEY,
+    )
+    .await
+    .ok()
+    .flatten()
+    .unwrap_or_default();
+    if mode == "local" {
         return false;
     }
     let settings = crate::core::settings_service::load_device_settings(db)
@@ -167,14 +190,17 @@ async fn run_monitor(
     // the last-resort guard; this gate removes the common race entirely.
     if should_wait_for_initial_sync(&db).await {
         tracing::info!("weixin: waiting for initial account sync before polling");
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        // Short grace only: a relay outage must not keep WeChat offline for
+        // a minute. The router watermark remains the last-resort duplicate
+        // guard, and the user explicitly accepted local-mode tradeoffs.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
         loop {
             if crate::sync::engine::initial_sync_ready() {
                 break;
             }
             if std::time::Instant::now() >= deadline {
                 tracing::warn!(
-                    "weixin: initial account sync not ready after 60s; starting poll anyway (watermark will guard replays)"
+                    "weixin: initial account sync not ready after 3s; starting poll anyway (watermark will guard replays)"
                 );
                 break;
             }
@@ -200,6 +226,19 @@ async fn run_monitor(
         .await
         .map(|s| s.device_id)
         .unwrap_or_default();
+    // Single mode is deliberately independent of relay. WeChat has its own
+    // single-writer lease/cursor coordination, so it must be skipped here too;
+    // otherwise a relay outage makes the channel stop with "已停止" after the
+    // lease deadline even though the UI is in 单机模式.
+    let local_mode = crate::core::settings_service::get_device_setting(
+        &db,
+        crate::core::settings_service::REMOTE_MODE_KEY,
+    )
+    .await
+    .ok()
+    .flatten()
+    .as_deref()
+    == Some("local");
 
     // Preferred path: the relay owns the single-writer lease and the last
     // cursor. Fall back to the synced local lease only when no relay account
@@ -209,6 +248,9 @@ async fn run_monitor(
     let mut relay_epoch: Option<u64> = None;
     let manifest = remote_state_manifest(&db).await;
     let mut relay_usable = false;
+    if local_mode {
+        tracing::info!("weixin: local mode; skipping cross-device lease");
+    } else {
     if let Some(base) = relay_base.as_deref() {
         let lease_deadline = std::time::Instant::now() + std::time::Duration::from_secs(120);
         loop {
@@ -329,20 +371,22 @@ async fn run_monitor(
             }
         }
     }
+    } // !local_mode
     let mut checkpoint = BufCheckpoint::new(&db);
     let mut connected_once = false;
 
     loop {
         let manifest_now = remote_state_manifest(&db).await;
-        if !renew_active_lease(
-            &db,
-            relay_base.as_deref(),
-            relay_epoch,
-            &device_id,
-            &buf,
-            &manifest_now,
-        )
-        .await
+        if !local_mode
+            && !renew_active_lease(
+                &db,
+                relay_base.as_deref(),
+                relay_epoch,
+                &device_id,
+                &buf,
+                &manifest_now,
+            )
+            .await
         {
             tracing::warn!("weixin: lost channel lease; stopping poller");
             return Ok(());
@@ -517,11 +561,11 @@ impl std::fmt::Display for RelayLeaseError {
     }
 }
 
-fn classify_lease_error(error: String) -> RelayLeaseError {
-    if error.starts_with("404") || error.starts_with("405") {
+fn classify_lease_error(error: crate::commands::api_error::ApiError) -> RelayLeaseError {
+    if matches!(error.status, Some(404) | Some(405)) {
         RelayLeaseError::Unsupported
     } else {
-        RelayLeaseError::Transient(error)
+        RelayLeaseError::Transient(error.to_string())
     }
 }
 

@@ -19,6 +19,12 @@ pub struct Paper {
     pub citation_key: Option<String>,
     pub bibtex: Option<String>,
     pub file_path: Option<String>,
+    /// Whether the main PDF blob exists on this machine. Not a DB column: the
+    /// list/get commands fill it with a filesystem check, because a synced row
+    /// can reference a blob its peer has not pulled yet. `None` = no PDF.
+    #[sqlx(default)]
+    #[serde(default)]
+    pub file_exists: Option<bool>,
     pub file_size: Option<i64>,
     pub page_count: Option<i32>,
     pub language: Option<String>,

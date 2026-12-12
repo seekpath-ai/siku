@@ -1,11 +1,11 @@
 import { Minus, Square, Copy, X, FileText, Search, Bookmark, Star, Menu, CircleHelp } from 'lucide-react';
 import { useState, useEffect, useCallback, useRef } from 'react';
-import { tabIconNode } from '@/lib/tabIcons';
+import { navIcon, tabIconNode } from '@/lib/tabIcons';
 import { createPortal } from 'react-dom';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import { useRouterState, useNavigate } from '@tanstack/react-router';
 import { useShellStore } from '@/stores/shellStore';
-import { useTabStore } from '@/stores/tabStore';
+import { useTabStore, HOME_TAB_ID, type Tab } from '@/stores/tabStore';
 import { notesCreate, bookmarksCreate } from '@/lib/tauri';
 import { openNoteTab } from '@/lib/openNote';
 import { GlobalAiTasks } from './GlobalAiTasks';
@@ -29,6 +29,14 @@ function SidebarToggleIcon({ collapsed }: { collapsed: boolean }) {
     </div>
   );
 }
+
+const PRIMARY_NAV = [
+  { path: '/library', title: '图书馆', shortcut: 'Ctrl+1', icon: 'library' },
+  // Keep 笔记 before 对话 to preserve the existing title-bar order:
+  // the new chat shortcut lands between 笔记 and 搜索.
+  { path: '/notes', title: '笔记', shortcut: 'Ctrl+3', icon: 'note' },
+  { path: '/chat', title: '对话', shortcut: 'Ctrl+2', icon: 'chat' },
+] as const;
 
 interface MenuItem {
   label?: string;
@@ -64,6 +72,9 @@ export function TitleBar() {
 
   const { tabs, activeTabId, activate, close, closeAll, closeOthers, closeToRight, closeToLeft, openRoute } = useTabStore();
   const navigate = useNavigate();
+  const homeTab = tabs.find((t) => t.id === HOME_TAB_ID);
+  const homeRoute = homeTab?.route;
+  const primaryNav = PRIMARY_NAV.filter((item) => item.path !== homeRoute);
 
   useEffect(() => {
     ensureTaskCenterListeners();
@@ -166,7 +177,7 @@ export function TitleBar() {
   // A tab that is activated from elsewhere (menu, Ctrl+Tab, a link) must not
   // stay scrolled out of sight.
   useEffect(() => {
-    if (!activeTabId) return;
+    if (!activeTabId || activeTabId === HOME_TAB_ID) return;
     tabRefs.current.get(activeTabId)?.scrollIntoView({ inline: 'nearest', block: 'nearest' });
   }, [activeTabId]);
 
@@ -299,6 +310,40 @@ export function TitleBar() {
     { label: '', items: [{ separator: true }, quitItem] },
   ];
 
+  const renderTab = (tab: Tab) => {
+    const active = tab.id === activeTabId;
+    return (
+      <div
+        key={tab.id}
+        data-no-drag
+        data-tauri-drag-region="false"
+        onClick={() => handleActivateTab(tab.id)}
+        onContextMenu={(e) => handleTabContextMenu(e, tab.id)}
+        ref={(el) => {
+          if (el) tabRefs.current.set(tab.id, el);
+          else tabRefs.current.delete(tab.id);
+        }}
+        className={`flex items-center gap-1.5 px-2.5 h-[28px] text-xs cursor-pointer border-r border-surface-hover transition-colors shrink-0 min-w-[104px] max-w-[190px] group select-none ${
+          active
+            ? 'bg-background text-text-primary border-t-2 border-t-primary'
+            : 'text-text-secondary hover:bg-surface-hover hover:text-text-primary'
+        }`}
+        title={tab.title}
+      >
+        {tabIconNode(tab)}
+        <span className="truncate flex-1">{tab.title}</span>
+        {tab.closable !== false && (
+          <button
+            onClick={(e) => handleCloseTab(e, tab.id)}
+            className="shrink-0 p-0.5 rounded hover:bg-surface-hover text-text-secondary/40 hover:text-red-400 opacity-0 group-hover:opacity-100 transition-opacity"
+          >
+            <X size={11} />
+          </button>
+        )}
+      </div>
+    );
+  };
+
   return (
     <div
       data-tauri-drag-region="deep"
@@ -353,13 +398,19 @@ export function TitleBar() {
           )}
         </div>
 
-        <button
-          onClick={() => openRouteTab('/notes', '笔记', 'note')}
-          className={`h-[28px] w-[28px] flex items-center justify-center rounded text-text-secondary hover:text-text-primary hover:bg-surface-hover transition-colors ${location.pathname.startsWith('/notes') ? 'text-primary' : ''}`}
-          title="笔记"
-        >
-          <FileText size={15} />
-        </button>
+        {primaryNav.map((item) => {
+          const active = location.pathname === item.path || location.pathname.startsWith(`${item.path}/`);
+          return (
+            <button
+              key={item.path}
+              onClick={() => openRouteTab(item.path, item.title, item.icon)}
+              className={`h-[28px] w-[28px] flex items-center justify-center rounded text-text-secondary hover:text-text-primary hover:bg-surface-hover transition-colors ${active ? 'text-primary' : ''}`}
+              title={`${item.title} (${item.shortcut})`}
+            >
+              {item.path === '/notes' ? <FileText size={15} /> : navIcon(item.path, 15)}
+            </button>
+          );
+        })}
         <button
           onClick={() => dispatch('siku:global-search')}
           className="h-[28px] w-[28px] flex items-center justify-center rounded text-text-secondary hover:text-text-primary hover:bg-surface-hover transition-colors"
@@ -470,6 +521,12 @@ export function TitleBar() {
             })(),
             document.body
           )}
+        {/* Home tab is pinned outside the scroll strip so it is always
+            one click away; the other tabs scroll independently. */}
+        {homeTab && (
+          <div className="flex items-center h-full shrink-0">{renderTab(homeTab)}</div>
+        )}
+
         {/* Tab strip: tabs keep a minimum width and the strip scrolls instead of
             squeezing them — compressing titles until they read "笔" hides the
             only thing that identifies a tab. It has no scrollbar, so the strip is
@@ -477,7 +534,7 @@ export function TitleBar() {
             nothing to scroll the press is left to the window-drag region. */}
         <div
           ref={tabStripRef}
-          className="flex items-center h-full overflow-x-auto overflow-y-hidden tabstrip"
+          className="flex-1 min-w-0 flex items-center h-full overflow-x-auto overflow-y-hidden tabstrip"
           onWheel={(e) => {
             if (e.deltaY === 0) return;
             e.currentTarget.scrollLeft += e.deltaY;
@@ -504,39 +561,7 @@ export function TitleBar() {
             stripDragRef.current = null;
           }}
         >
-          {tabs.map((tab) => {
-            const isActive = tab.id === activeTabId;
-            return (
-              <div
-                key={tab.id}
-                data-no-drag
-                data-tauri-drag-region="false"
-                onClick={() => handleActivateTab(tab.id)}
-                onContextMenu={(e) => handleTabContextMenu(e, tab.id)}
-                ref={(el) => {
-                  if (el) tabRefs.current.set(tab.id, el);
-                  else tabRefs.current.delete(tab.id);
-                }}
-                className={`flex items-center gap-1.5 px-2.5 h-[28px] text-xs cursor-pointer border-r border-surface-hover transition-colors shrink-0 min-w-[104px] max-w-[190px] group select-none ${
-                  isActive
-                    ? 'bg-background text-text-primary border-t-2 border-t-primary'
-                    : 'text-text-secondary hover:bg-surface-hover hover:text-text-primary'
-                }`}
-                title={tab.title}
-              >
-                {tabIconNode(tab)}
-                <span className="truncate flex-1">{tab.title}</span>
-                {tab.closable !== false && (
-                  <button
-                    onClick={(e) => handleCloseTab(e, tab.id)}
-                    className="shrink-0 p-0.5 rounded hover:bg-surface-hover text-text-secondary/40 hover:text-red-400 opacity-0 group-hover:opacity-100 transition-opacity"
-                  >
-                    <X size={11} />
-                  </button>
-                )}
-              </div>
-            );
-          })}
+          {tabs.filter((tab) => tab.id !== HOME_TAB_ID).map(renderTab)}
         </div>
       </div>
 

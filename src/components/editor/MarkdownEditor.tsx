@@ -1,4 +1,4 @@
-import { useMemo } from 'react';
+import { useMemo, useRef } from 'react';
 import CodeMirror from '@uiw/react-codemirror';
 import { markdown, markdownLanguage } from '@codemirror/lang-markdown';
 import { languages } from '@codemirror/language-data';
@@ -2252,8 +2252,10 @@ function buildBlockDecorations(state: EditorState): DecorationSet {
   return builder.finish();
 }
 
-/** `[[` autocomplete against note titles. */
-function wikiAutocomplete(notes: Note[], currentId: string) {
+/** `[[` autocomplete against note titles. The getters are read on every
+ *  completion request, so the extension itself never has to be rebuilt when
+ *  note titles change (which happens on every autosave). */
+function wikiAutocomplete(getNotes: () => Note[], getCurrentId: () => string) {
   return autocompletion({
     override: [
       (ctx: CompletionContext) => {
@@ -2264,7 +2266,8 @@ function wikiAutocomplete(notes: Note[], currentId: string) {
         if (afterIdx !== -1 && afterIdx < ctx.pos) return null;
         const query = before.slice(idx + 2).toLowerCase();
         if (query.length > 40) return null;
-        const matches = notes
+        const currentId = getCurrentId();
+        const matches = getNotes()
           .filter((n) => n.id !== currentId && n.title.toLowerCase().includes(query))
           .slice(0, 8);
         if (matches.length === 0) return null;
@@ -2444,6 +2447,8 @@ interface Props {
   onCreateLink?: (title: string) => void;
   /** 编辑器滚动时回调（分屏同步滚动用） */
   onEditorScroll?: () => void;
+  /** 输入法组合状态变化（组合期间不要自动保存，见 NoteEditor）。 */
+  onCompositionChange?: (composing: boolean) => void;
   /** 暴露 EditorView 实例（分屏同步滚动用） */
   editorRef?: (view: EditorView | null) => void;
   /** 额外扩展（外壳层如光标位置监听等） */
@@ -2461,6 +2466,19 @@ interface Props {
   livePreview?: boolean;
 }
 
+// Stable identity matters: @uiw/react-codemirror lists `basicSetup` in its
+// extension-reconfigure effect deps. An inline object here would dispatch a
+// full CodeMirror reconfigure on every React render (i.e. every keystroke).
+const MARKDOWN_BASIC_SETUP = {
+  foldGutter: false,
+  highlightActiveLine: false,
+  // Selecting a line must not paint every identical line with the
+  // "selection match" decoration. That made copying repeated code lines look
+  // like the wrong line was selected. The find panel still highlights actual
+  // search matches independently.
+  highlightSelectionMatches: false,
+};
+
 export function MarkdownEditor({
   value,
   onChange,
@@ -2469,6 +2487,7 @@ export function MarkdownEditor({
   onNavigate,
   onCreateLink,
   onEditorScroll,
+  onCompositionChange,
   editorRef,
   extensions,
   vaultId,
@@ -2477,6 +2496,25 @@ export function MarkdownEditor({
   lineWrap = true,
   livePreview = true,
 }: Props) {
+  // Volatile props are read through refs by the long-lived CodeMirror
+  // extensions below. Autosave replaces the note list and callback identities
+  // every few seconds; rebuilding the extension array for that made
+  // @uiw/react-codemirror dispatch a full `reconfigure` on each save, which
+  // visibly re-rendered the editor (and could interrupt IME composition).
+  const notesRef = useRef(notes);
+  const currentNoteIdRef = useRef(currentNoteId);
+  const onNavigateRef = useRef(onNavigate);
+  const onCreateLinkRef = useRef(onCreateLink);
+  const onEditorScrollRef = useRef(onEditorScroll);
+  const onCompositionChangeRef = useRef(onCompositionChange);
+  notesRef.current = notes;
+  currentNoteIdRef.current = currentNoteId;
+  onNavigateRef.current = onNavigate;
+  onCreateLinkRef.current = onCreateLink;
+  onEditorScrollRef.current = onEditorScroll;
+  onCompositionChangeRef.current = onCompositionChange;
+  const hasNotes = notes !== undefined;
+
   // Ctrl/Cmd+click handling: wiki links navigate (or create); external
   // markdown links and bare URLs open in the system browser. A plain click
   // enters edit mode so the user can modify the link without being pulled away.
@@ -2491,6 +2529,7 @@ export function MarkdownEditor({
         if (pos == null) return false;
 
         // Wiki link [[target]] / [[target|alias]].
+        const notes = notesRef.current;
         if (notes) {
           const text = view.state.doc.toString();
           const re = /\[\[([^\]\n]+)\]\]/g;
@@ -2502,8 +2541,8 @@ export function MarkdownEditor({
             if (pos >= m.index && pos < m.index + m[0].length) {
               event.preventDefault();
               const { id, title } = resolveTarget(m[1], notes);
-              if (id) onNavigate?.(id);
-              else onCreateLink?.(title);
+              if (id) onNavigateRef.current?.(id);
+              else onCreateLinkRef.current?.(title);
               return true;
             }
           }
@@ -2553,7 +2592,7 @@ export function MarkdownEditor({
         return false;
       },
     });
-  }, [notes, onNavigate, onCreateLink]);
+  }, []);
 
   const imageOptions = useMemo<ResolveImageOptions>(() => ({ attachmentsDir }), [attachmentsDir]);
 
@@ -2696,15 +2735,30 @@ export function MarkdownEditor({
       }),
       crosshairCursor(),
       ...(lineWrap ? [EditorView.lineWrapping] : []),
-      EditorView.domEventHandlers({ scroll: () => onEditorScroll?.() }),
+      EditorView.domEventHandlers({
+        scroll: () => onEditorScrollRef.current?.(),
+        compositionstart: () => {
+          onCompositionChangeRef.current?.(true);
+          return false;
+        },
+        compositionend: () => {
+          onCompositionChangeRef.current?.(false);
+          return false;
+        },
+      }),
       imageOptionsFacet.of(imageOptions),
       linkClick,
     ];
-    if (notes) list.push(wikiAutocomplete(notes, currentNoteId ?? ''));
+    if (hasNotes) {
+      list.push(wikiAutocomplete(
+        () => notesRef.current ?? [],
+        () => currentNoteIdRef.current ?? ''
+      ));
+    }
     if (imagePasteDropExtension) list.push(imagePasteDropExtension);
     if (extensions) list.push(...extensions);
     return list;
-  }, [notes, currentNoteId, linkClick, onEditorScroll, extensions, imageOptions, imagePasteDropExtension, livePreview, fontSizeTheme, lineWrap]);
+  }, [hasNotes, extensions, imageOptions, imagePasteDropExtension, livePreview, fontSizeTheme, lineWrap, linkClick]);
 
   return (
     <CodeMirror
@@ -2716,15 +2770,7 @@ export function MarkdownEditor({
       extensions={assembled}
       height="100%"
       style={{ height: '100%', fontSize: `${fontSize}px` }}
-      basicSetup={{
-        foldGutter: false,
-        highlightActiveLine: false,
-        // Selecting a line must not paint every identical line with the
-        // "selection match" decoration. That made copying repeated code
-        // lines look like the wrong line was selected. The find panel still
-        // highlights actual search matches independently.
-        highlightSelectionMatches: false,
-      }}
+      basicSetup={MARKDOWN_BASIC_SETUP}
       className="h-full overflow-hidden"
     />
   );

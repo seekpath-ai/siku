@@ -742,38 +742,39 @@ pub async fn spawn_auto_sync_proxy(
                                 let batch_is_empty = payload.messages.is_empty();
                                 let batch_len = payload.messages.len();
                                 if let Some(key) = &mailbox_key {
-                                    let batch_full = payload.messages.len() >= 100;
                                     let applied = crate::sync::engine::handle_mailbox_batch(
                                         &db, &app_data_dir, key, &relay, payload.messages,
                                     )
                                     .await;
+                                    let applied_ok = applied.is_ok();
                                     if let Err(e) = applied {
                                         tracing::warn!(error = %e, "auto-sync: mailbox batch failed");
                                     } else {
                                         if batch_is_empty {
                                             tracing::debug!("auto-sync: mailbox poll empty");
-                                        } else {
-                                            tracing::debug!(messages = batch_len, "auto-sync: mailbox batch applied");
-                                        }
-                                        if !batch_full {
-                                            // Last page of the initial drain: the
-                                            // synced cursor/remote_msg_ids/history
-                                            // have now been applied. Remote IM
-                                            // channels can safely poll.
+                                            // Empty batch is the relay's explicit
+                                            // "all visible messages drained" signal.
+                                            // Only now is the initial mailbox sync
+                                            // complete: a byte-capped page may be
+                                            // much smaller than max_count, but more
+                                            // pages can still remain.
                                             crate::sync::engine::set_initial_sync_ready(true);
                                             if !initial_mailbox_logged {
                                                 initial_mailbox_logged = true;
                                                 tracing::info!("auto-sync: initial mailbox sync complete");
                                             }
+                                        } else {
+                                            tracing::debug!(messages = batch_len, "auto-sync: mailbox batch applied");
                                         }
                                     }
-                                    // A large account-level archive is paged:
-                                    // poll again while the last batch was full —
-                                    // account messages may still be queued even
-                                    // when the page was filled by per-device
-                                    // messages (poll drains the device queue
-                                    // first and would otherwise hide them).
-                                    if batch_full {
+                                    // The relay pages by bytes (8MB budget), not
+                                    // only by max_count, so a non-empty batch no
+                                    // longer means "likely last page". Keep
+                                    // polling until the relay returns an empty
+                                    // batch; otherwise a small byte-capped page
+                                    // would silently leave the rest of the
+                                    // archive for the 5s periodic tick.
+                                    if !batch_is_empty && applied_ok {
                                         relay
                                             .send(crate::sync::types::RelayClientMsg::MailboxPoll {
                                                 payload: crate::sync::types::MailboxPollPayload {
@@ -1060,6 +1061,72 @@ pub async fn get_sync_outbox_count(app_state: State<'_, AppState>) -> Result<i64
         .fetch_one(&app_state.db)
         .await
         .map_err(|e| format!("db error: {e}"))
+}
+
+/// One queued changeset batch, for the "查看待投递" dialog.
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct SyncOutboxEntry {
+    pub id: String,
+    /// Empty = the account-level archive (shared by every device).
+    pub to_device_id: String,
+    pub kind: String,
+    /// JSON: { rows: number, tables: { <table>: <count> } }. Older rows queued
+    /// before this metadata existed have `None`.
+    pub summary: Option<String>,
+    pub created_at: String,
+    pub retry_count: i64,
+    pub last_error: Option<String>,
+    pub last_attempt_at: Option<String>,
+}
+
+/// List queued outbox batches with their enqueue-time summary and last
+/// delivery error. The payload itself stays encrypted; this is diagnostics
+/// only (table names + row counts, never values).
+#[tauri::command]
+pub async fn list_sync_outbox(
+    app_state: State<'_, AppState>,
+) -> Result<Vec<SyncOutboxEntry>, String> {
+    let rows: Vec<(
+        String,
+        String,
+        String,
+        Option<String>,
+        String,
+        i64,
+        Option<String>,
+        Option<String>,
+    )> = sqlx::query_as(
+        "SELECT id, to_device_id, COALESCE(kind, 'changeset'), summary, created_at, \
+                COALESCE(retry_count, 0), last_error, last_attempt_at \
+         FROM sync_outbox ORDER BY created_at ASC LIMIT 200",
+    )
+    .fetch_all(&app_state.db)
+    .await
+    .map_err(|e| format!("db error: {e}"))?;
+    Ok(rows
+        .into_iter()
+        .map(
+            |(
+                id,
+                to_device_id,
+                kind,
+                summary,
+                created_at,
+                retry_count,
+                last_error,
+                last_attempt_at,
+            )| SyncOutboxEntry {
+                id,
+                to_device_id,
+                kind,
+                summary,
+                created_at,
+                retry_count,
+                last_error,
+                last_attempt_at,
+            },
+        )
+        .collect())
 }
 
 /// Trigger a one-shot sync for `kind` ("lan" / "cloud" / None = most recent

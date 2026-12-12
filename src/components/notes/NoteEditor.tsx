@@ -1,9 +1,7 @@
-import { useEffect, useMemo, useRef, useState, useCallback, useDeferredValue } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, useCallback, useDeferredValue } from 'react';
 import { useDialog } from '@/hooks/useDialog';
 import {
   Check,
-  Loader2,
-  CircleAlert,
   BookOpen,
   Pen,
   MoreVertical,
@@ -41,7 +39,8 @@ import { escapePw } from '@/lib/passwordToken';
 import { scanHeadings, mapHeadingsToEls, type HeadingItem } from '@/lib/headings';
 import { readClipboardShot, shotStamp, base64ToBytes } from '@/lib/clipboardImage';
 import katexCss from 'katex/dist/katex.min.css?raw';
-import { saveTextFile, fileBrowserRevealInSystem, noteVersionRestore, vaultAttachmentsDir, saveAttachmentBytes, noteExportBundle, noteExportImageDataUrl } from '@/lib/tauri';
+import { saveTextFile, fileBrowserRevealInSystem, noteVersionRestore, vaultAttachmentsDir, saveAttachmentBytes, noteExportBundle, noteExportImageDataUrl, noteRecoveryGet, noteRecoveryPut, noteRecoveryClear, type NoteRecovery } from '@/lib/tauri';
+import { isoToDisplayFull } from '@/lib/time';
 import { EditorView } from '@codemirror/view';
 import { MarkdownEditor, getTableMenuContext, applyTableMenuAction, toggleInlineMark, applyLineBlock, insertBlockTemplate, insertWikiLink, insertExternalLink, type TableMenuContext, type TableMenuActionId, type LineBlockAction, type BlockTemplate } from '@/components/editor/MarkdownEditor';
 import type { Note, NoteVersion } from '@/lib/types';
@@ -67,16 +66,46 @@ interface Props {
   onVersionRestored?: () => void;
 }
 
-type SaveStatus = 'saved' | 'saving' | 'unsaved';
 type ViewMode = NoteViewMode;
 
-const SAVE_DEBOUNCE_MS = 800;
+const SAVE_DEBOUNCE_MS = 1500;
+/** Upper bound between saves while the user keeps typing without pausing. */
+const SAVE_MAX_INTERVAL_MS = 5000;
+/** Local crash-recovery draft (device-local, never synced). */
+const RECOVERY_DEBOUNCE_MS = 1200;
 
 // ── Component ──────────────────────────────────────────────────────────
 
+/** Map the current window selection to UTF-16 offsets inside an element.
+ *  Used when the title is selected while it is still the read-only `<h1>`:
+ *  the selection must follow into the `<input>` that replaces it, otherwise
+ *  typing/paste starts from a collapsed caret. Only non-empty selections are
+ *  transferred — a plain click keeps the normal caret behaviour. */
+function selectionOffsetsWithin(el: HTMLElement | null): { start: number; end: number } | null {
+  if (!el) return null;
+  const selection = window.getSelection();
+  if (!selection || selection.rangeCount === 0 || selection.isCollapsed) return null;
+  const range = selection.getRangeAt(0);
+  if (!el.contains(range.startContainer) || !el.contains(range.endContainer)) return null;
+  const before = range.cloneRange();
+  before.selectNodeContents(el);
+  before.setEnd(range.startContainer, range.startOffset);
+  const start = before.toString().length;
+  const end = start + range.toString().length;
+  if (end <= start) return null;
+  return { start, end };
+}
+
 export function NoteEditor({ note, notes, onUpdate, onUpdateAliases, onNavigate, onCreateLink, backlinkCount = 0, backlinks, onDelete, onToggleFavorite, onConvertMention, onVersionRestored }: Props) {
   const [content, setContent] = useState(note.content);
-  const [saveStatus, setSaveStatus] = useState<SaveStatus>('saved');
+  /** Only set on an actual failed write; normal autosaves stay silent. */
+  const [saveFailed, setSaveFailed] = useState(false);
+  /** Bumped to re-run the autosave scheduler (retry after failure, etc.). */
+  const [saveTick, setSaveTick] = useState(0);
+  /** Bumped when IME composition ends, so a deferred save can be scheduled. */
+  const [compositionEpoch, setCompositionEpoch] = useState(0);
+  /** Local crash-recovery draft newer than the saved note, if any. */
+  const [recovery, setRecovery] = useState<NoteRecovery | null>(null);
   const [cursorPos, setCursorPos] = useState(0);
   const [aliasInput, setAliasInput] = useState('');
   const [editingTitle, setEditingTitle] = useState(false);
@@ -151,6 +180,13 @@ export function NoteEditor({ note, notes, onUpdate, onUpdateAliases, onNavigate,
 
   const saveVersionRef = useRef(0);
   const savedVersionRef = useRef(0);
+  const saveInFlightRef = useRef(false);
+  /** A draft loaded from a previous crash; must not be cleared by a save the
+   *  user made before deciding whether to restore it. */
+  const recoveryRef = useRef<NoteRecovery | null>(null);
+  const maxSaveTimerRef = useRef<number | null>(null);
+  const retrySaveTimerRef = useRef<number | null>(null);
+  const composingRef = useRef(false);
   const cursorPosRef = useRef(0);
   const onUpdateRef = useRef(onUpdate);
   // Latest content / note id / title for flush-on-switch and per-note state
@@ -159,11 +195,47 @@ export function NoteEditor({ note, notes, onUpdate, onUpdateAliases, onNavigate,
   const contentRef = useRef(note.content);
   const noteIdRef = useRef(note.id);
   const titleRef = useRef(note.title);
+  const titleInputRef = useRef<HTMLInputElement | null>(null);
+  const titleHeadingRef = useRef<HTMLHeadingElement | null>(null);
+  const titleSelectionRef = useRef<{ start: number; end: number } | null>(null);
+  const titleComposingRef = useRef(false);
 
   useEffect(() => {
     noteIdRef.current = note.id;
     titleRef.current = note.title;
   }, [note.id, note.title]);
+
+  // The title input lives outside CodeMirror, but autosave still re-renders
+  // this component every few seconds. Some WebView re-renders drop the input's
+  // text selection (the user then typed the new name on top of the old one).
+  // Remember the selection and restore it after every render while editing.
+  useLayoutEffect(() => {
+    if (!editingTitle) {
+      titleSelectionRef.current = null;
+      return;
+    }
+    const el = titleInputRef.current;
+    if (!el) return;
+    // Restoring a range during IME composition breaks the candidate window.
+    if (titleComposingRef.current) return;
+    const sel = titleSelectionRef.current;
+    if (!sel) {
+      // Record whatever selection the browser created on focus (caret or, if
+      // the WebView selected the title, the full range) — do not force a
+      // selection of our own.
+      if (document.activeElement === el) {
+        titleSelectionRef.current = {
+          start: el.selectionStart ?? 0,
+          end: el.selectionEnd ?? 0,
+        };
+      }
+      return;
+    }
+    if (document.activeElement !== el) return;
+    if (el.selectionStart !== sel.start || el.selectionEnd !== sel.end) {
+      el.setSelectionRange(sel.start, sel.end);
+    }
+  });
 
   useEffect(() => {
     onUpdateRef.current = onUpdate;
@@ -173,6 +245,14 @@ export function NoteEditor({ note, notes, onUpdate, onUpdateAliases, onNavigate,
     setContent(value);
     contentRef.current = value;
     saveVersionRef.current += 1;
+  }, []);
+
+  const handleCompositionChange = useCallback((composing: boolean) => {
+    composingRef.current = composing;
+    // Composition updates are normal doc changes; only schedule the save once
+    // the candidate window closes, so we never write half-composed text or
+    // reconfigure CodeMirror mid-composition.
+    if (!composing) setCompositionEpoch((n) => n + 1);
   }, []);
 
   // Reset local state when the active note changes
@@ -185,7 +265,8 @@ export function NoteEditor({ note, notes, onUpdate, onUpdateAliases, onNavigate,
     contentRef.current = note.content;
     setTitleInput(note.title);
     setEditingTitle(false);
-    setSaveStatus('saved');
+    setSaveFailed(false);
+    composingRef.current = false;
     saveVersionRef.current = 0;
     savedVersionRef.current = 0;
     // Wait a frame so CodeMirror has swapped in the new document.
@@ -197,11 +278,25 @@ export function NoteEditor({ note, notes, onUpdate, onUpdateAliases, onNavigate,
       if (pos > 0) view.dispatch({ selection: { anchor: pos } });
     });
     return () => {
+      if (maxSaveTimerRef.current != null) {
+        window.clearTimeout(maxSaveTimerRef.current);
+        maxSaveTimerRef.current = null;
+      }
+      if (retrySaveTimerRef.current != null) {
+        window.clearTimeout(retrySaveTimerRef.current);
+        retrySaveTimerRef.current = null;
+      }
       // Flush pending edits before switching notes / unmounting: the debounced
       // autosave below is cancelled on teardown and would otherwise drop the
-      // last <800ms of typing.
+      // last edit. The local draft covers the async race if the app dies.
       if (saveVersionRef.current !== savedVersionRef.current) {
-        onUpdateRef.current(noteIdRef.current, titleRef.current, contentRef.current)
+        const flushId = noteIdRef.current;
+        const flushTitle = titleRef.current;
+        const flushContent = contentRef.current;
+        if (!recoveryRef.current) {
+          void noteRecoveryPut(flushId, flushTitle, flushContent).catch(() => {});
+        }
+        onUpdateRef.current(flushId, flushTitle, flushContent)
           .catch((err) => console.error('flush on note switch:', err));
       }
     };
@@ -245,35 +340,197 @@ export function NoteEditor({ note, notes, onUpdate, onUpdateAliases, onNavigate,
     const t = titleInput.trim();
     if (t && t !== note.title) {
       titleRef.current = t; // keep the autosave / flush-on-switch title up to date
-      onUpdate(note.id, t, contentRef.current).catch((err) => console.error('笔记重命名失败:', err));
+      onUpdate(note.id, t, contentRef.current)
+        .catch((err) => console.error('笔记重命名失败:', err));
     } else {
       setTitleInput(note.title);
     }
   }, [titleInput, note.title, note.id, onUpdate]);
 
-  // Auto-save with debounce (the title row acts as the file name). The title
-  // comes from titleRef, not the note prop: the prop only refreshes after the
-  // parent reloads, so a rename followed within 800ms by more typing would
-  // otherwise write the stale title back over the new one.
+  // Save scheduling:
+  // - 1.5s debounce after the last edit (normal case)
+  // - a 5s max interval while the user types continuously
+  // - flush on blur / window hidden / note switch (below)
+  // - never while IME composition is active
+  // The UI deliberately stays quiet: no spinner per save, and a save response
+  // must never rebuild the editor's CodeMirror extensions.
+  const performSave = useCallback(async () => {
+    if (composingRef.current) return;
+    if (saveVersionRef.current === savedVersionRef.current) return;
+    if (saveInFlightRef.current) return;
+    saveInFlightRef.current = true;
+    if (maxSaveTimerRef.current != null) {
+      window.clearTimeout(maxSaveTimerRef.current);
+      maxSaveTimerRef.current = null;
+    }
+    if (retrySaveTimerRef.current != null) {
+      window.clearTimeout(retrySaveTimerRef.current);
+      retrySaveTimerRef.current = null;
+    }
+    // Snapshot the version before the request: content typed while the IPC is
+    // in flight leaves the editor dirty and schedules the next save.
+    const version = saveVersionRef.current;
+    const savedNoteId = note.id;
+    const savedTitle = titleRef.current;
+    const savedContent = contentRef.current;
+    let failed = false;
+    try {
+      await onUpdateRef.current(savedNoteId, savedTitle, savedContent);
+      if (noteIdRef.current !== savedNoteId) {
+        // The tab switched while the old note's save was in flight. The write
+        // itself is valid; just never let its version bookkeeping leak into
+        // the newly opened note.
+        return;
+      }
+      savedVersionRef.current = version;
+      const stillDirty = saveVersionRef.current !== savedVersionRef.current;
+      setSaveFailed(false);
+      if (stillDirty) {
+        setSaveTick((n) => n + 1);
+      } else if (!recoveryRef.current) {
+        // Only clear the local draft when there is no pending crash draft the
+        // user has not decided on yet.
+        void noteRecoveryClear(savedNoteId).catch(() => {});
+      }
+    } catch (err) {
+      console.error('autosave:', err);
+      if (noteIdRef.current !== savedNoteId) {
+        void noteRecoveryPut(savedNoteId, savedTitle, savedContent).catch(() => {});
+        return;
+      }
+      failed = true;
+      setSaveFailed(true);
+      // Keep a device-local draft so a crash/offline session cannot lose the
+      // edit; retry once after the max interval.
+      void noteRecoveryPut(savedNoteId, savedTitle, savedContent).catch(() => {});
+      if (retrySaveTimerRef.current == null) {
+        retrySaveTimerRef.current = window.setTimeout(() => {
+          retrySaveTimerRef.current = null;
+          setSaveTick((n) => n + 1);
+        }, SAVE_MAX_INTERVAL_MS);
+      }
+    } finally {
+      saveInFlightRef.current = false;
+      // On failure the 5s retry timer below owns the next attempt; on success
+      // or a cross-note completion, schedule immediately if still dirty.
+      if (!failed && !composingRef.current && saveVersionRef.current !== savedVersionRef.current) {
+        setSaveTick((n) => n + 1);
+      }
+    }
+  }, [note.id]);
+
+  useEffect(() => {
+    if (saveVersionRef.current === savedVersionRef.current) {
+      if (maxSaveTimerRef.current != null) {
+        window.clearTimeout(maxSaveTimerRef.current);
+        maxSaveTimerRef.current = null;
+      }
+      return;
+    }
+    if (composingRef.current) return;
+    if (saveInFlightRef.current) return;
+    const debounce = window.setTimeout(() => {
+      void performSave();
+    }, SAVE_DEBOUNCE_MS);
+    if (maxSaveTimerRef.current == null) {
+      maxSaveTimerRef.current = window.setTimeout(() => {
+        maxSaveTimerRef.current = null;
+        void performSave();
+      }, SAVE_MAX_INTERVAL_MS);
+    }
+    return () => window.clearTimeout(debounce);
+  }, [content, note.id, compositionEpoch, saveTick, performSave]);
+
+  // Device-local crash-recovery draft (not synced). Written while dirty; a
+  // successful autosave deletes it.
   useEffect(() => {
     if (saveVersionRef.current === savedVersionRef.current) return;
+    if (composingRef.current) return;
+    // Do not overwrite a draft from a previous crash until the user decides
+    // whether to restore or discard it.
+    if (recoveryRef.current) return;
+    const timer = window.setTimeout(() => {
+      // The save may have completed (or composition resumed) while the timer
+      // was pending.
+      if (saveVersionRef.current === savedVersionRef.current) return;
+      if (composingRef.current) return;
+      void noteRecoveryPut(note.id, titleRef.current, contentRef.current).catch(() => {});
+    }, RECOVERY_DEBOUNCE_MS);
+    return () => window.clearTimeout(timer);
+  }, [content, note.id, compositionEpoch]);
 
-    setSaveStatus('unsaved');
-    const timer = setTimeout(async () => {
-      setSaveStatus('saving');
-      const version = saveVersionRef.current;
-      try {
-        await onUpdateRef.current(note.id, titleRef.current, content);
-        savedVersionRef.current = version;
-        setSaveStatus(saveVersionRef.current === version ? 'saved' : 'unsaved');
-      } catch (err) {
-        console.error('autosave:', err);
-        setSaveStatus('unsaved');
-      }
-    }, SAVE_DEBOUNCE_MS);
+  // Offer a draft left by a crash or a failed/offline save. A draft older than
+  // the saved note (e.g. another device won the merge) is discarded silently.
+  useEffect(() => {
+    let active = true;
+    recoveryRef.current = null;
+    setRecovery(null);
+    noteRecoveryGet(note.id)
+      .then((draft) => {
+        if (!active || !draft) return;
+        if (draft.content === note.content) {
+          void noteRecoveryClear(note.id).catch(() => {});
+          return;
+        }
+        const draftAt = Date.parse(draft.saved_at);
+        const noteAt = Date.parse(note.updated_at);
+        if (!Number.isNaN(draftAt) && !Number.isNaN(noteAt) && draftAt < noteAt) {
+          void noteRecoveryClear(note.id).catch(() => {});
+          return;
+        }
+        recoveryRef.current = draft;
+        setRecovery(draft);
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+    // Only on note switch: autosave updates note.content/updated_at and must
+    // not re-prompt for a draft the user is already editing.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [note.id]);
 
-    return () => clearTimeout(timer);
-  }, [content, note.id]);
+  // Flush when the window loses focus or is hidden. Async IPC cannot be
+  // guaranteed in beforeunload, but it gives the common case a chance; the
+  // local recovery draft covers the rest.
+  useEffect(() => {
+    const flush = () => {
+      if (composingRef.current) return;
+      void performSave();
+    };
+    const onVisibility = () => {
+      if (document.hidden) flush();
+    };
+    window.addEventListener('blur', flush);
+    window.addEventListener('beforeunload', flush);
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => {
+      window.removeEventListener('blur', flush);
+      window.removeEventListener('beforeunload', flush);
+      document.removeEventListener('visibilitychange', onVisibility);
+    };
+  }, [performSave]);
+
+  const restoreRecovery = useCallback(() => {
+    if (!recovery) return;
+    setContent(recovery.content);
+    contentRef.current = recovery.content;
+    if (recovery.title) {
+      setTitleInput(recovery.title);
+      titleRef.current = recovery.title;
+    }
+    saveVersionRef.current += 1;
+    recoveryRef.current = null;
+    setRecovery(null);
+    setSaveTick((n) => n + 1);
+  }, [recovery]);
+
+  const discardRecovery = useCallback(() => {
+    if (!recovery) return;
+    void noteRecoveryClear(recovery.note_id).catch(() => {});
+    recoveryRef.current = null;
+    setRecovery(null);
+  }, [recovery]);
 
   const addAlias = useCallback(() => {
     const v = aliasInput.trim();
@@ -808,11 +1065,11 @@ th{background:#f9fafb}.prose{max-width:none}${katexCss}
     ];
   };
 
-  const saveIndicator = {
-    saved: { icon: Check, text: '已保存', class: 'text-accent' },
-    saving: { icon: Loader2, text: '保存中', class: 'text-primary animate-spin' },
-    unsaved: { icon: CircleAlert, text: '未保存', class: 'text-yellow-400' },
-  }[saveStatus];
+  // Obsidian-style quiet status: normal autosaves do not flip a label; only an
+  // actual failed write is surfaced. The dot and text are static otherwise.
+  const saveIndicator = saveFailed
+    ? { dot: 'bg-red-400', text: '保存失败', title: '保存失败，草稿已保存在本机；恢复连接后会自动重试' }
+    : { dot: 'bg-accent/60', text: '自动保存', title: '更改会自动保存到本地' };
 
   const editorEl = (
     <div
@@ -850,6 +1107,7 @@ th{background:#f9fafb}.prose{max-width:none}${katexCss}
       livePreview={mode !== 'source'}
       editorRef={handleEditorRef}
       onEditorScroll={handleEditorScroll}
+      onCompositionChange={handleCompositionChange}
       extensions={editorExtensions}
       vaultId={note.vault_id}
       attachmentsDir={attachmentsDir}
@@ -1109,9 +1367,64 @@ th{background:#f9fafb}.prose{max-width:none}${katexCss}
       <div className="px-6 pb-1 shrink-0">
         {editingTitle && !lockedView ? (
           <input
+            ref={titleInputRef}
             autoFocus
             value={titleInput}
-            onChange={(e) => setTitleInput(e.target.value)}
+            onFocus={(e) => {
+              const sel = titleSelectionRef.current;
+              if (!sel || titleComposingRef.current) return;
+              const el = e.currentTarget;
+              const start = Math.max(0, Math.min(sel.start, el.value.length));
+              const end = Math.max(0, Math.min(sel.end, el.value.length));
+              if (start !== end) el.setSelectionRange(start, end);
+            }}
+            onChange={(e) => {
+              setTitleInput(e.target.value);
+              const el = e.currentTarget;
+              titleSelectionRef.current = {
+                start: el.selectionStart ?? 0,
+                end: el.selectionEnd ?? 0,
+              };
+            }}
+            onSelect={(e) => {
+              const el = e.currentTarget;
+              titleSelectionRef.current = {
+                start: el.selectionStart ?? 0,
+                end: el.selectionEnd ?? 0,
+              };
+            }}
+            onMouseUp={(e) => {
+              const el = e.currentTarget;
+              titleSelectionRef.current = {
+                start: el.selectionStart ?? 0,
+                end: el.selectionEnd ?? 0,
+              };
+            }}
+            onKeyUp={(e) => {
+              const el = e.currentTarget;
+              titleSelectionRef.current = {
+                start: el.selectionStart ?? 0,
+                end: el.selectionEnd ?? 0,
+              };
+            }}
+            onCompositionStart={() => {
+              titleComposingRef.current = true;
+            }}
+            onCompositionEnd={(e) => {
+              titleComposingRef.current = false;
+              const el = e.currentTarget;
+              titleSelectionRef.current = {
+                start: el.selectionStart ?? 0,
+                end: el.selectionEnd ?? 0,
+              };
+            }}
+            onClick={(e) => {
+              const el = e.currentTarget;
+              titleSelectionRef.current = {
+                start: el.selectionStart ?? 0,
+                end: el.selectionEnd ?? 0,
+              };
+            }}
             onBlur={commitRename}
             onKeyDown={(e) => {
               if (e.key === 'Enter') {
@@ -1127,13 +1440,25 @@ th{background:#f9fafb}.prose{max-width:none}${katexCss}
           />
         ) : (
           <h1
+            ref={titleHeadingRef}
             className={`text-center text-2xl font-bold text-text-primary truncate transition-colors ${
               lockedView ? '' : 'cursor-text hover:text-accent'
             }`}
             title={lockedView ? undefined : '单击重命名'}
             onClick={() => {
               if (lockedView) return;
+              // If the user dragged/selected the title while it was still the
+              // read-only h1, carry that exact range into the input that
+              // replaces it. A plain click (collapsed selection) stays a
+              // plain click; we never force select-all.
+              const selected = note.title ? selectionOffsetsWithin(titleHeadingRef.current) : null;
               setTitleInput(note.title);
+              titleSelectionRef.current = selected
+                ? {
+                    start: Math.min(selected.start, note.title.length),
+                    end: Math.min(selected.end, note.title.length),
+                  }
+                : null;
               setEditingTitle(true);
             }}
           >
@@ -1181,6 +1506,26 @@ th{background:#f9fafb}.prose{max-width:none}${katexCss}
         </div>
       )}
 
+      {!lockedView && recovery && (
+        <div className="flex shrink-0 items-center gap-2 border-b border-amber-400/20 bg-amber-400/5 px-4 py-1.5 text-[11px]">
+          <span className="text-amber-300">
+            发现 {isoToDisplayFull(recovery.saved_at)} 的未保存草稿
+          </span>
+          <button
+            onClick={restoreRecovery}
+            className="rounded border border-amber-400/40 px-2 py-0.5 text-amber-300 hover:bg-amber-400/10 transition-colors"
+          >
+            恢复
+          </button>
+          <button
+            onClick={discardRecovery}
+            className="rounded border border-surface-hover px-2 py-0.5 text-text-secondary hover:bg-surface-hover transition-colors"
+          >
+            丢弃
+          </button>
+        </div>
+      )}
+
       {/* Editor / Reading / Split / Backlinks views (+ outline panel) — a
           locked note replaces the whole region with the unlock cover. */}
       {lockedView ? (
@@ -1223,8 +1568,11 @@ th{background:#f9fafb}.prose{max-width:none}${katexCss}
         </div>
       ) : (
       <div className="flex items-center justify-between px-4 py-1.5 border-t border-surface-hover text-[11px] text-text-secondary/70 gap-4 shrink-0">
-        <div className={`flex items-center gap-1 ${saveIndicator.class}`}>
-          <saveIndicator.icon size={12} />
+        <div
+          className={`flex min-w-[72px] items-center gap-1.5 ${saveFailed ? 'text-red-400' : 'text-text-secondary/50'}`}
+          title={saveIndicator.title}
+        >
+          <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${saveIndicator.dot}`} />
           <span>{saveIndicator.text}</span>
         </div>
         <div className="flex items-center gap-4">

@@ -1,4 +1,5 @@
 pub mod account;
+pub mod api_error;
 pub mod agent;
 pub mod ai_classify;
 pub mod ai_table;

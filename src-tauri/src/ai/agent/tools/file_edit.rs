@@ -56,6 +56,9 @@ impl Tool for FileEditTool {
         let replace_all = args["replace_all"].as_bool().unwrap_or(false);
         let wd = working_dir_from_args(&args);
 
+        if old_string.is_empty() {
+            return Err("old_string must not be empty".to_string());
+        }
         if old_string == new_string {
             return Err("old_string and new_string must differ".to_string());
         }
@@ -142,6 +145,18 @@ mod tests {
             .filter(|n| n.contains("siku-"))
             .collect();
         assert!(leftovers.is_empty(), "{leftovers:?}");
+    }
+
+    #[tokio::test]
+    async fn rejects_empty_old_string() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("f.txt"), "abc").unwrap();
+        let err = FileEditTool::new()
+            .execute(args(dir.path(), "", "x"))
+            .await
+            .unwrap_err();
+        assert!(err.contains("must not be empty"), "{err}");
+        assert_eq!(std::fs::read_to_string(dir.path().join("f.txt")).unwrap(), "abc");
     }
 
     /// An edit makes the file's content known, so a following whole-file

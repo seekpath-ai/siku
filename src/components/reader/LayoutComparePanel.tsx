@@ -1,11 +1,13 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Languages, Loader2, RefreshCw, Sparkles, ListTree, X, Layers } from 'lucide-react';
 import { convertFileSrc } from '@tauri-apps/api/core';
 import { WikiMarkdown } from '@/components/notes/WikiMarkdown';
 import type { PaperLayout, PaperLayoutBlock } from '@/lib/tauri';
 import type { CompareDisplayMode } from '@/components/reader/ComparePanel';
+import { paperGetLayoutSource } from '@/lib/tauri';
 
 interface Props {
+  paperId?: string;
   layout: PaperLayout | null;
   generating: boolean;
   loading?: boolean;
@@ -38,13 +40,16 @@ interface Props {
   regionTargetId?: string | null;
   onUpdateBlock?: (page: number, block: PaperLayoutBlock, patch: { markdown?: string; source_text?: string; parts?: [number, number, number, number][]; bbox?: [number, number, number, number] }) => Promise<void>;
   onSaveBlockImage?: (page: number, block: PaperLayoutBlock, bytes: number[], ext: string) => Promise<void>;
-  onStartRegion?: (page: number, block: PaperLayoutBlock) => void;
+  onStartRegion?: (page: number, block: PaperLayoutBlock, partIndex?: number) => void;
   selectedBlockIds?: string[];
   onToggleBlockSelection?: (blockId: string) => void;
   onMergeSelected?: () => void;
   onClearSelection?: () => void;
   onUnmergeBlock?: (block: PaperLayoutBlock) => void;
   onSplitFlow?: (block: PaperLayoutBlock) => void;
+  onSplitBlock?: (page: number, block: PaperLayoutBlock, splitBeforeSourceId: string) => Promise<void> | void;
+  onPreviewLine?: (page: number, bbox: [number, number, number, number] | null) => void;
+  onUndoSplit?: (page: number, block: PaperLayoutBlock) => Promise<void> | void;
   onReprocessIndex?: () => void;
 }
 
@@ -84,7 +89,18 @@ function translatedMarkdown(block: PaperLayoutBlock, text: string): string {
   }
 }
 
+/** Right-side position for the floating split dialog. Compute it before the
+ * dialog mounts so the first paint is already in place (otherwise the dialog
+ * paints at its 80,80 default for one frame, then jumps to the right). */
+function splitDialogPosition() {
+  return {
+    x: Math.max(8, Math.min(window.innerWidth - 460, window.innerWidth - 440 - 16)),
+    y: Math.max(8, Math.min(window.innerHeight - 420, 96)),
+  };
+}
+
 export function LayoutComparePanel({
+  paperId,
   layout,
   generating,
   loading,
@@ -124,6 +140,9 @@ export function LayoutComparePanel({
   onClearSelection,
   onUnmergeBlock,
   onSplitFlow,
+  onSplitBlock,
+  onPreviewLine,
+  onUndoSplit,
   onReprocessIndex,
 }: Props) {
   const containerRef = useRef<HTMLDivElement>(null);
@@ -131,6 +150,48 @@ export function LayoutComparePanel({
   const [draft, setDraft] = useState('');
   const [savingEdit, setSavingEdit] = useState(false);
   const [activeHeading, setActiveHeading] = useState<string | null>(null);
+  const [splitTarget, setSplitTarget] = useState<{ page: number; block: PaperLayoutBlock } | null>(null);
+  const [splitSourceId, setSplitSourceId] = useState('');
+  const [lineText, setLineText] = useState<Map<string, string>>(new Map());
+  const [lineBox, setLineBox] = useState<Map<string, [number, number, number, number]>>(new Map());
+  const [splitPos, setSplitPos] = useState(splitDialogPosition);
+  const splitDrag = useRef<{ dx: number; dy: number } | null>(null);
+
+  useEffect(() => {
+    if (!splitTarget || !paperId) { setLineText(new Map()); return; }
+    let cancelled = false;
+    void paperGetLayoutSource(paperId).then((pages) => {
+      if (cancelled) return;
+      const pg = pages.find((p) => p.page === splitTarget.page);
+      const map = new Map<string, string>();
+      const boxes = new Map<string, [number, number, number, number]>();
+      pg?.lines.forEach((line, index) => {
+        const id = `p${splitTarget.page}-l${index + 1}`;
+        map.set(id, line.text);
+        boxes.set(id, line.bbox);
+      });
+      setLineText(map);
+      setLineBox(boxes);
+    }).catch(() => { if (!cancelled) setLineText(new Map()); });
+    return () => { cancelled = true; };
+  }, [paperId, splitTarget]);
+
+  useEffect(() => {
+    if (!splitTarget || !splitSourceId || !onPreviewLine) return;
+    onPreviewLine(splitTarget.page, lineBox.get(splitSourceId) ?? null);
+  }, [lineBox, onPreviewLine, splitSourceId, splitTarget]);
+
+  const closeSplit = useCallback(() => {
+    setSplitTarget(null);
+    onPreviewLine?.(0, null);
+  }, [onPreviewLine]);
+
+  useEffect(() => {
+    if (!splitTarget) return;
+    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') closeSplit(); };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [closeSplit, splitTarget]);
 
   const headings = useMemo(() => {
     if (!layout) return [] as { id: string; label: string; level: number; page: number }[];
@@ -558,10 +619,34 @@ export function LayoutComparePanel({
                         拆分语义段
                       </button>
                     )}
+                    {!block.merged_from?.length && onSplitBlock && block.source_ids.length > 1
+                      && !['figure', 'table', 'formula'].includes(block.type) && (
+                      <button
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setSplitPos(splitDialogPosition());
+                          setSplitTarget({ page: page.page, block });
+                          setSplitSourceId(block.source_ids[1] ?? '');
+                        }}
+                        className="rounded border border-surface-hover bg-surface/95 px-1.5 py-0.5 text-[10px] text-text-secondary shadow-sm hover:text-amber-400"
+                        title="在 source line 边界把该块拆成两个 block"
+                      >
+                        拆分块
+                      </button>
+                    )}
+                    {block.split_group_id && onUndoSplit && (
+                      <button
+                        onClick={(e) => { e.stopPropagation(); void onUndoSplit(page.page, block); }}
+                        className="rounded border border-surface-hover bg-surface/95 px-1.5 py-0.5 text-[10px] text-text-secondary shadow-sm hover:text-amber-400"
+                        title="把同一 split_group 的两个块恢复为一个"
+                      >
+                        撤销拆分
+                      </button>
+                    )}
                     <button
                       onClick={(e) => { e.stopPropagation(); onStartRegion?.(page.page, block); }}
                       className="rounded border border-surface-hover bg-surface/95 px-1.5 py-0.5 text-[10px] text-text-secondary shadow-sm hover:text-primary"
-                      title="在 PDF 中重新框选区域"
+                      title="在 PDF 中选择该块文字，按栏自动重算区域"
                     >
                       区域
                     </button>
@@ -684,6 +769,106 @@ export function LayoutComparePanel({
         </div>
       )}
       {error && <div className="mt-3 text-[11px] text-red-400">{error}</div>}
+      {splitTarget && (
+        <div
+          style={{ position: 'fixed', left: splitPos.x, top: splitPos.y, zIndex: 200 }}
+          className="w-[440px] max-w-[calc(100vw-16px)] rounded-lg border border-surface-hover bg-background p-4 shadow-2xl"
+        >
+            <div
+              className="mb-2 flex cursor-move items-center justify-between select-none"
+              onPointerDown={(e) => {
+                if ((e.target as HTMLElement).closest('button')) return;
+                splitDrag.current = { dx: e.clientX - splitPos.x, dy: e.clientY - splitPos.y };
+                (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
+              }}
+              onPointerMove={(e) => {
+                if (!splitDrag.current) return;
+                setSplitPos({
+                  x: Math.max(8, Math.min(window.innerWidth - 440 - 8, e.clientX - splitDrag.current.dx)),
+                  y: Math.max(8, Math.min(window.innerHeight - 120, e.clientY - splitDrag.current.dy)),
+                });
+              }}
+              onPointerUp={() => { splitDrag.current = null; }}
+            >
+              <div className="text-sm font-medium text-text-primary">拆分块</div>
+              <button
+                type="button"
+                onPointerDown={(e) => e.stopPropagation()}
+                onClick={(e) => { e.stopPropagation(); closeSplit(); }}
+                className="text-text-secondary hover:text-text-primary"
+                title="关闭"
+              ><X size={16} /></button>
+            </div>
+            <div className="mb-2 text-[10px] text-text-secondary/50">
+              <div className="truncate">
+                {splitTarget.block.type} · 第 {splitTarget.page} 页 · 第{' '}
+                {Number(splitTarget.block.id.match(/-r(\d+)$/)?.[1] ?? splitTarget.block.order)} 个块
+              </div>
+              <div className="truncate font-mono text-[9px] text-text-secondary/35">ID: {splitTarget.block.id}</div>
+            </div>
+            <div className="mb-3 max-h-64 overflow-y-auto rounded border border-surface-hover">
+              <div className="border-b border-surface-hover/40 bg-surface/60 px-2 py-1.5 text-[11px]">
+                <div className="mb-0.5 font-mono text-[9px] text-text-secondary/40">
+                  {splitTarget.block.source_ids[0]} · 块首行（不可拆分）
+                </div>
+                <div className="line-clamp-2 break-words text-text-secondary/70">
+                  {lineText.get(splitTarget.block.source_ids[0]) ?? splitTarget.block.source_ids[0]}
+                </div>
+              </div>
+              {splitTarget.block.source_ids.slice(1).map((id) => (
+                <button key={id} onClick={() => setSplitSourceId(id)}
+                  onMouseEnter={() => onPreviewLine?.(splitTarget.page, lineBox.get(id) ?? null)}
+                  title={lineText.get(id) ?? id}
+                  className={`block w-full border-b border-surface-hover/40 px-2 py-1.5 text-left text-[11px] last:border-0 ${splitSourceId === id ? 'bg-primary/15 text-primary' : 'text-text-secondary hover:bg-surface-hover'}`}>
+                  <span className="mr-2 font-mono text-[9px] text-text-secondary/40">{id}</span>
+                  <span className="line-clamp-2 break-words">{lineText.get(id) ?? id}</span>
+                </button>
+              ))}
+            </div>
+            {(() => {
+              const ids = splitTarget.block.source_ids;
+              const at = Math.max(1, ids.indexOf(splitSourceId));
+              const leftIds = ids.slice(0, at);
+              const rightIds = ids.slice(at);
+              const textOf = (list: string[]) => list.map((id) => lineText.get(id) ?? id).join(' ');
+              const boxOf = (list: string[]) => {
+                const boxes = list.map((id) => lineBox.get(id)).filter(Boolean) as [number, number, number, number][];
+                if (!boxes.length) return null;
+                return [Math.min(...boxes.map((b) => b[0])), Math.min(...boxes.map((b) => b[1])), Math.max(...boxes.map((b) => b[2])), Math.max(...boxes.map((b) => b[3]))] as [number, number, number, number];
+              };
+              if (!splitSourceId) return null;
+              return (
+                <div className="mb-3 grid auto-rows-fr grid-cols-2 items-stretch gap-2">
+                  {[['前半', leftIds], ['后半', rightIds]].map(([label, list]) => {
+                    const bbox = boxOf(list as string[]);
+                    return (
+                      <button key={label as string} onClick={() => onPreviewLine?.(splitTarget.page, bbox)}
+                        className="flex h-40 flex-col rounded border border-surface-hover bg-surface/40 p-2 text-left text-[10px] text-text-secondary hover:border-primary/50">
+                        <div className="mb-1 shrink-0 text-[9px] text-text-secondary/40">{label} · {list.length} 行 · 点击高亮</div>
+                        <div className="min-h-0 flex-1 overflow-y-auto whitespace-pre-wrap break-words">{textOf(list as string[])}</div>
+                      </button>
+                    );
+                  })}
+                </div>
+              );
+            })()}
+            <div className="mb-3 rounded border border-surface-hover bg-surface/40 p-2 text-[10px] text-text-secondary/70">
+              选中行：{lineText.get(splitSourceId) ?? splitSourceId}
+            </div>
+            <div className="flex justify-end gap-2">
+              <button onClick={() => setSplitTarget(null)} className="rounded border border-surface-hover px-2 py-1 text-[11px] text-text-secondary">取消</button>
+              <button
+                disabled={!splitSourceId || !onSplitBlock}
+                onClick={() => {
+                  const target = splitTarget;
+                  setSplitTarget(null);
+                  if (target) void onSplitBlock?.(target.page, target.block, splitSourceId);
+                }}
+                className="rounded bg-amber-500 px-2 py-1 text-[11px] font-medium text-black disabled:opacity-40"
+              >确认拆分</button>
+            </div>
+        </div>
+      )}
       </div>
       {immersive && tocOpen && !tocPinned && headings.length > 0 && (
         <aside className="absolute inset-y-0 left-0 z-30 flex w-[240px] flex-col border-r border-surface-hover bg-background shadow-xl">

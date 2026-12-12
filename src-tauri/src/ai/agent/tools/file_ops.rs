@@ -3,6 +3,17 @@ use crate::ai::agent::tool_registry::{Tool, ToolParameter};
 use super::path::{resolve_path, working_dir_from_args};
 
 const MAX_LINES: usize = 1000;
+/// Hard cap before reading a file into memory. Larger files should be paged
+/// with `file_read`'s line window or handled by bash/other tools.
+const MAX_FILE_BYTES: u64 = 16 * 1024 * 1024;
+
+fn human_bytes(bytes: u64) -> String {
+    const KB: f64 = 1024.0;
+    let b = bytes as f64;
+    if b < KB { format!("{bytes} B") }
+    else if b < KB * KB { format!("{:.1} KB", b / KB) }
+    else { format!("{:.1} MB", b / (KB * KB)) }
+}
 
 pub struct FileReadTool;
 
@@ -59,6 +70,16 @@ impl Tool for FileReadTool {
         }
         if !resolved.is_file() {
             return Ok(format!("Not a file: {path}"));
+        }
+        let size = std::fs::metadata(&resolved)
+            .map_err(|e| format!("stat failed: {e}"))?
+            .len();
+        if size > MAX_FILE_BYTES {
+            return Err(format!(
+                "file is too large ({}; limit {}); use bash or a smaller line window via another tool",
+                human_bytes(size),
+                human_bytes(MAX_FILE_BYTES)
+            ));
         }
 
         let content = std::fs::read_to_string(&resolved).map_err(|e| format!("read failed: {e}"))?;
@@ -130,16 +151,25 @@ impl Tool for FileListTool {
     }
 
     fn parameters(&self) -> Vec<ToolParameter> {
-        vec![ToolParameter {
-            name: "path".into(),
-            param_type: "string".into(),
-            description: "Directory path (absolute, or relative to the session's write directory; default write directory)".into(),
-            required: false,
-        }]
+        vec![
+            ToolParameter {
+                name: "path".into(),
+                param_type: "string".into(),
+                description: "Directory path (absolute, or relative to the session's write directory; default write directory)".into(),
+                required: false,
+            },
+            ToolParameter {
+                name: "limit".into(),
+                param_type: "integer".into(),
+                description: "Maximum entries to return (default 200, max 1000)".into(),
+                required: false,
+            },
+        ]
     }
 
     async fn execute(&self, args: serde_json::Value) -> Result<String, String> {
         let path = args["path"].as_str().unwrap_or(".");
+        let limit = args["limit"].as_u64().unwrap_or(200).clamp(1, 1000) as usize;
         let wd = working_dir_from_args(&args);
         let resolved = resolve_path(wd.as_deref(), path)?;
 
@@ -167,7 +197,13 @@ impl Tool for FileListTool {
         if entries.is_empty() {
             Ok("Directory is empty.".to_string())
         } else {
-            Ok(format!("Contents of {}:\n{}", resolved.display(), entries.join("\n")))
+            let total = entries.len();
+            let shown = entries.iter().take(limit).cloned().collect::<Vec<_>>();
+            let mut out = format!("Contents of {}:\n{}", resolved.display(), shown.join("\n"));
+            if total > limit {
+                out.push_str(&format!("\n…({} more entries; increase limit or narrow the path)", total - limit));
+            }
+            Ok(out)
         }
     }
 }

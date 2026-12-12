@@ -1,7 +1,7 @@
 import { useState, useEffect, useCallback, useRef } from 'react';
 import {
   Loader2, RefreshCw, Download, Upload, Link2,
-  ScanLine, X, Wifi, Globe, Network, Archive, CheckCircle2, AlertCircle,
+  ScanLine, X, Wifi, Globe, Network, Archive, CheckCircle2, AlertCircle, ChevronRight,
 } from 'lucide-react';
 import {
   getDeviceId,
@@ -28,8 +28,11 @@ import {
   type SyncConfig,
 } from '@/lib/tauri';
 import { AccountSettings } from './AccountSettings';
+import { SyncOutboxDialog } from './SyncOutboxDialog';
 import { useDialog } from '@/hooks/useDialog';
 import { HintIcon } from '@/components/ui/HintIcon';
+import { ErrorNotice } from '@/components/ui/ErrorNotice';
+import { describeApiError, isBrowserOffline, parseApiError, type ApiErrorInfo } from '@/lib/syncErrors';
 
 type SyncTab = 'cloud' | 'lan' | 'offline';
 
@@ -65,6 +68,10 @@ export function SyncSettings() {
   const [configSaving, setConfigSaving] = useState(false);
   const [outboxCount, setOutboxCount] = useState(0);
   const [flushingOutbox, setFlushingOutbox] = useState(false);
+  const [outboxOpen, setOutboxOpen] = useState(false);
+  /** User-initiated action failures (立即同步 / 立即重试). Background status
+   *  failures are shown from `syncStatus.last_error` instead. */
+  const [actionError, setActionError] = useState<{ title: string; info: ApiErrorInfo } | null>(null);
 
   const { prompt, alert } = useDialog();
 
@@ -156,6 +163,8 @@ export function SyncSettings() {
 
   const handleSyncOnce = useCallback(async () => {
     setSyncing(true);
+    setActionError(null);
+    setCloudResult('');
     try {
       const msg = await syncOnce('cloud');
       setCloudResult(msg);
@@ -163,25 +172,29 @@ export function SyncSettings() {
       setSyncStatus(status);
     } catch (err) {
       console.error('Failed to sync:', err);
-      alert(`同步失败: ${err}`, { kind: 'error' });
+      setActionError({ title: '同步失败', info: parseApiError(err) });
     } finally {
       setSyncing(false);
     }
-  }, [alert]);
+  }, []);
 
-  const handleFlushOutbox = useCallback(async () => {
+  const handleFlushOutbox = useCallback(async (): Promise<ApiErrorInfo | null> => {
     setFlushingOutbox(true);
+    setActionError(null);
     try {
       await flushSyncOutbox();
       const count = await getSyncOutboxCount();
       setOutboxCount(count);
+      return null;
     } catch (err) {
       console.error('Failed to flush outbox:', err);
-      alert(`邮箱重试失败: ${err}`, { kind: 'error' });
+      const info = parseApiError(err);
+      setActionError({ title: '重试待投递批次失败', info });
+      return info;
     } finally {
       setFlushingOutbox(false);
     }
-  }, [alert]);
+  }, []);
 
   const handleToggleOptionalSync = useCallback(async () => {
     const next = {
@@ -276,6 +289,21 @@ export function SyncSettings() {
   const isCloudConnected = !!syncStatus.relay_connected;
   const isLanConnected = syncStatus.connected && syncStatus.kind === 'lan';
 
+  // 云端存储已满是独立的账号级状态（有专门的扩容引导），其余 last_error
+  // 统一走错误分类：断网用中性色、服务异常用琥珀色、需要用户处理用红色。
+  const quotaExceeded =
+    syncStatus.quota_exceeded || !!syncStatus.last_error?.includes('quota_exceeded');
+  // Quota is a cloud/account concern; the LAN tab still shows its own errors.
+  const rawSyncError = syncStatus.last_error ? parseApiError(syncStatus.last_error) : null;
+  const syncErrorInfo = quotaExceeded && tab !== 'lan' ? null : rawSyncError;
+  const syncErrorCopy = syncErrorInfo ? describeApiError(syncErrorInfo) : null;
+  const syncErrorCls =
+    syncErrorCopy?.tone === 'offline'
+      ? 'text-text-secondary'
+      : syncErrorCopy?.tone === 'warning'
+        ? 'text-amber-400'
+        : 'text-red-400';
+
   const syncStateView = (() => {
     if (syncing) {
       return {
@@ -284,18 +312,18 @@ export function SyncSettings() {
         cls: 'text-primary',
       };
     }
-    if (syncStatus.last_error?.includes('quota_exceeded')) {
+    if (quotaExceeded) {
       return {
         icon: <AlertCircle size={14} className="text-amber-400" />,
         text: '云端存储已满，新更改暂存本地，扩容后自动恢复',
         cls: 'text-amber-400',
       };
     }
-    if (syncStatus.last_error) {
+    if (syncErrorInfo) {
       return {
-        icon: <AlertCircle size={14} className="text-red-400" />,
-        text: '同步失败，点击重试',
-        cls: 'text-red-400',
+        icon: <AlertCircle size={14} className={syncErrorCls} />,
+        text: syncErrorCopy?.tone === 'offline' ? '已离线，等待网络' : '同步失败',
+        cls: syncErrorCls,
       };
     }
     if (isCloudConnected && syncStatus.last_sync_at) {
@@ -318,7 +346,7 @@ export function SyncSettings() {
     }
     return {
       icon: <span className="w-2.5 h-2.5 rounded-full bg-text-secondary/40" />,
-      text: '未连接云端',
+      text: isBrowserOffline() ? '当前无网络连接' : '未连接云端',
       cls: 'text-text-secondary',
     };
   })();
@@ -328,9 +356,9 @@ export function SyncSettings() {
   const lanStateView = (() => {
     if (syncStatus.last_error) {
       return {
-        icon: <AlertCircle size={14} className="text-red-400" />,
-        text: `同步失败：${syncStatus.last_error}`,
-        cls: 'text-red-400',
+        icon: <AlertCircle size={14} className={syncErrorCls} />,
+        text: syncErrorCopy?.tone === 'offline' ? '已离线，等待网络' : '同步失败',
+        cls: syncErrorCls,
       };
     }
     if (isLanConnected && syncStatus.last_sync_at) {
@@ -447,14 +475,34 @@ export function SyncSettings() {
                 </button>
               </div>
             </div>
+            {syncErrorInfo && (
+              <ErrorNotice
+                error={syncErrorInfo}
+                title={syncErrorCopy?.title}
+                onRetry={handleSyncOnce}
+                retryLabel="立即同步"
+              />
+            )}
+            {actionError && (
+              <ErrorNotice
+                error={actionError.info}
+                title={actionError.title}
+                onDismiss={() => setActionError(null)}
+              />
+            )}
             {cloudResult && <div className="text-xs text-accent">{cloudResult}</div>}
 
-            {/* 邮箱待投递（对端不在线时的离线通道） */}
+            {/* 邮箱待投递（对端不在线 / 服务不可达时的离线通道） */}
             {outboxCount > 0 && (
               <div className="flex items-center justify-between px-4 py-2 bg-surface/60 border border-surface-hover rounded-lg">
-                <span className="text-xs text-text-secondary">
-                  本地有 {outboxCount} 条待同步变更（对端上线后自动投递）
-                </span>
+                <button
+                  onClick={() => setOutboxOpen(true)}
+                  className="flex items-center gap-1 text-xs text-text-secondary hover:text-text-primary transition-colors"
+                  title="查看待投递批次"
+                >
+                  本地有 {outboxCount} 个待投递批次（网络/服务恢复后自动发送）
+                  <ChevronRight size={12} />
+                </button>
                 <button
                   onClick={handleFlushOutbox}
                   disabled={flushingOutbox}
@@ -501,6 +549,10 @@ export function SyncSettings() {
               </button>
             )}
           </div>
+
+          {syncErrorInfo && (
+            <ErrorNotice error={syncErrorInfo} title={syncErrorCopy?.title} />
+          )}
 
           <div className="flex gap-1 p-1 bg-surface border border-surface-hover rounded-lg">
             <button
@@ -645,6 +697,13 @@ export function SyncSettings() {
           </div>
           {offlineResult && <div className="text-xs text-accent">{offlineResult}</div>}
         </div>
+      )}
+
+      {outboxOpen && (
+        <SyncOutboxDialog
+          onClose={() => setOutboxOpen(false)}
+          onRetry={handleFlushOutbox}
+        />
       )}
     </div>
   );

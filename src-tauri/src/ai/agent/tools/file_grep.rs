@@ -6,16 +6,13 @@ use super::path::{resolve_path, working_dir_from_args};
 const MAX_FILE_BYTES: u64 = 512 * 1024;
 const MAX_RESULTS: usize = 100;
 const MAX_FILES: usize = 500;
+const MAX_OUTPUT_CHARS: usize = 20_000;
 
 pub struct FileGrepTool;
 
 impl FileGrepTool {
     pub fn new() -> Self {
         Self
-    }
-
-    fn matches(haystack: &str, needle: &str) -> bool {
-        haystack.contains(needle)
     }
 }
 
@@ -26,7 +23,7 @@ impl Tool for FileGrepTool {
     }
 
     fn description(&self) -> &str {
-        "Search text files (from the session's write directory by default; absolute paths may point anywhere) for a substring, returning matching lines with file and line numbers. Matching is a case-sensitive substring search (not regex). Read-only, auto-approved."
+        "Search text files (from the session's write directory by default; absolute paths may point anywhere) for a substring or regex, returning matching lines with file and line numbers. Defaults to a case-sensitive substring search; set regex=true for a regular expression and case_sensitive=false to ignore case. Files larger than 512KB are skipped. Read-only, auto-approved."
     }
 
     fn parameters(&self) -> Vec<ToolParameter> {
@@ -49,6 +46,18 @@ impl Tool for FileGrepTool {
                 description: "Maximum matching lines to return (default 50, max 100)".into(),
                 required: false,
             },
+            ToolParameter {
+                name: "regex".into(),
+                param_type: "boolean".into(),
+                description: "Treat pattern as a regular expression (default false = literal substring)".into(),
+                required: false,
+            },
+            ToolParameter {
+                name: "case_sensitive".into(),
+                param_type: "boolean".into(),
+                description: "Match case-sensitively (default true)".into(),
+                required: false,
+            },
         ]
     }
 
@@ -56,6 +65,32 @@ impl Tool for FileGrepTool {
         let pattern = args["pattern"].as_str().ok_or("pattern required")?;
         let scope = args["path"].as_str();
         let max_results = args["max_results"].as_u64().unwrap_or(50).min(MAX_RESULTS as u64) as usize;
+        let regex_mode = args["regex"].as_bool().unwrap_or(false);
+        let case_sensitive = args["case_sensitive"].as_bool().unwrap_or(true);
+        let regex = if regex_mode {
+            Some(
+                regex::RegexBuilder::new(pattern)
+                    .case_insensitive(!case_sensitive)
+                    .build()
+                    .map_err(|e| format!("invalid regex: {e}"))?,
+            )
+        } else {
+            None
+        };
+        let literal = if case_sensitive {
+            pattern.to_string()
+        } else {
+            pattern.to_lowercase()
+        };
+        let matches = |line: &str| {
+            if let Some(re) = &regex {
+                re.is_match(line)
+            } else if case_sensitive {
+                line.contains(&literal)
+            } else {
+                line.to_lowercase().contains(&literal)
+            }
+        };
         let wd = working_dir_from_args(&args);
 
         let base = resolve_path(wd.as_deref(), scope.unwrap_or("."))?;
@@ -70,12 +105,17 @@ impl Tool for FileGrepTool {
         let files_truncated = files.len() >= MAX_FILES;
 
         let mut results: Vec<String> = Vec::new();
+        let mut skipped_large = 0usize;
         for file in files {
             if results.len() >= max_results {
                 break;
             }
             let Ok(meta) = std::fs::metadata(&file) else { continue };
-            if !meta.is_file() || meta.len() > MAX_FILE_BYTES {
+            if !meta.is_file() {
+                continue;
+            }
+            if meta.len() > MAX_FILE_BYTES {
+                skipped_large += 1;
                 continue;
             }
             let Ok(content) = std::fs::read_to_string(&file) else { continue };
@@ -84,7 +124,7 @@ impl Tool for FileGrepTool {
                 if results.len() >= max_results {
                     break;
                 }
-                if Self::matches(line, pattern) {
+                if matches(line) {
                     results.push(format!("{}:{}:{}", rel.display(), idx + 1, line));
                 }
             }
@@ -105,6 +145,16 @@ impl Tool for FileGrepTool {
             out.push_str(&format!(
                 "\n…(已截断:仅扫描了前 {MAX_FILES} 个文件,请缩小 pattern 或指定更精确的 path)"
             ));
+        }
+        if skipped_large > 0 {
+            out.push_str(&format!(
+                "\n…({skipped_large} 个大于 {} 的文件被跳过，请用更精确的 path 或 bash)",
+                MAX_FILE_BYTES
+            ));
+        }
+        if out.chars().count() > MAX_OUTPUT_CHARS {
+            out = out.chars().take(MAX_OUTPUT_CHARS).collect();
+            out.push_str("\n…(输出已截断)");
         }
         Ok(out)
     }

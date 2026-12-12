@@ -207,6 +207,10 @@ pub const REMOTE_WEIXIN_CONTEXT_KEY: &str = "remote_weixin_context_tokens";
 /// Marker that the legacy combined row has been migrated to the split keys.
 pub const REMOTE_WEIXIN_V2_KEY: &str = "remote_weixin_state_v2";
 pub const REMOTE_HOLDER_KEY: &str = "remote_holder";
+/// Device-local remote mode: "auto" (account arbitration) or "local"
+/// (always active on this device). Not synced: it is an explicit per-device
+/// choice, and a logged-out device must keep working without relay.
+pub const REMOTE_MODE_KEY: &str = "remote_mode";
 /// Feishu bots + weixin binding roam in this dedicated synced settings row.
 /// NOT in `app_settings`: that row never syncs (it embeds LLM API keys),
 /// which is why the earlier "roaming" design silently never left the device.

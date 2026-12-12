@@ -9,7 +9,7 @@ import {
   Loader2, FileQuestion, ArrowLeft, ZoomIn, ZoomOut, StickyNote, FileText, Square,
   ScanSearch, Download, Upload, MoreVertical, Pencil, Highlighter, Eraser, FileDown,
   BookOpen, LayoutGrid, RotateCw, RotateCcw, Printer, Check, Columns2, ChevronDown, ListTree,
-  Languages,
+  Languages, PackageOpen, ArchiveRestore,
 } from 'lucide-react';
 import { PdfViewer } from '@/components/reader/PdfViewer';
 import type { PdfViewerHandle, TextSelection, PdfViewerProps, SnippetRect } from '@/components/reader/PdfViewer';
@@ -46,8 +46,9 @@ import {
   readPdfBytes, annotationUpdateTranslation, paperRecordRead,
   exportPdf, openPaperInSystem, paperGetParagraphs, paperReprocessIndex, paperAssetBase,
   paperLayoutGet, paperLayoutSummary, paperLayoutGenerate, paperLayoutCancel,
+  paperLayoutExportLayoutBundle, paperLayoutImportLayoutBundle,
   paperLayoutTranslationsGet, paperLayoutTranslationSet, paperLayoutTranslationsClear,
-  paperLayoutMergeBlocks, paperLayoutUnmergeBlock, paperLayoutSplitFlow,
+  paperLayoutMergeBlocks, paperLayoutUnmergeBlock, paperLayoutSplitFlow, paperLayoutSplitBlock, paperLayoutUndoSplit,
   paperLayoutUpdateBlock, paperLayoutRecropBlock, paperLayoutSaveBlockImage,
   translateText, translationTranslateMarked, translationLookupCached, translationTranslateBatch, translationCancelBatch, translationJobGet,
   noteExportBundle, noteExportImageDataUrl, saveTextFile, translationTranslateTableCells,
@@ -306,7 +307,12 @@ function ReaderView({ paperId }: { paperId: string }) {
   const [pdfLoading, setPdfLoading] = useState(false);
   const [totalPages, setTotalPages] = useState(0);
   const [displayZoom, setDisplayZoom] = useState(savedReaderState.zoom);
-  const [panel, setPanel] = useState<'zhisi' | 'notes' | 'compare' | null>(() => savedReaderState.panel ?? (savedReaderState.readingMode ? 'compare' : null));
+  // Older persisted reader state may still say "gold"; the Gold panel is
+  // gone, so treat that state as no panel instead of rendering a dead view.
+  const savedPanel = (savedReaderState.panel as string | null | undefined) === 'gold'
+    ? null
+    : savedReaderState.panel;
+  const [panel, setPanel] = useState<'zhisi' | 'notes' | 'compare' | null>(() => savedPanel ?? (savedReaderState.readingMode ? 'compare' : null));
   const [readingMode, setReadingMode] = useState(() => savedReaderState.readingMode ?? false);
   const [readingWidth, setReadingWidth] = useState<ReadingWidth>(loadReadingWidth);
   const [readingTocOpen, setReadingTocOpen] = useState(() => localStorage.getItem('siku_reading_toc') !== '0');
@@ -1058,6 +1064,48 @@ function ReaderView({ paperId }: { paperId: string }) {
     }
   }, [paperId, confirm]);
 
+  const handlePreviewLine = useCallback(async (page: number, bbox: [number, number, number, number] | null) => {
+    if (!bbox) { setHighlightTarget(null); return; }
+    try {
+      const pdfPage = await pdfDoc?.getPage(page);
+      if (!pdfPage) return;
+      const viewport = pdfPage.getViewport({ scale: 1 });
+      const [x0, y0, x1, y1] = bbox;
+      setHighlightTarget([{
+        pageIndex: page,
+        rects: [{
+          xRatio: (x0 + x1) / 2 / viewport.width,
+          yRatio: 1 - (y0 + y1) / 2 / viewport.height,
+          widthRatio: (x1 - x0) / viewport.width,
+          heightRatio: (y1 - y0) / viewport.height,
+        }],
+      }]);
+    } catch {
+      // preview is best-effort
+    }
+  }, [pdfDoc]);
+
+  const handleSplitBlock = useCallback(async (page: number, block: PaperLayoutBlock, splitBeforeSourceId: string) => {
+    try {
+      await paperLayoutSplitBlock(paperId, page, block.id, splitBeforeSourceId);
+      const data = await paperLayoutGet(paperId).catch(() => null);
+      setLayout(data);
+    } catch (e) {
+      setLayoutError(String(e).replace(/^Error:\s*/, ''));
+    }
+  }, [paperId]);
+
+  const handleUndoSplit = useCallback(async (page: number, block: PaperLayoutBlock) => {
+    if (!block.split_group_id) return;
+    try {
+      await paperLayoutUndoSplit(paperId, page, block.split_group_id);
+      const data = await paperLayoutGet(paperId).catch(() => null);
+      setLayout(data);
+    } catch (e) {
+      setLayoutError(String(e).replace(/^Error:\s*/, ''));
+    }
+  }, [paperId]);
+
   const handleSplitFlow = useCallback(async (block: PaperLayoutBlock) => {
     const ok = await confirm('将当前块从自动语义段中拆出？译文的整段分组会随之失效。', '拆分语义段');
     if (!ok) return;
@@ -1387,7 +1435,7 @@ function ReaderView({ paperId }: { paperId: string }) {
       if (translatedAnyTable && transMode === 'orig') setTransMode('bilingual');
     }
     if (items.length === 0) return;
-    let known = layoutTranslations;
+    const known = layoutTranslations;
     const missingNow = items.filter((item) => !flowItemKnown(item, known));
     if (missingNow.length === 0) {
       if (transMode === 'orig') setTransMode('bilingual');
@@ -1754,6 +1802,54 @@ function ReaderView({ paperId }: { paperId: string }) {
     return p?.bbox ? { page: p.page, bbox: p.bbox } : null;
   }, [panel, compareView, activeParagraph, compareParagraphs]);
 
+  const refreshLayoutAfterBundle = useCallback(async () => {
+    const data = await paperLayoutGet(paperId).catch(() => null);
+    setLayout(data);
+  }, [paperId]);
+
+  // AI 版式包（layout bundle）的导入/导出。原先是 Gold Review 面板里的
+  // 两个按钮；面板移除后，这项通用版式能力留在阅读器的“更多”菜单里。
+  const handleExportLayoutBundle = useCallback(async () => {
+    try {
+      const { save } = await import('@tauri-apps/plugin-dialog');
+      const path = await save({
+        defaultPath: `${paperId}-layout-bundle.zip`,
+        filters: [{ name: 'AI Layout Bundle', extensions: ['zip'] }],
+      });
+      if (!path) return;
+      const result = await paperLayoutExportLayoutBundle(paperId, path);
+      const missing = result.missing.length
+        ? `；缺失 ${result.missing.length} 个 assets`
+        : '';
+      await alert(`已导出 ${result.pages.length} 页、${result.assets} 个 assets${missing}`, {
+        title: '导出 AI 版式包',
+        kind: result.missing.length ? 'warning' : 'success',
+      });
+    } catch (e) {
+      await alert(String(e).replace(/^Error:\s*/, ''), { title: '导出 AI 版式包', kind: 'error' });
+    }
+  }, [paperId, alert]);
+
+  const handleImportLayoutBundle = useCallback(async () => {
+    try {
+      const { open } = await import('@tauri-apps/plugin-dialog');
+      const path = await open({
+        multiple: false,
+        filters: [{ name: 'AI Layout Bundle', extensions: ['zip'] }],
+      });
+      if (!path || Array.isArray(path)) return;
+      if (!(await confirm('导入 AI 版式包会覆盖已有页面版式，继续？', '导入 AI 版式包'))) return;
+      const result = await paperLayoutImportLayoutBundle(paperId, path, true);
+      await refreshLayoutAfterBundle();
+      await alert(
+        `已导入 ${result.imported.length} 页${result.errors.length ? `，${result.errors.length} 个错误` : ''}`,
+        { title: '导入 AI 版式包', kind: result.errors.length ? 'warning' : 'success' },
+      );
+    } catch (e) {
+      await alert(String(e).replace(/^Error:\s*/, ''), { title: '导入 AI 版式包', kind: 'error' });
+    }
+  }, [paperId, confirm, alert, refreshLayoutAfterBundle]);
+
   const pdfViewerRef = useRef<PdfViewerHandle>(null);
   const addSnippet = useSnippetStore((s) => s.addSnippet);
 
@@ -1924,13 +2020,43 @@ function ReaderView({ paperId }: { paperId: string }) {
       ? sel.segments.filter((s) => s.pageIndex === target.page).flatMap((s) => s.rects)
       : sel.rects;
     if (!rects.length) return;
-    const parts = rects.map((r) => {
+    const selected = rects.map((r) => {
       const x0 = (r.xRatio - r.widthRatio / 2) * page.width;
       const x1 = (r.xRatio + r.widthRatio / 2) * page.width;
       const y0 = (1 - (r.yRatio + r.heightRatio / 2)) * page.height;
       const y1 = (1 - (r.yRatio - r.heightRatio / 2)) * page.height;
       return [x0, y0, x1, y1] as [number, number, number, number];
     });
+    const unionBox = (boxes: [number, number, number, number][]): [number, number, number, number] => [
+      Math.min(...boxes.map((p) => p[0])),
+      Math.min(...boxes.map((p) => p[1])),
+      Math.max(...boxes.map((p) => p[2])),
+      Math.max(...boxes.map((p) => p[3])),
+    ];
+    let parts: [number, number, number, number][] = [unionBox(selected)];
+    if (target.block.column === 'spanning' || target.block.parts.length > 1) {
+      // A text selection returns one rect per visual line. Collapse those
+      // rects into at most one region per column instead of persisting a
+      // separate part for every line.
+      const left: [number, number, number, number][] = [];
+      const right: [number, number, number, number][] = [];
+      for (const box of selected) {
+        const cx = (box[0] + box[2]) / 2 / page.width;
+        (cx < 0.5 ? left : right).push(box);
+      }
+      const next: [number, number, number, number][] = [];
+      if (left.length) next.push(unionBox(left));
+      else {
+        const existingLeft = target.block.parts.filter((box) => (box[0] + box[2]) / 2 / page.width < 0.5);
+        if (existingLeft.length) next.push(unionBox(existingLeft as [number, number, number, number][]));
+      }
+      if (right.length) next.push(unionBox(right));
+      else {
+        const existingRight = target.block.parts.filter((box) => (box[0] + box[2]) / 2 / page.width >= 0.5);
+        if (existingRight.length) next.push(unionBox(existingRight as [number, number, number, number][]));
+      }
+      parts = next;
+    }
     const bbox: [number, number, number, number] = [
       Math.min(...parts.map((p) => p[0])),
       Math.min(...parts.map((p) => p[1])),
@@ -2702,6 +2828,21 @@ function ReaderView({ paperId }: { paperId: string }) {
                 <Upload size={13} />
                 导入识别结果
               </button>
+              <div className="my-1 border-t border-surface-hover/70" />
+              <button
+                onClick={() => { setMoreOpen(false); void handleExportLayoutBundle(); }}
+                className="w-full flex items-center gap-2 px-3 py-1.5 text-xs text-text-secondary hover:bg-surface-hover hover:text-text-primary transition-colors"
+              >
+                <PackageOpen size={13} />
+                导出 AI 版式包
+              </button>
+              <button
+                onClick={() => { setMoreOpen(false); void handleImportLayoutBundle(); }}
+                className="w-full flex items-center gap-2 px-3 py-1.5 text-xs text-text-secondary hover:bg-surface-hover hover:text-text-primary transition-colors"
+              >
+                <ArchiveRestore size={13} />
+                导入 AI 版式包
+              </button>
             </div>
           )}
         </div>
@@ -2924,6 +3065,7 @@ function ReaderView({ paperId }: { paperId: string }) {
               ) : panel === 'compare' ? (
                 compareView === 'layout' ? (
                   <LayoutComparePanel
+                    paperId={paperId}
                     layout={layout}
                     generating={effectiveLayoutGenerating}
                     loading={layoutLoading && !layout}
@@ -2954,6 +3096,9 @@ function ReaderView({ paperId }: { paperId: string }) {
                     onClearSelection={clearBlockSelection}
                     onUnmergeBlock={handleUnmergeBlock}
                     onSplitFlow={handleSplitFlow}
+                    onSplitBlock={handleSplitBlock}
+                    onPreviewLine={handlePreviewLine}
+                    onUndoSplit={handleUndoSplit}
                     onReprocessIndex={handleReprocessIndex}
                     immersive={readingMode}
                     readingWidth={readingWidth}

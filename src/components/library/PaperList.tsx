@@ -298,6 +298,10 @@ function PaperRow({
   const authors = parseJsonArray(paper.authors);
   const displayAuthors = authors.length > 0 ? authors.slice(0, 2).join(', ') + (authors.length > 2 ? ' 等' : '') : '—';
   const hasAttachment = !!paper.file_path;
+  // A synced row can outrun its PDF blob (metadata-only sync; large blobs are
+  // pulled on demand), so flag a recorded-but-missing file instead of letting
+  // the user find out only after opening the reader.
+  const attachmentMissing = hasAttachment && paper.file_exists === false;
   const addToCollection = useAddPapersToCollection();
   const removeFromCollection = useRemovePapersFromCollection();
 
@@ -752,7 +756,20 @@ function PaperRow({
             >
               <Star size={13} fill={paper.is_favorite ? 'currentColor' : 'none'} />
             </button>
-            {hasAttachment && <Paperclip size={12} className="text-text-secondary/50 shrink-0" />}
+            {hasAttachment && (
+              <span
+                className={`shrink-0 inline-flex ${
+                  attachmentMissing ? 'text-red-400' : 'text-text-secondary/50'
+                }`}
+                title={
+                  attachmentMissing
+                    ? '附件尚未同步到本机，打开时会尝试从其它设备拉取'
+                    : '附件已在本机'
+                }
+              >
+                <Paperclip size={12} />
+              </span>
+            )}
             <span className="truncate">{paper.title || '未命名文献'}</span>
           </div>
         </div>

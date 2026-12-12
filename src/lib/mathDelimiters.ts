@@ -34,22 +34,32 @@ function convertSegment(text: string): string {
     .replace(/(?<!\\)\\\(([\s\S]*?)(?<!\\)\\\)/g, (_m, inner) => `$${inner}$`);
 }
 
-/** Convert LLM-style math delimiters `\(...\)` / `\[...\]` (the default output
- *  of GPT-/DeepSeek-style models) into the `$...$` / `$$...$$` that
- *  remark-math understands. Code blocks and inline code are located with the
- *  real parser and copied byte-for-byte, so normal content is not corrupted. */
 /** remark-math treats `$$x$$` on one line as inline math, not display math.
- *  Normalize a standalone same-line `$$...$$` line into a real block:
- *  `$$\nx\n$$`. Code blocks/inline code are left untouched. */
+ *  Normalize a line that is just one same-line `$$...$$` (only whitespace
+ *  around it) into a real block: `$$\nx\n$$`.
+ *
+ *  The body repeats the line's indentation. It must: a formula inside a list
+ *  item (`  $$x$$`) with its body at column 0 ends the list item — the opening
+ *  fence became empty display math, the formula fell out as a plain paragraph,
+ *  and the leftover closing fence turned into literal `$$` text (with a 2-space
+ *  indent it instead opened a new block that swallowed the following blocks).
+ *
+ *  Lines with other text or with several `$$...$$` stay untouched — rewriting
+ *  them would mangle mixed prose/formula lines; same-line math is rendered in
+ *  display mode by the remarkDisplayMath plugin instead. Code blocks/inline
+ *  code are never touched, and CRLF line endings are preserved. */
 export function normalizeDisplayMathBlocks(src: string): string {
   if (!src.includes('$$')) return src;
   const ranges = codeRanges(src);
   const convert = (text: string) => text.replace(
-    /(^|\n)([ \t]*)\$\$([^\n]*?)\$\$([ \t]*)(?=\n|$)/g,
-    (match, lead: string, indent: string, inner: string) => {
+    // The body may not contain `$$`, so two formulas on one line never merge
+    // into a single broken block.
+    /(^|\n)([ \t]*)\$\$((?:(?!\$\$)[^\n])*?)\$\$([ \t]*)(\r?)(?=\n|$)/g,
+    (match, lead: string, indent: string, inner: string, _trailing: string, cr: string) => {
       const body = inner.trim();
       if (!body) return match;
-      return `${lead}${indent}$$\n${body}\n${indent}$$`;
+      const eol = cr ? '\r\n' : '\n';
+      return `${lead}${indent}$$${eol}${indent}${body}${eol}${indent}$$${cr}`;
     },
   );
   let out = '';
@@ -64,6 +74,10 @@ export function normalizeDisplayMathBlocks(src: string): string {
   return out;
 }
 
+/** Convert LLM-style math delimiters `\(...\)` / `\[...\]` (the default output
+ *  of GPT-/DeepSeek-style models) into the `$...$` / `$$...$$` that
+ *  remark-math understands. Code blocks and inline code are located with the
+ *  real parser and copied byte-for-byte, so normal content is not corrupted. */
 export function normalizeMathDelimiters(src: string): string {
   if (!src.includes('\\(') && !src.includes('\\[')) return src;
   const ranges = codeRanges(src);

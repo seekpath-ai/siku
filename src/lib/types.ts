@@ -13,6 +13,10 @@ export interface Paper {
   citation_key: string | null;
   bibtex: string | null;
   file_path: string | null;
+  /** Whether the PDF blob exists on this machine. `null`/absent = unknown
+   *  (older backend or a query that doesn't check the filesystem); `false`
+   *  means the row synced but the attachment has not been pulled yet. */
+  file_exists?: boolean | null;
   file_size: number | null;
   page_count: number | null;
   language: string | null;

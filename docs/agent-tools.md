@@ -1,6 +1,6 @@
 # Agent 工具清单
 
-思库（Siku）的 Agent 基于 ReAct 循环，通过 **Tool Registry** 动态注册可用工具。默认注册表包含 42 个内置工具；远程会话会额外注册 `send_file_to_user`。每个会话还可以挂载若干 `skill_<name>` 技能工具（见[技能工具](#技能工具)）。
+思库（Siku）的 Agent 基于 ReAct 循环，通过 **Tool Registry** 动态注册可用工具。默认注册表包含 50 个内置工具；远程会话会额外注册 `send_file_to_user`。每个会话还可以挂载若干 `skill_<name>` 技能工具（见[技能工具](#技能工具)）。
 
 > 本文档对应版本：`v2.1.4`
 
@@ -39,8 +39,11 @@
 | `paper_read` | 文献 | ✅ | 读取论文元数据、摘要与分页文本块 |
 | `paper_snapshot` | 文献 | ✅ | 截取论文页面区域（图/表）为 PNG，可选视觉模型解读 |
 | `paper_import` | 文献 | ❌ | 从本地文件导入 PDF 到图书馆 |
-| `note_read` | 笔记 | ✅ | 按 ID 读取笔记或搜索笔记 |
-| `note_write` | 笔记 | ❌ | 创建或更新笔记 |
+| `note_read` | 笔记 | ✅ | 按 ID 读取笔记，或按标题/正文/目录/论文/标签搜索笔记 |
+| `note_list` | 笔记 | ✅ | 列出目录子项，返回文件夹 ID 与笔记元数据 |
+| `note_write` | 笔记 | ❌ | 创建笔记，或整篇/追加/局部更新已有笔记 |
+| `note_create_folder` | 笔记 | ❌ | 在当前 vault 或已有文件夹下新建文件夹 |
+| `note_move` | 笔记 | ❌ | 移动笔记/文件夹到其他文件夹或根目录 |
 | `web_fetch` | 网络 | ✅ | 抓取 URL 并返回纯文本内容 |
 | `web_search` | 网络 | ✅ | 按用户配置的引擎链搜索网页（Bing/DuckDuckGo/Tavily/Brave/SearXNG 按序回退） |
 | `browser_connect` | 浏览器 | ❌ | 启动/附加真实 Chrome/Edge；工具层支持 persistent/temporary/attach，设置页只管理 persistent |
@@ -59,12 +62,17 @@
 | `translate` | 翻译 | ✅ | 多语言翻译，默认目标中文 |
 | `knowledge_query` | 知识库 | ✅ | 跨领域全文检索知识条目 |
 | `knowledge_create` | 知识库 | ❌ | 在指定领域创建知识条目 |
-| `file_read` | 文件 | ✅ | 读取文本文件内容 |
-| `file_list` | 文件 | ✅ | 列出目录内容 |
+| `file_read` | 文件 | ✅ | 读取文本文件内容（有大小上限） |
+| `file_list` | 文件 | ✅ | 列出目录内容（有数量上限） |
 | `file_write` | 文件 | ❌ | 创建/覆盖/追加文本文件 |
 | `file_edit` | 文件 | ❌ | 精确替换文件中的文本 |
-| `file_grep` | 文件 | ✅ | 在文件中搜索子串 |
-| `file_glob` | 文件 | ✅ | 按 glob 模式列出文件 |
+| `file_grep` | 文件 | ✅ | 在文件中搜索子串或正则 |
+| `file_glob` | 文件 | ✅ | 按 glob 模式列出文件（跳过常见构建目录） |
+| `file_stat` | 文件 | ✅ | 查看文件/目录类型、大小、mtime、权限 |
+| `file_move` | 文件 | ❌ | 移动或重命名文件/目录 |
+| `file_copy` | 文件 | ❌ | 复制文件 |
+| `file_delete` | 文件 | ❌ | 删除文件或目录（目录需 recursive） |
+| `file_mkdir` | 文件 | ❌ | 创建目录及父目录 |
 | `bash` | Shell | ❌ | 执行 shell 命令，可后台运行 |
 | `task_list` | 任务 | ✅ | 列出后台任务 |
 | `task_output` | 任务 | ✅ | 查看后台任务输出 |
@@ -150,25 +158,113 @@
 
 ### `note_read`
 
-按 UUID 读取单篇笔记，或通过标题/内容全文搜索笔记。超长内容会被截断并标注；搜索结果末尾带总量与翻页提示。
+按 UUID 读取单篇笔记，或通过标题/正文全文搜索笔记。
+
+按 ID 读取时返回：
+
+- `id`、`parent_id`、`paper_id`、`vault_id`
+- `updated_at`
+- `tags`、`aliases`
+- 正文；超长内容会截断并提示用 `offset_chars` 续读
+
+搜索时支持 `parent_id`、`paper_id`、`tag` 过滤，并返回类型（note/folder）、父目录、论文、标签、更新时间，以及真实总数和 `offset` 翻页提示。锁定笔记和锁定子树不会被返回。
 
 | 参数 | 类型 | 必填 | 说明 |
 |------|------|------|------|
-| `note_id` | string | ❌ | 笔记 UUID |
-| `search` | string | ❌ | 搜索词（与 `note_id` 二选一） |
-| `limit` | integer | ❌ | 最大返回条数，默认 10，最大 50 |
+| `note_id` | string | ❌ | 笔记 UUID；提供时读取该笔记 |
+| `offset_chars` | integer | ❌ | 按 ID 读取时的字符偏移，用于续读长笔记 |
+| `search` | string | ❌ | 搜索词；未提供 `note_id` 时使用 |
+| `parent_id` | string | ❌ | 只返回直接位于该文件夹下的笔记 |
+| `paper_id` | string | ❌ | 只返回关联该论文的笔记 |
+| `tag` | string | ❌ | 只返回包含该标签的笔记 |
+| `limit` | integer | ❌ | 搜索最大返回条数，默认 10，最大 50 |
+| `offset` | integer | ❌ | 搜索跳过的条数，默认 0 |
+
+### `note_list`
+
+列出一个文件夹的直接子项；省略 `parent_id` 时列出 vault 根目录。用于发现文件夹 ID，再配合 `note_write(parent_id=…)` 或 `note_move`。
+
+返回每项：
+
+- `id`、`title`
+- `is_folder`
+- `parent_id`、`paper_id`
+- `updated_at`
+- `tags`
+
+锁定节点会被排除；`parent_id` 必须是当前 vault 的文件夹。
+
+| 参数 | 类型 | 必填 | 说明 |
+|------|------|------|------|
+| `parent_id` | string | ❌ | 要列出的文件夹 UUID；省略为根目录 |
+| `include_folders` | boolean | ❌ | 是否包含文件夹，默认 true |
+| `limit` | integer | ❌ | 最大返回条数，默认 50，最大 200 |
 | `offset` | integer | ❌ | 跳过的条数，默认 0 |
 
 ### `note_write`
 
-创建新笔记或更新已有笔记。更新时会先保存版本历史。
+创建新笔记，或更新已有笔记。更新时会先保存版本历史；写操作需要审批。
+
+**创建**
+
+- `title` 必填；
+- `content` 可选；
+- `parent_id` 可选，必须指向已有文件夹；可与 `paper_id` 二选一，不能同时使用。
+
+**更新**
+
+- 必须提供 `note_id`；
+- `title` / `content` 都可省略，省略的字段保留原值；
+- 两者都不提供会报错；
+- `parent_id` 在更新时会被拒绝，移动请用 `note_move`；
+- 目标是文件夹时拒绝修改。
+
+`mode` 控制正文更新方式：
+
+- `replace`（默认）：用 `content` 整篇替换；
+- `append`：把 `content` 追加到正文末尾；
+- `patch`：用 `old_string` / `new_string` 做精确替换，默认要求唯一匹配，`replace_all=true` 替换全部。
 
 | 参数 | 类型 | 必填 | 说明 |
 |------|------|------|------|
-| `title` | string | ✅ | 笔记标题 |
-| `content` | string | ❌ | Markdown 内容 |
-| `note_id` | string | ❌ | 已有笔记 UUID，提供则更新 |
-| `paper_id` | string | ❌ | 可选关联的论文 UUID |
+| `title` | string | ❌ | 标题；创建时必填，更新时省略则保留原标题 |
+| `content` | string | ❌ | Markdown 内容；更新时省略则保留原正文 |
+| `note_id` | string | ❌ | 已有笔记 UUID；提供则更新 |
+| `paper_id` | string | ❌ | 可选关联论文 UUID |
+| `parent_id` | string | ❌ | 仅创建：已有文件夹 UUID |
+| `mode` | string | ❌ | `replace` / `append` / `patch`，仅更新有效 |
+| `old_string` | string | ❌ | `patch` 模式要替换的文本 |
+| `new_string` | string | ❌ | `patch` 模式的替换文本 |
+| `replace_all` | boolean | ❌ | `patch` 模式是否替换全部匹配，默认 false |
+
+### `note_create_folder`
+
+在 vault 根目录或已有文件夹下新建空文件夹。与 `note_write` 分离，避免文件夹继承笔记正文语义。
+
+- 需要审批；
+- 拒绝系统保留名称「我的图书馆」；
+- `parent_id` 必须是当前 vault 的未锁定文件夹；
+- 成功后发送 `note:changed`，笔记树刷新。
+
+| 参数 | 类型 | 必填 | 说明 |
+|------|------|------|------|
+| `title` | string | ✅ | 文件夹名称 |
+| `parent_id` | string | ❌ | 已有父文件夹 UUID；省略为根目录 |
+
+### `note_move`
+
+移动笔记或文件夹到另一个文件夹，或移到根目录。
+
+- 需要审批；
+- 省略 `parent_id` 表示移到根目录；
+- 目标必须是当前 vault 的未锁定文件夹；
+- 拒绝移动锁定项、系统目录，以及移动到自身/自身后代（防止目录环）；
+- 成功后发送 `note:changed`。
+
+| 参数 | 类型 | 必填 | 说明 |
+|------|------|------|------|
+| `note_id` | string | ✅ | 要移动的笔记/文件夹 UUID |
+| `parent_id` | string | ❌ | 目标文件夹 UUID；省略为根目录 |
 
 ---
 
@@ -400,6 +496,8 @@ PDF 结果提示可接 `paper_import`。
 
 读取文本文件，支持按行偏移分页。读取会记录该文件当前的（大小 + mtime）快照，`file_write` 的整文件覆盖以此判断"是否看过当前内容"。
 
+超过 **16MB** 的文件会被直接拒绝读取，避免整文件读入内存；大文件请用 `bash`/专用工具按段处理。
+
 | 参数 | 类型 | 必填 | 说明 |
 |------|------|------|------|
 | `path` | string | ✅ | 文件路径（绝对路径任意位置，或相对写入目录） |
@@ -413,6 +511,7 @@ PDF 结果提示可接 `paper_import`。
 | 参数 | 类型 | 必填 | 说明 |
 |------|------|------|------|
 | `path` | string | ❌ | 目录路径，默认写入目录 |
+| `limit` | integer | ❌ | 最大返回条目数，默认 200，最大 1000 |
 
 ### `send_file_to_user`（远程专用）
 
@@ -449,33 +548,78 @@ PDF 结果提示可接 `paper_import`。
 
 ### `file_edit`
 
-精确替换文件中唯一出现的子串；如需替换多处，可设置 `replace_all=true`。与 `file_write` 一样是**原子替换**（同目录临时文件 + rename，保留原文件权限位），且编辑成功后该文件即被视为"已看过"，后续 `mode: "overwrite"` 无需再读。
+精确替换文件中唯一出现的子串；如需替换多处，可设置 `replace_all=true`。`old_string` 不能为空。与 `file_write` 一样是**原子替换**（同目录临时文件 + rename，保留原文件权限位），且编辑成功后该文件即被视为"已看过"，后续 `mode: "overwrite"` 无需再读。
 
 | 参数 | 类型 | 必填 | 说明 |
 |------|------|------|------|
 | `path` | string | ✅ | 文件路径 |
-| `old_string` | string | ✅ | 待替换文本 |
+| `old_string` | string | ✅ | 待替换文本，不能为空 |
 | `new_string` | string | ✅ | 替换后文本 |
 | `replace_all` | boolean | ❌ | 是否替换所有匹配，默认 `false` |
 
 ### `file_grep`
 
-在工作目录的文本文件中搜索子串（区分大小写，非正则），返回匹配行及行号。结果达到 `max_results` 或扫描文件数达到内部上限（500）时会在输出末尾标注截断，此时应缩小范围重试。
+在文本文件中搜索子串或正则，返回匹配行及行号。默认大小写敏感；`regex=true` 时按正则表达式匹配，`case_sensitive=false` 忽略大小写。超过 512KB 的文件会被跳过并在结果末尾提示；结果达到 `max_results`、扫描文件数达到 500，或输出超过 20k 字符时会截断，此时应缩小范围重试。
 
 | 参数 | 类型 | 必填 | 说明 |
 |------|------|------|------|
-| `pattern` | string | ✅ | 搜索子串 |
+| `pattern` | string | ✅ | 搜索子串或正则 |
 | `path` | string | ❌ | 文件或目录范围 |
 | `max_results` | integer | ❌ | 最大匹配行数，默认 50，最大 100 |
+| `regex` | boolean | ❌ | 按正则表达式匹配，默认 false |
+| `case_sensitive` | boolean | ❌ | 是否区分大小写，默认 true |
 
 ### `file_glob`
 
-按 glob 模式列出文件，支持 `*`、`?`、`**`（`**/` 可匹配零层目录，如 `**/*.rs` 同时命中根目录与子目录下的文件）。
+按 glob 模式列出文件，支持 `*`、`?`、`**`（`**/` 可匹配零层目录，如 `**/*.rs` 同时命中根目录与子目录下的文件）。默认跳过 `.git`、`node_modules`、`target`、`dist`、`build`、`.next`、`__pycache__`、`.venv` 等目录，避免无关文件淹没结果。
 
 | 参数 | 类型 | 必填 | 说明 |
 |------|------|------|------|
 | `pattern` | string | ✅ | glob 模式 |
 | `path` | string | ❌ | 可选起始子目录 |
+
+### `file_stat`
+
+查看文件或目录的元数据，不读取内容：类型、大小、修改时间、只读标志、Unix mode。只读，自动放行。
+
+| 参数 | 类型 | 必填 | 说明 |
+|------|------|------|------|
+| `path` | string | ✅ | 文件或目录路径 |
+
+### `file_move`
+
+移动或重命名文件/目录。目标已存在时拒绝覆盖；如果 `destination` 是已有目录，则把源放到该目录下。跨文件系统移动文件时回退为复制 + 删除源文件；目录跨文件系统移动会报错。需要审批。
+
+| 参数 | 类型 | 必填 | 说明 |
+|------|------|------|------|
+| `source` | string | ✅ | 现有文件或目录 |
+| `destination` | string | ✅ | 新路径，或已有目录（移入该目录） |
+
+### `file_copy`
+
+复制单个文件；目录递归复制请用 `bash`。目标已存在时拒绝覆盖；`destination` 是已有目录时复制到该目录下。需要审批。
+
+| 参数 | 类型 | 必填 | 说明 |
+|------|------|------|------|
+| `source` | string | ✅ | 现有文件 |
+| `destination` | string | ✅ | 新路径，或已有目录 |
+
+### `file_delete`
+
+永久删除文件、符号链接或目录。删除非空目录必须显式传 `recursive=true`；拒绝删除文件系统根目录。需要审批。
+
+| 参数 | 类型 | 必填 | 说明 |
+|------|------|------|------|
+| `path` | string | ✅ | 要删除的文件/目录 |
+| `recursive` | boolean | ❌ | 非空目录必须为 true，默认 false |
+
+### `file_mkdir`
+
+创建目录及所有缺失的父目录；路径已存在时报错。需要审批。
+
+| 参数 | 类型 | 必填 | 说明 |
+|------|------|------|------|
+| `path` | string | ✅ | 要创建的目录路径 |
 
 ---
 

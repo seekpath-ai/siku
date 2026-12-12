@@ -70,6 +70,48 @@ impl Role {
     }
 }
 
+/// How this device decides whether its remote channels may run.
+/// - `Auto`: account/relay arbitration when available; local fallback on
+///   relay failure (duplicate replies are possible, but remote never
+///   disappears just because the relay is down).
+/// - `Local`: always run on this device, without relay/account presence.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RemoteMode {
+    #[default]
+    Auto,
+    Local,
+}
+
+impl RemoteMode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            RemoteMode::Auto => "auto",
+            RemoteMode::Local => "local",
+        }
+    }
+
+    pub fn parse(value: &str) -> Option<Self> {
+        match value {
+            "auto" => Some(RemoteMode::Auto),
+            "local" => Some(RemoteMode::Local),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Clone, serde::Serialize)]
+pub struct RemoteModeInfo {
+    pub mode: String,
+    /// Account credentials are present (not necessarily currently reachable).
+    pub logged_in: bool,
+    /// Relay presence lookup failed and the manager fell back to local active.
+    pub fallback: bool,
+    pub role: String,
+    /// Display name of the device holding the connection (standby only).
+    pub holder: String,
+}
+
 #[derive(Default)]
 struct Inner {
     /// Live channel slots keyed by instance: "feishu:<app_id>" per feishu
@@ -78,10 +120,11 @@ struct Inner {
     /// Active QR login flow (cancel + verify-code slot), at most one.
     weixin_login: Option<(tokio_util::sync::CancellationToken, Arc<weixin::LoginState>)>,
     role: Role,
-    /// Logged out after having had an account: channels are forced off with
-    /// an explanatory detail ("登录账号后启用"). Distinct from never-logged-in
-    /// (no relay configured), which keeps the legacy direct-connect behavior.
-    logged_out: bool,
+    /// Device-local remote mode (Auto vs Local). Loaded from settings on each
+    /// sync pass so the UI can switch it without restarting.
+    mode: RemoteMode,
+    /// Set when a relay presence lookup failed and we are running locally.
+    fallback: bool,
     arbiter: Option<tokio_util::sync::CancellationToken>,
 }
 
@@ -96,11 +139,65 @@ impl RemoteManager {
         self.inner.lock().await.role.label().to_string()
     }
 
+    /// Load the device-local mode (auto arbitration vs single-device local).
+    async fn load_mode(db: &sqlx::SqlitePool) -> RemoteMode {
+        crate::core::settings_service::get_device_setting(
+            db,
+            crate::core::settings_service::REMOTE_MODE_KEY,
+        )
+        .await
+        .ok()
+        .flatten()
+        .as_deref()
+        .and_then(RemoteMode::parse)
+        .unwrap_or_default()
+    }
+
     /// Re-evaluate arbitration, then start/stop channel tasks to match.
     /// Called at startup, after every settings save, and by the arbiter.
     pub async fn sync_config(&self, db: &sqlx::SqlitePool, app: &AppHandle) {
-        self.evaluate(db).await;
+        let mode = Self::load_mode(db).await;
+        {
+            let mut inner = self.inner.lock().await;
+            inner.mode = mode;
+            if mode == RemoteMode::Local {
+                // Local mode is deliberately independent of relay/account
+                // presence: no API call, no cancellation on relay outage.
+                inner.role = Role::Active;
+                inner.fallback = false;
+            }
+        }
+        if mode == RemoteMode::Auto {
+            self.evaluate(db).await;
+        }
         self.apply_channels(db, app).await;
+    }
+
+    /// Current mode/fallback/role for the settings UI.
+    pub async fn mode_info(&self) -> (RemoteMode, bool, String, String) {
+        let inner = self.inner.lock().await;
+        let holder = match &inner.role {
+            Role::Standby { holder_name, .. } => holder_name.clone(),
+            _ => String::new(),
+        };
+        (inner.mode, inner.fallback, inner.role.label().to_string(), holder)
+    }
+
+    /// Persist a mode and apply it immediately.
+    pub async fn set_mode(
+        &self,
+        db: &sqlx::SqlitePool,
+        app: &AppHandle,
+        mode: RemoteMode,
+    ) -> Result<(), String> {
+        crate::core::settings_service::set_device_setting(
+            db,
+            crate::core::settings_service::REMOTE_MODE_KEY,
+            mode.as_str(),
+        )
+        .await?;
+        self.sync_config(db, app).await;
+        Ok(())
     }
 
     /// Periodic presence re-evaluation. Runs until app shutdown.
@@ -207,28 +304,27 @@ impl RemoteManager {
                 }
             }
             Err(e) => {
-                if e == "未登录同步账号" {
-                    // No sync account configured: single-device legacy behavior.
-                    self.inner.lock().await.logged_out = false;
-                    Role::Active
-                } else if e == "登录已过期，请重新登录" {
-                    // Logged out after having had an account: force channels
-                    // OFF. Hysteresis must not apply — staying Active on a
-                    // logged-out device could double-hold the connection with
-                    // the user's other still-logged-in devices.
-                    let mut inner = self.inner.lock().await;
-                    inner.logged_out = true;
-                    inner.role = Role::Unknown;
-                    return;
-                } else {
-                    tracing::warn!(error = %e, "remote arbitration: presence query failed, keeping previous role");
+                let mut inner = self.inner.lock().await;
+                inner.fallback = true;
+                if matches!(inner.role, Role::Standby { .. }) {
+                    // We know another device was the holder before the relay
+                    // became unreachable. Keep standby rather than risking a
+                    // duplicate reply; the user can explicitly switch to local
+                    // mode from the settings page.
+                    tracing::warn!(error = %e, "remote arbitration: presence query failed, keeping standby role");
                     return;
                 }
+                // No account, expired login, relay outage: remote must keep
+                // working on this device. The user explicitly opted into the
+                // possibility of duplicate replies by staying in this mode.
+                tracing::warn!(error = %e, "remote arbitration: presence query failed, falling back to local active");
+                inner.role = Role::Active;
+                return;
             }
         };
 
         let mut inner = self.inner.lock().await;
-        inner.logged_out = false;
+        inner.fallback = false;
         if inner.role != role {
             tracing::info!(role = role.label(), "remote arbitration role changed");
             inner.role = role;
@@ -245,10 +341,15 @@ impl RemoteManager {
         let weixin_cfg = remote.weixin.clone();
 
         let mut inner = self.inner.lock().await;
-        let active = inner.role == Role::Active;
+        // Local mode always runs. Auto mode runs when this device is the
+        // elected holder, or when presence lookup failed and we fell back to
+        // local active. A known standby stays off until manual takeover.
+        let active = inner.mode == RemoteMode::Local || inner.role == Role::Active;
+        let mode_fp = inner.mode.as_str();
         let standby_detail = match &inner.role {
-            Role::Standby { holder_name, .. } => Some(format!("由 {holder_name} 接管")),
-            Role::Unknown if inner.logged_out => Some("登录账号后启用".to_string()),
+            Role::Standby { holder_name, .. } if inner.mode == RemoteMode::Auto => {
+                Some(format!("由 {holder_name} 接管"))
+            }
             _ => None,
         };
 
@@ -256,12 +357,12 @@ impl RemoteManager {
         for bot in &remote.feishu_bots {
             let key = format!("feishu:{}", bot.app_id);
             let want = active && bot.enabled && !bot.app_id.is_empty() && !bot.app_secret.is_empty();
-            let fingerprint = format!("{}:{}", bot.enabled, bot.app_secret);
+            let fingerprint = format!("{mode_fp}:{}:{}", bot.enabled, bot.app_secret);
             desired.push((key, want, fingerprint));
         }
         {
             let want = active && weixin_cfg.enabled && !weixin_cfg.bot_token.is_empty();
-            let fingerprint = format!("{}:{}", weixin_cfg.enabled, weixin_cfg.bot_token);
+            let fingerprint = format!("{mode_fp}:{}:{}", weixin_cfg.enabled, weixin_cfg.bot_token);
             desired.push(("weixin".to_string(), want, fingerprint));
         }
         let desired_keys: std::collections::HashSet<&str> =
@@ -363,6 +464,18 @@ impl RemoteManager {
             slot.detail = detail;
         }
         self.emit_status(app).await;
+    }
+
+    /// A channel task ended without being canceled (lease lost, WeChat
+    /// session invalid, etc.). Clear its runtime/signature so the next
+    /// `sync_config` pass can restart it — otherwise a stopped task leaves a
+    /// stale signature and the channel stays "已停止" forever.
+    pub async fn channel_exited(&self, key: &str) {
+        let mut inner = self.inner.lock().await;
+        if let Some(slot) = inner.slots.get_mut(key) {
+            slot.runtime = None;
+            slot.signature = None;
+        }
     }
 
     // ------------------------------------------------------------ weixin login

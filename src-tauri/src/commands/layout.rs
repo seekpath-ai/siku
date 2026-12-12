@@ -69,6 +69,14 @@ pub struct LayoutImportResult {
 }
 
 #[derive(Debug, Clone, serde::Serialize)]
+pub struct LayoutBundleExportResult {
+    pub dest: String,
+    pub pages: Vec<u16>,
+    pub assets: usize,
+    pub missing: Vec<String>,
+}
+
+#[derive(Debug, Clone, serde::Serialize)]
 pub struct LayoutPageMeta {
     pub page: u16,
     pub status: String,
@@ -360,6 +368,32 @@ pub async fn paper_layout_page(
     match row {
         Some((json, diagnostics)) => {
             let mut result: LayoutPageResult = serde_json::from_str(&json).map_err(|e| format!("layout page: {e}"))?;
+            let missing_columns = result.blocks.iter().any(|b| b.column.is_none());
+            if missing_columns {
+                crate::pdf::layout::compute_columns(result.width, &mut result.blocks);
+            }
+            let mut link_changed = false;
+            if page > 1 && result.blocks.iter().any(|b| b.continues_previous && b.continues_from.is_none()) {
+                let prev_row: Option<(String,)> = sqlx::query_as(
+                    "SELECT page_json FROM paper_layout_pages WHERE paper_id = ? AND page = ?",
+                ).bind(&id).bind(page as i64 - 1).fetch_optional(&state.db).await.map_err(|e| format!("db: {e}"))?;
+                if let Some((prev_json,)) = prev_row {
+                    if let Ok(prev) = serde_json::from_str::<LayoutPageResult>(&prev_json) {
+                        if let Some(prev_id) = prev.blocks.iter()
+                            .filter(|b| b.visible && matches!(b.kind.as_str(), "paragraph" | "abstract"))
+                            .max_by_key(|b| b.order).map(|b| b.id.clone())
+                        {
+                            if let Some(block) = result.blocks.iter_mut()
+                                .filter(|b| b.visible && matches!(b.kind.as_str(), "paragraph" | "abstract"))
+                                .find(|b| b.continues_previous && b.continues_from.is_none())
+                            {
+                                block.continues_from = Some(prev_id);
+                                link_changed = true;
+                            }
+                        }
+                    }
+                }
+            }
             if let Ok(diag) = serde_json::from_str::<serde_json::Value>(&diagnostics) {
                 if result.diagnostics.is_none() {
                     result.diagnostics = diag.get("diagnostics").and_then(|v| serde_json::from_value(v.clone()).ok());
@@ -367,6 +401,9 @@ pub async fn paper_layout_page(
                 if result.error.is_none() {
                     result.error = diag.get("error").and_then(|v| serde_json::from_value(v.clone()).ok());
                 }
+            }
+            if missing_columns || link_changed {
+                let _ = save_page_for_edit(&state.db, &state.app_data_dir, &id, &result).await;
             }
             resolve_block_assets(&mut result, &state.app_data_dir);
             // Asset hydration is best-effort: a missing/remote PDF or a bad
@@ -767,6 +804,13 @@ pub async fn paper_layout_generate(
     };
     drop(partial_tx);
     let _ = writer.await;
+    // The writer persists each page as it arrives, before cross-page links can
+    // be resolved. Persist the finalized pages once more.
+    if let Ok(layout) = &layout_result {
+        for page in layout.pages.iter().filter(|p| p.error.is_none()) {
+            let _ = save_page_for_edit(&state.db, &state.app_data_dir, &id, page).await;
+        }
+    }
     LAYOUT_ABORTS.lock().unwrap().remove(&id);
     state.cancel_tokens.lock().await.remove(&cancel_key);
     let done_pages: i64 = sqlx::query_scalar(
@@ -872,6 +916,222 @@ fn artifact_source(state: &crate::AppState, id: &str, page: u16, kind: &str) -> 
         _ => return None,
     };
     path.exists().then_some(path)
+}
+
+fn bundle_pdf_sha256(path: &std::path::Path) -> String {
+    let mut hasher = Sha256::new();
+    if let Ok(mut file) = std::fs::File::open(path) {
+        let mut buf = [0u8; 64 * 1024];
+        while let Ok(n) = file.read(&mut buf) {
+            if n == 0 { break; }
+            hasher.update(&buf[..n]);
+        }
+    }
+    format!("{:x}", hasher.finalize())
+}
+
+#[tauri::command]
+pub async fn paper_layout_export_layout_bundle(
+    state: State<'_, crate::AppState>,
+    id: String,
+    dest: String,
+) -> Result<LayoutBundleExportResult, String> {
+    use std::io::Write as _;
+    use zip::write::SimpleFileOptions;
+
+    let paper = paper_service::get_paper(&state.db, &id).await.map_err(|e| e.to_string())?;
+    let rel = paper.file_path.as_deref().ok_or_else(|| "该文献没有关联的 PDF 文件".to_string())?;
+    let pdf = crate::file_store::resolve_blob_path(&state.app_data_dir, rel);
+    if !pdf.exists() { return Err("PDF 文件不存在".into()); }
+    let layout_meta: Option<(String, String, String)> = sqlx::query_as(
+        "SELECT model, prompt_version, frontmatter_json FROM paper_layouts WHERE paper_id = ?",
+    ).bind(&id).fetch_optional(&state.db).await.map_err(|e| format!("db: {e}"))?;
+    let Some((model, prompt_version, frontmatter_json)) = layout_meta else {
+        return Err("该文献还没有 AI 版式".into());
+    };
+    let rows: Vec<(i64, String)> = sqlx::query_as(
+        "SELECT page, page_json FROM paper_layout_pages WHERE paper_id = ? ORDER BY page",
+    ).bind(&id).fetch_all(&state.db).await.map_err(|e| format!("db: {e}"))?;
+    if rows.is_empty() { return Err("该文献没有页面版式".into()); }
+
+    if let Some(parent) = std::path::Path::new(&dest).parent() {
+        std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    }
+    let file = std::fs::File::create(&dest).map_err(|e| e.to_string())?;
+    let mut zip = zip::ZipWriter::new(file);
+    let options = SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
+    let mut pages: Vec<serde_json::Value> = Vec::new();
+    let mut page_numbers = Vec::new();
+    let mut asset_count = 0usize;
+    let mut missing = Vec::new();
+
+    for (page_no, page_json) in rows {
+        let mut page: LayoutPageResult = serde_json::from_str(&page_json)
+            .map_err(|e| format!("第 {page_no} 页 page_json 无法解析: {e}"))?;
+        if page.blocks.iter().any(|b| b.column.is_none()) {
+            crate::pdf::layout::compute_columns(page.width, &mut page.blocks);
+        }
+        for block in &mut page.blocks {
+            let Some(asset) = block.asset.clone() else { continue };
+            let path = std::path::Path::new(&asset);
+            let abs = if path.is_absolute() { path.to_path_buf() } else { state.app_data_dir.join(path) };
+            if !abs.exists() {
+                missing.push(format!("p{page_no}:{}", block.id));
+                continue;
+            }
+            let ext = abs.extension().and_then(|e| e.to_str()).unwrap_or("png")
+                .chars().filter(|c| c.is_ascii_alphanumeric()).collect::<String>();
+            let filename = format!("p{:03}-{}.{}", page_no, block.id, if ext.is_empty() { "png" } else { &ext });
+            let bundle_path = format!("assets/{filename}");
+            let bytes = std::fs::read(&abs).map_err(|e| e.to_string())?;
+            zip.start_file(&bundle_path, options).map_err(|e| e.to_string())?;
+            zip.write_all(&bytes).map_err(|e| e.to_string())?;
+            block.markdown = block.markdown.replace(&asset, &bundle_path);
+            block.asset = Some(bundle_path);
+            asset_count += 1;
+        }
+        pages.push(serde_json::to_value(&page).map_err(|e| e.to_string())?);
+        page_numbers.push(page_no as u16);
+    }
+
+    let layout = serde_json::json!({
+        "schema_version": "layout-bundle-v1",
+        "paper_id": id,
+        "model": model,
+        "prompt_version": prompt_version,
+        "frontmatter": serde_json::from_str::<serde_json::Value>(&frontmatter_json).unwrap_or_else(|_| serde_json::json!({})),
+        "pages": pages,
+    });
+    zip.start_file("layout.json", options).map_err(|e| e.to_string())?;
+    zip.write_all(serde_json::to_string_pretty(&layout).unwrap_or_default().as_bytes()).map_err(|e| e.to_string())?;
+
+    let manifest = serde_json::json!({
+        "schema_version": "layout-bundle-v1",
+        "siku_version": env!("CARGO_PKG_VERSION"),
+        "created_at": crate::core::time::now_iso(),
+        "paper": {
+            "title": paper.title,
+            "page_count": paper.page_count,
+            "pdf_sha256": bundle_pdf_sha256(&pdf),
+        },
+        "layout": {
+            "model": model,
+            "prompt_version": prompt_version,
+            "origin": "ai-layout",
+        },
+        "files": ["layout.json"],
+    });
+    zip.start_file("manifest.json", options).map_err(|e| e.to_string())?;
+    zip.write_all(serde_json::to_string_pretty(&manifest).unwrap_or_default().as_bytes()).map_err(|e| e.to_string())?;
+    zip.finish().map_err(|e| e.to_string())?;
+
+    Ok(LayoutBundleExportResult {
+        dest,
+        pages: page_numbers,
+        assets: asset_count,
+        missing,
+    })
+}
+
+#[tauri::command]
+pub async fn paper_layout_import_layout_bundle(
+    state: State<'_, crate::AppState>,
+    id: String,
+    zip_path: String,
+    overwrite: bool,
+) -> Result<LayoutImportResult, String> {
+    use std::io::Read as _;
+    use zip::ZipArchive;
+    let file = std::fs::File::open(&zip_path).map_err(|e| format!("打开 bundle 失败: {e}"))?;
+    let mut archive = ZipArchive::new(file).map_err(|e| format!("读取 bundle 失败: {e}"))?;
+    let mut manifest_text = String::new();
+    archive.by_name("manifest.json").map_err(|_| "bundle 缺少 manifest.json".to_string())?
+        .read_to_string(&mut manifest_text).map_err(|e| e.to_string())?;
+    let manifest: serde_json::Value = serde_json::from_str(&manifest_text).map_err(|e| format!("manifest.json 无效: {e}"))?;
+    let mut layout_text = String::new();
+    archive.by_name("layout.json").map_err(|_| "bundle 缺少 layout.json".to_string())?
+        .read_to_string(&mut layout_text).map_err(|e| e.to_string())?;
+    let layout: serde_json::Value = serde_json::from_str(&layout_text).map_err(|e| format!("layout.json 无效: {e}"))?;
+    if layout["schema_version"].as_str() != Some("layout-bundle-v1") {
+        return Err("不支持的 layout bundle 版本".into());
+    }
+
+    let paper = paper_service::get_paper(&state.db, &id).await.map_err(|e| e.to_string())?;
+    let rel = paper.file_path.as_deref().ok_or_else(|| "该文献没有关联的 PDF 文件".to_string())?;
+    let pdf = crate::file_store::resolve_blob_path(&state.app_data_dir, rel);
+    let expected = manifest["paper"]["pdf_sha256"].as_str().unwrap_or("");
+    if !expected.is_empty() && bundle_pdf_sha256(&pdf) != expected {
+        return Err("PDF 哈希与 bundle 不一致，拒绝导入".into());
+    }
+    let out_dir = state.app_data_dir.join("layout_assets").join(&id);
+    std::fs::create_dir_all(&out_dir).map_err(|e| e.to_string())?;
+    let page_values = layout["pages"].as_array().ok_or_else(|| "layout.json 缺少 pages".to_string())?;
+    let mut imported = Vec::new();
+    let mut skipped = Vec::new();
+    let mut errors = Vec::new();
+    let total_pages = page_values.len();
+
+    for value in page_values {
+        let mut page: LayoutPageResult = serde_json::from_value(value.clone())
+            .map_err(|e| format!("页面数据无效: {e}"))?;
+        let page_no = page.page;
+        let exists: Option<(i64,)> = sqlx::query_as(
+            "SELECT page FROM paper_layout_pages WHERE paper_id = ? AND page = ?",
+        ).bind(&id).bind(page_no as i64).fetch_optional(&state.db).await.map_err(|e| format!("db: {e}"))?;
+        if exists.is_some() && !overwrite {
+            skipped.push(page_no);
+            continue;
+        }
+        for block in &mut page.blocks {
+            let Some(asset) = block.asset.clone() else { continue };
+            if !asset.starts_with("assets/") { continue; }
+            let name = std::path::Path::new(&asset).file_name().and_then(|s| s.to_str()).unwrap_or("asset.png");
+            let safe: String = name.chars().map(|c| if c.is_ascii_alphanumeric() || c == '.' || c == '-' || c == '_' { c } else { '_' }).collect();
+            let target = out_dir.join(&safe);
+            let mut entry = match archive.by_name(&asset) { Ok(e) => e, Err(_) => { errors.push(format!("p{page_no}:{asset} 缺失")); continue; } };
+            let mut bytes = Vec::new();
+            entry.read_to_end(&mut bytes).map_err(|e| e.to_string())?;
+            std::fs::write(&target, bytes).map_err(|e| e.to_string())?;
+            let rel_asset = format!("layout_assets/{id}/{safe}");
+            block.markdown = block.markdown.replace(&asset, &rel_asset);
+            block.asset = Some(rel_asset);
+        }
+        let page_json = serde_json::to_string(&page).map_err(|e| e.to_string())?;
+        let now = crate::core::time::now_iso();
+        sqlx::query(
+            "INSERT INTO paper_layout_pages
+               (paper_id, page, status, page_json, diagnostics_json, request_json, origin, updated_at)
+             VALUES (?, ?, 'done', ?, '{}', '{}', 'external-import', ?)
+             ON CONFLICT(paper_id, page) DO UPDATE SET
+               status='done', page_json=excluded.page_json,
+               diagnostics_json='{}', origin='external-import', updated_at=excluded.updated_at",
+        ).bind(&id).bind(page_no as i64).bind(page_json).bind(&now)
+            .execute(&state.db).await.map_err(|e| format!("db: {e}"))?;
+        imported.push(page_no);
+    }
+
+    let done_pages: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM paper_layout_pages WHERE paper_id = ? AND status = 'done'",
+    ).bind(&id).fetch_one(&state.db).await.unwrap_or(0);
+    let front = layout.get("frontmatter").cloned().unwrap_or_else(|| serde_json::json!({}));
+    let front_json = serde_json::to_string(&front).unwrap_or_else(|_| "{}".into());
+    let imported_hash = source_hash(&pdf, "external-import");
+    let now = crate::core::time::now_iso();
+    sqlx::query(
+        "INSERT INTO paper_layouts
+           (paper_id, source_hash, model, prompt_version, layout_json, complete,
+            total_pages, done_pages, frontmatter_json, updated_at, created_at)
+         VALUES (?, ?, 'external-import', ?, '{}', ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(paper_id) DO UPDATE SET
+           source_hash=excluded.source_hash, prompt_version=excluded.prompt_version,
+           complete=excluded.complete, total_pages=excluded.total_pages,
+           done_pages=excluded.done_pages, frontmatter_json=excluded.frontmatter_json,
+           updated_at=excluded.updated_at",
+    ).bind(&id).bind(imported_hash).bind(PROMPT_VERSION).bind((done_pages as usize == total_pages) as i64)
+        .bind(total_pages as i64).bind(done_pages).bind(front_json).bind(&now).bind(&now)
+        .execute(&state.db).await.map_err(|e| format!("db: {e}"))?;
+
+    Ok(LayoutImportResult { imported, skipped, errors })
 }
 
 #[tauri::command]
@@ -1247,7 +1507,9 @@ pub async fn paper_layout_update_block(
     if let Some(bbox) = patch.get("bbox").and_then(parse_bbox) { block.bbox = bbox; }
     if let Some(asset) = patch.get("asset").and_then(|v| v.as_str()) { block.asset = Some(asset.to_string()); }
     block.edited = true;
-    let updated = block.clone();
+    crate::pdf::layout::compute_columns(data.width, &mut data.blocks);
+    let updated = data.blocks.iter().find(|b| b.id == block_id).cloned()
+        .ok_or_else(|| "更新后块丢失".to_string())?;
     save_page_for_edit(&state.db, &state.app_data_dir, &id, &data).await?;
     Ok(updated)
 }
@@ -1293,7 +1555,9 @@ pub async fn paper_layout_recrop_block(
     } else if matches!(block.kind.as_str(), "figure" | "table") {
         block.markdown = format!("![]({asset})");
     }
-    let updated = block.clone();
+    crate::pdf::layout::compute_columns(data.width, &mut data.blocks);
+    let updated = data.blocks.iter().find(|b| b.id == block_id).cloned()
+        .ok_or_else(|| "重裁后块丢失".to_string())?;
     save_page_for_edit(&state.db, &state.app_data_dir, &id, &data).await?;
     Ok(updated)
 }
@@ -1489,7 +1753,8 @@ pub async fn paper_layout_merge_blocks(
     }
     let touched: Vec<u16> = [a_page, b_page].into_iter().collect();
     for page_no in touched {
-        if let Some(page) = pages.get(&page_no) {
+        if let Some(page) = pages.get_mut(&page_no) {
+            crate::pdf::layout::compute_columns(page.width, &mut page.blocks);
             save_layout_page(&state.db, &id, page).await?;
         }
     }
@@ -1539,7 +1804,8 @@ pub async fn paper_layout_unmerge_block(
     }
     restored_pages.insert(survivor_page);
     for page_no in restored_pages {
-        if let Some(page) = pages.get(&page_no) {
+        if let Some(page) = pages.get_mut(&page_no) {
+            crate::pdf::layout::compute_columns(page.width, &mut page.blocks);
             save_layout_page(&state.db, &id, page).await?;
         }
     }
@@ -1575,6 +1841,190 @@ pub async fn paper_layout_split_flow(
         save_layout_page(&state.db, &id, page).await?;
     }
     Ok(())
+}
+
+#[tauri::command]
+#[instrument(skip(state))]
+pub async fn paper_layout_split_block(
+    state: State<'_, crate::AppState>,
+    id: String,
+    page: u16,
+    block_id: String,
+    split_before_source_id: String,
+) -> Result<Vec<LayoutBlock>, String> {
+    let paper = paper_service::get_paper(&state.db, &id).await.map_err(|e| e.to_string())?;
+    let rel = paper.file_path.as_deref().ok_or_else(|| "该文献没有关联的 PDF 文件".to_string())?;
+    let pdf = crate::file_store::resolve_blob_path(&state.app_data_dir, rel);
+    let layout_pages = crate::pdf::extractor::extract_layout_pages(&pdf).map_err(|e| e.to_string())?;
+    let layout_page = layout_pages.into_iter().find(|p| p.page == page)
+        .ok_or_else(|| format!("找不到第 {page} 页源行"))?;
+
+    let mut data = load_page_for_edit(&state.db, &id, page).await?;
+    let pos = data.blocks.iter().position(|b| b.id == block_id)
+        .ok_or_else(|| "没有找到这个 block".to_string())?;
+    if !data.blocks[pos].merged_from.is_empty() {
+        return Err("该块是合并块，请先取消合并".into());
+    }
+    if matches!(data.blocks[pos].kind.as_str(), "figure" | "table" | "formula") {
+        return Err("图表/公式块不能拆分；请使用区域编辑".into());
+    }
+    let ids = data.blocks[pos].source_ids.clone();
+    let split = ids.iter().position(|s| s == &split_before_source_id)
+        .ok_or_else(|| "拆分点必须在该 block 的 source_ids 内".to_string())?;
+    if split == 0 || split >= ids.len() {
+        return Err("拆分点不能在首行之前或末尾".into());
+    }
+    let left_ids = ids[..split].to_vec();
+    let right_ids = ids[split..].to_vec();
+
+    let bbox_for = |slice: &[String]| -> [f32; 4] {
+        let mut boxes: Vec<[f32; 4]> = Vec::new();
+        for (i, line) in layout_page.lines.iter().enumerate() {
+            let line_id = format!("p{}-l{}", page, i + 1);
+            if slice.iter().any(|id| id == &line_id) {
+                boxes.push(line.bbox);
+            }
+        }
+        if boxes.is_empty() { return data.blocks[pos].bbox; }
+        [
+            boxes.iter().map(|b| b[0]).fold(f32::INFINITY, f32::min),
+            boxes.iter().map(|b| b[1]).fold(f32::INFINITY, f32::min),
+            boxes.iter().map(|b| b[2]).fold(f32::NEG_INFINITY, f32::max),
+            boxes.iter().map(|b| b[3]).fold(f32::NEG_INFINITY, f32::max),
+        ]
+    };
+
+    let previous_group = data.blocks[pos].split_group_id.clone();
+    let mut split_ancestors = data.blocks[pos].split_ancestors.clone();
+    if let Some(group) = previous_group.clone() {
+        split_ancestors.insert(0, group);
+    } else if let Some(group) = data.blocks[pos].split_parent_group.clone() {
+        split_ancestors.insert(0, group);
+    }
+    let original = data.blocks[pos].clone();
+    let mut first = original.clone();
+    let mut second = original.clone();
+    first.source_ids = left_ids.clone();
+    second.source_ids = right_ids.clone();
+    first.source_text = crate::pdf::layout::join_source_text(&layout_page, &left_ids, false);
+    second.source_text = crate::pdf::layout::join_source_text(&layout_page, &right_ids, false);
+    first.bbox = bbox_for(&left_ids);
+    second.bbox = bbox_for(&right_ids);
+    first.parts = vec![first.bbox];
+    second.parts = vec![second.bbox];
+    first.part_pages.clear();
+    second.part_pages.clear();
+    first.markdown = first.source_text.clone();
+    second.markdown = second.source_text.clone();
+    first.column = None;
+    second.column = None;
+    first.flow_id = None;
+    second.flow_id = None;
+    first.continues_from = None;
+    second.continues_from = None;
+    first.continues_previous = false;
+    second.continues_previous = false;
+    first.continuation = None;
+    second.continuation = None;
+    first.merged_from.clear();
+    second.merged_from.clear();
+    first.merged_into = None;
+    second.merged_into = None;
+    first.edited = true;
+    second.edited = true;
+    let split_group_id = format!("split-{block_id}-{}", crate::core::time::now_iso().replace(':', ""));
+    first.split_group_id = Some(split_group_id.clone());
+    second.split_group_id = Some(split_group_id.clone());
+    first.split_parent = Some(block_id.clone());
+    second.split_parent = Some(block_id.clone());
+    first.split_order = Some(0);
+    second.split_order = Some(1);
+    first.split_parent_group = previous_group.clone();
+    second.split_parent_group = previous_group;
+    first.split_ancestors = split_ancestors.clone();
+    second.split_ancestors = split_ancestors;
+    second.id = format!("{block_id}-split");
+    if data.blocks.iter().any(|b| b.id == second.id) {
+        second.id = format!("{block_id}-split-{}", crate::core::time::now_iso().replace(':', ""));
+    }
+    second.order = original.order + 1;
+    data.blocks[pos] = first;
+    data.blocks.insert(pos + 1, second);
+    for (i, b) in data.blocks.iter_mut().enumerate() { b.order = (i + 1) as i32; }
+    data.blocks.sort_by_key(|b| (b.order, b.id.clone()));
+    crate::pdf::layout::compute_columns(data.width, &mut data.blocks);
+    save_page_for_edit(&state.db, &state.app_data_dir, &id, &data).await?;
+    Ok(data.blocks.into_iter().filter(|b| b.id == block_id || b.id.starts_with(&format!("{block_id}-split"))).collect())
+}
+
+#[tauri::command]
+#[instrument(skip(state))]
+pub async fn paper_layout_undo_split(
+    state: State<'_, crate::AppState>,
+    id: String,
+    page: u16,
+    split_group_id: String,
+) -> Result<Vec<LayoutBlock>, String> {
+    let mut pages = load_layout_pages(&state.db, &id).await?;
+    let mut page_data = pages.get_mut(&page).ok_or_else(|| format!("缺少第 {page} 页布局"))?.clone();
+    let mut group: Vec<(usize, LayoutBlock)> = page_data.blocks.iter().cloned().enumerate()
+        .filter(|(_, b)| b.split_group_id.as_deref() == Some(split_group_id.as_str()))
+        .collect();
+    if group.len() < 2 {
+        return Err("拆分片段不完整，无法撤销".into());
+    }
+    group.sort_by_key(|(_, b)| b.split_order.unwrap_or(0));
+    let first = group[0].1.clone();
+    let second = group[1].1.clone();
+    let parent = first.split_parent.clone().unwrap_or_else(|| first.id.clone());
+    let insert_at = group.iter().map(|(i, _)| *i).min().unwrap_or(page_data.blocks.len());
+
+    let paper = paper_service::get_paper(&state.db, &id).await.map_err(|e| e.to_string())?;
+    let rel = paper.file_path.as_deref().ok_or_else(|| "该文献没有关联的 PDF 文件".to_string())?;
+    let pdf = crate::file_store::resolve_blob_path(&state.app_data_dir, rel);
+    let layout_pages = crate::pdf::extractor::extract_layout_pages(&pdf).map_err(|e| e.to_string())?;
+    let layout_page = layout_pages.into_iter().find(|p| p.page == page);
+
+    let mut merged = first.clone();
+    merged.id = parent.clone();
+    merged.source_ids = first.source_ids.iter().chain(second.source_ids.iter()).cloned().collect();
+    merged.source_text = if let Some(lp) = &layout_page {
+        crate::pdf::layout::join_source_text(lp, &merged.source_ids, false)
+    } else {
+        format!("{} {}", first.source_text, second.source_text)
+    };
+    merged.bbox = [
+        first.bbox[0].min(second.bbox[0]), first.bbox[1].min(second.bbox[1]),
+        first.bbox[2].max(second.bbox[2]), first.bbox[3].max(second.bbox[3]),
+    ];
+    merged.parts = vec![merged.bbox];
+    merged.part_pages.clear();
+    merged.markdown = merged.source_text.clone();
+    merged.flow_id = None;
+    merged.continues_from = None;
+    merged.continues_previous = false;
+    merged.continuation = None;
+    let mut ancestors = first.split_ancestors.clone();
+    let parent_group = if !ancestors.is_empty() {
+        ancestors.remove(0).into()
+    } else {
+        first.split_parent_group.clone()
+    };
+    merged.split_group_id = parent_group;
+    merged.split_parent = None;
+    merged.split_order = None;
+    merged.split_parent_group = None;
+    merged.split_ancestors = ancestors;
+    merged.edited = true;
+
+    page_data.blocks.retain(|b| b.split_group_id.as_deref() != Some(split_group_id.as_str()));
+    let insert_at = insert_at.min(page_data.blocks.len());
+    page_data.blocks.insert(insert_at, merged);
+    for (i, b) in page_data.blocks.iter_mut().enumerate() { b.order = (i + 1) as i32; }
+    page_data.blocks.sort_by_key(|b| (b.order, b.id.clone()));
+    crate::pdf::layout::compute_columns(page_data.width, &mut page_data.blocks);
+    save_layout_page(&state.db, &id, &page_data).await?;
+    Ok(page_data.blocks)
 }
 
 #[tauri::command]

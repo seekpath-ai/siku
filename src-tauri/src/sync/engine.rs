@@ -821,6 +821,7 @@ impl SyncEngine {
             return Ok(());
         }
         let sent = msg.changes.len() as i64;
+        let summary = summarize_changeset(&msg);
         let envelope = SyncMessage::Changeset(msg);
         let json = serde_json::to_string(&envelope).context("serialize changeset")?;
         let (ciphertext, nonce) =
@@ -857,7 +858,15 @@ impl SyncEngine {
                     self.set_last_error(Some(e.to_string())).await;
                 }
                 warn!(error = %e, "mailbox deposit unacknowledged; writing to outbox");
-                self.write_outbox(to_device_id, &ciphertext, &nonce, &message_id).await?;
+                self.write_outbox(
+                    to_device_id,
+                    &ciphertext,
+                    &nonce,
+                    &message_id,
+                    Some(&summary),
+                    Some(&e.to_string()),
+                )
+                .await?;
                 self.refresh_outbox_count().await;
             }
         }
@@ -1046,8 +1055,19 @@ impl SyncEngine {
         ciphertext: &[u8],
         nonce: &[u8],
         message_id: &str,
+        summary: Option<&str>,
+        last_error: Option<&str>,
     ) -> Result<()> {
-        write_outbox_row(&self.db, to_device_id, ciphertext, nonce, message_id).await
+        write_outbox_row(
+            &self.db,
+            to_device_id,
+            ciphertext,
+            nonce,
+            message_id,
+            summary,
+            last_error,
+        )
+        .await
     }
 
     async fn refresh_outbox_count(&self) {
@@ -1390,6 +1410,23 @@ async fn prune_outbox(db: &SqlitePool) -> Result<()> {
 /// deposit payload expects; they are only validated here. Re-sending reuses
 /// the stored `message_id`, so the relay dedupes retransmits of a deposit it
 /// already stored (idempotent retry).
+/// Record why a queued batch failed so the "查看待投递" dialog can explain it.
+/// Transport outages don't bump `retry_count` (they are not poison messages),
+/// but still update `last_attempt_at`/`last_error` for diagnostics.
+async fn mark_outbox_failure(db: &SqlitePool, id: &str, error: &str, bump_retry: bool) {
+    let _ = sqlx::query(
+        "UPDATE sync_outbox
+         SET last_error = ?, last_attempt_at = ?, retry_count = COALESCE(retry_count, 0) + ?
+         WHERE id = ?",
+    )
+    .bind(error.chars().take(300).collect::<String>())
+    .bind(crate::core::time::now_iso())
+    .bind(if bump_retry { 1i64 } else { 0 })
+    .bind(id)
+    .execute(db)
+    .await;
+}
+
 pub async fn flush_outbox_with(
     db: &SqlitePool,
     relay: &crate::sync::relay_client::RelayClient,
@@ -1484,16 +1521,14 @@ pub async fn flush_outbox_with(
                 // 账号级配额对后续所有行同样生效，直接停止本轮 flush；消息
                 // 留在 outbox，扩容后下一次 flush 自动恢复。
                 set_quota_exceeded(true);
+                mark_outbox_failure(db, &id, "云端存储已满，等待扩容后重试", false).await;
                 warn!(id = %id, "outbox deposit rejected: quota exceeded; will retry after upgrade");
                 break;
             }
             Err(crate::sync::relay_client::AckError::Rejected(e)) => {
                 // Explicitly rejected (e.g. per-device target not in the room):
                 // keep the row for a later retry — the peer may join later.
-                sqlx::query("UPDATE sync_outbox SET retry_count = retry_count + 1 WHERE id = ?")
-                    .bind(&id)
-                    .execute(db)
-                    .await?;
+                mark_outbox_failure(db, &id, &e, true).await;
                 warn!(id = %id, error = %e, "outbox deposit rejected; will retry");
             }
             Err(e @ (crate::sync::relay_client::AckError::TimedOut
@@ -1504,6 +1539,7 @@ pub async fn flush_outbox_with(
                 // a transport outage does not make the message poison. The
                 // process-level backoff below keeps the next flush from
                 // re-sending the whole backlog on the very next tick.
+                mark_outbox_failure(db, &id, &format!("连接中断，等待网络恢复：{e}"), false).await;
                 warn!(id = %id, error = %e, "outbox deposit unconfirmed; pausing flush");
                 transport_failed = true;
                 break;
@@ -1564,6 +1600,7 @@ pub async fn deliver_changes_mailbox(
         let slice_to = slice.to_db_version;
         let slice_rows = slice.changes.len();
         let cursor_target = if i + 1 == n_slices { final_to } else { slice_to };
+        let summary = summarize_changeset(&slice);
         let json = serde_json::to_string(&SyncMessage::Changeset(slice)).context("serialize")?;
         if json.len() > MAX_MAILBOX_JSON_BYTES {
             // Only reachable when a SINGLE row exceeds the whole budget (e.g.
@@ -1630,7 +1667,16 @@ pub async fn deliver_changes_mailbox(
                     set_quota_exceeded(true);
                 }
                 warn!(to = %to_device_id, error = %e, slice = i + 1, n_slices, "mailbox deposit unacknowledged; queuing to outbox");
-                write_outbox_row(db, to_device_id, &ciphertext, &nonce, &message_id).await?;
+                write_outbox_row(
+                    db,
+                    to_device_id,
+                    &ciphertext,
+                    &nonce,
+                    &message_id,
+                    Some(&summary),
+                    Some(&e.to_string()),
+                )
+                .await?;
                 break;
             }
         }
@@ -2538,25 +2584,50 @@ pub async fn flush_pending_blob_pushes(
 /// reuses it so the relay dedupes retransmits (idempotent retry).
 /// Free function so the command layer (offline mailbox fallback) can enqueue
 /// without a live engine.
+/// Compact per-table row counts for the "待投递" UI. Values/payloads are never
+/// included: the changeset body itself stays encrypted in `ciphertext`.
+pub fn summarize_changeset(changeset: &ChangesetMessage) -> String {
+    let mut tables: std::collections::BTreeMap<&str, usize> = std::collections::BTreeMap::new();
+    for change in &changeset.changes {
+        *tables.entry(change.table.as_str()).or_default() += 1;
+    }
+    let tables: serde_json::Map<String, serde_json::Value> = tables
+        .into_iter()
+        .map(|(table, rows)| (table.to_string(), serde_json::Value::from(rows)))
+        .collect();
+    serde_json::json!({
+        "rows": changeset.changes.len(),
+        "tables": tables,
+    })
+    .to_string()
+}
+
 pub async fn write_outbox_row(
     db: &SqlitePool,
     to_device_id: &str,
     ciphertext: &[u8],
     nonce: &[u8],
     message_id: &str,
+    summary: Option<&str>,
+    last_error: Option<&str>,
 ) -> Result<()> {
     use base64::Engine as _;
+    let now = crate::core::time::now_iso();
     sqlx::query(
-        "INSERT INTO sync_outbox (id, to_device_id, ciphertext, nonce, ttl_seconds, created_at, message_id)
-         VALUES (?, ?, ?, ?, ?, ?, ?)",
+        "INSERT INTO sync_outbox
+         (id, to_device_id, ciphertext, nonce, ttl_seconds, created_at, message_id, kind, summary, last_error, last_attempt_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, 'changeset', ?, ?, ?)",
     )
     .bind(uuid::Uuid::new_v4().to_string())
     .bind(to_device_id)
     .bind(base64::engine::general_purpose::STANDARD.encode(ciphertext))
     .bind(base64::engine::general_purpose::STANDARD.encode(nonce))
     .bind(7 * 24 * 3600i64)
-    .bind(crate::core::time::now_iso())
+    .bind(&now)
     .bind(message_id)
+    .bind(summary)
+    .bind(last_error)
+    .bind(last_error.map(|_| now.as_str()))
     .execute(db)
     .await
     .context("write outbox")?;
@@ -2596,6 +2667,32 @@ mod tests {
     /// process-global state, so a test that engages it must not overlap with
     /// other tests' flushes (they would fast-return and never deliver).
     static FLUSH_TEST_MUTEX: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    #[test]
+    fn summarize_changeset_counts_tables_without_values() {
+        let change = |table: &str| crate::sync::crdt::CrsqlChange {
+            table: table.to_string(),
+            pk: vec![],
+            cid: String::new(),
+            val: None,
+            col_version: 0,
+            db_version: 0,
+            site_id: vec![],
+            cl: 0,
+            seq: 0,
+        };
+        let changeset = ChangesetMessage {
+            changes: vec![change("notes"), change("notes"), change("papers")],
+            from_db_version: 0,
+            to_db_version: 1,
+        };
+        let summary: serde_json::Value =
+            serde_json::from_str(&summarize_changeset(&changeset)).unwrap();
+        assert_eq!(summary["rows"], 3);
+        assert_eq!(summary["tables"]["notes"], 2);
+        assert_eq!(summary["tables"]["papers"], 1);
+        assert!(summary["tables"]["papers"].is_number());
+    }
 
     async fn create_test_db() -> anyhow::Result<(SqlitePool, PathBuf)> {
         let dir = std::env::temp_dir().join(format!(
@@ -4181,7 +4278,7 @@ mod tests {
         let _guard = FLUSH_TEST_MUTEX.lock().unwrap();
         flush_backoff_reset();
         let (db, _dir) = create_test_db().await?;
-        write_outbox_row(&db, "dev-b", b"cipher", &[7u8; 12], "mid-fixed-1").await?;
+        write_outbox_row(&db, "dev-b", b"cipher", &[7u8; 12], "mid-fixed-1", None, None).await?;
 
         let (tx, mut rx) = mpsc::unbounded_channel::<crate::sync::types::RelayClientMsg>();
         let relay = crate::sync::relay_client::RelayClient::new_for_test(tx);
@@ -4227,7 +4324,7 @@ mod tests {
         let (db, _dir) = create_test_db().await?;
         // 13MB raw → ~17.3M base64 chars stored, over the 16 MiB frame cap.
         let jumbo = vec![1u8; 13 * 1024 * 1024];
-        write_outbox_row(&db, "", &jumbo, &[7u8; 12], "mid-jumbo").await?;
+        write_outbox_row(&db, "", &jumbo, &[7u8; 12], "mid-jumbo", None, None).await?;
 
         let (tx, mut rx) = mpsc::unbounded_channel::<crate::sync::types::RelayClientMsg>();
         let relay = crate::sync::relay_client::RelayClient::new_for_test(tx);
@@ -4331,7 +4428,7 @@ mod tests {
         let _guard = FLUSH_TEST_MUTEX.lock().unwrap();
         flush_backoff_reset();
         let (db, _dir) = create_test_db().await?;
-        write_outbox_row(&db, "dev-b", b"cipher", &[7u8; 12], "mid-backoff-1").await?;
+        write_outbox_row(&db, "dev-b", b"cipher", &[7u8; 12], "mid-backoff-1", None, None).await?;
 
         // No ack arrives → the deposit times out (ack-timeout floor, ~3s) and
         // the flush engages the backoff.

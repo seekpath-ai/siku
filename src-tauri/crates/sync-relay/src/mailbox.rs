@@ -24,6 +24,13 @@ use uuid::Uuid;
 pub const DEFAULT_TTL_SECONDS: u64 = 7 * 24 * 3600; // 7 days
 const MAX_MESSAGES_PER_DEVICE: usize = 500;
 
+/// Byte budget for one mailbox poll. A poll is paged by bytes as well as by
+/// message count: a page of 100 multi-MB attachments used to be materialized
+/// in memory and queued whole, which could consume hundreds of MB on the
+/// relay and stall HTTP/WebSocket traffic. A single message larger than the
+/// budget is still returned alone.
+pub const MAILBOX_POLL_MAX_BYTES: usize = 8 * 1024 * 1024;
+
 /// `expires_at` sentinel for rows that never age out: committed state-slot
 /// slices and persistent account-archive WAL rows (deposits that omit
 /// `ttl_seconds`). SQLite INTEGER is i64, so the sentinel fits comfortably.
@@ -69,6 +76,9 @@ CREATE TABLE IF NOT EXISTS mailbox_messages (
     from_device_id TEXT NOT NULL,
     ciphertext    TEXT NOT NULL,
     nonce         TEXT NOT NULL,
+    -- Bytes counted against the account quota (ciphertext + nonce). Stored
+    -- explicitly so quota checks never have to read the ciphertext payloads.
+    payload_bytes INTEGER NOT NULL DEFAULT 0,
     expires_at    INTEGER NOT NULL,
     created_at    INTEGER NOT NULL,
     delivered_at  INTEGER,
@@ -122,6 +132,28 @@ fn ensure_schema(conn: &mut rusqlite::Connection) -> anyhow::Result<()> {
     if has_delivered_at == 0 {
         conn.execute_batch("ALTER TABLE mailbox_messages ADD COLUMN delivered_at INTEGER")?;
     }
+    // Quota bytes used to be recomputed with LENGTH(ciphertext) on every
+    // deposit, which read the entire (multi-hundred-MB) mailbox. Store the
+    // byte count on the row; backfill old rows once (the UPDATE only touches
+    // rows that still have 0, so subsequent starts don't re-read ciphertext).
+    let has_payload_bytes: i64 = conn
+        .prepare("SELECT count(*) FROM pragma_table_info('mailbox_messages') WHERE name = 'payload_bytes'")?
+        .query_map([], |r| r.get(0))?
+        .next()
+        .transpose()?
+        .unwrap_or(0);
+    if has_payload_bytes == 0 {
+        conn.execute_batch(
+            "ALTER TABLE mailbox_messages ADD COLUMN payload_bytes INTEGER NOT NULL DEFAULT 0",
+        )?;
+    }
+    conn.execute(
+        "UPDATE mailbox_messages
+         SET payload_bytes = LENGTH(ciphertext) + LENGTH(nonce)
+         WHERE payload_bytes = 0",
+        [],
+    )?;
+
     // State-slot columns (relay protocol v3). NULL slot_group = WAL row.
     // `dedup_key` mirrors the deposit's dedup key onto the row so a
     // checkpoint's WAL purge can exclude content-addressed blob messages
@@ -149,7 +181,13 @@ fn ensure_schema(conn: &mut rusqlite::Connection) -> anyhow::Result<()> {
     // The slot index references the migrated columns, so it can only be
     // created AFTER the ALTERs above (an existing production db lacks them).
     conn.execute_batch(
-        "CREATE INDEX IF NOT EXISTS idx_mailbox_slot ON mailbox_messages(room_id, from_device_id, slot_group)",
+        "CREATE INDEX IF NOT EXISTS idx_mailbox_slot ON mailbox_messages(room_id, from_device_id, slot_group);
+         -- Covering indexes for quota accounting: the sums must read only
+         -- payload_bytes, never the (often multi-MB) ciphertext rows.
+         CREATE INDEX IF NOT EXISTS idx_mailbox_room_payload
+             ON mailbox_messages(room_id, payload_bytes);
+         CREATE INDEX IF NOT EXISTS idx_mailbox_room_from_slot
+             ON mailbox_messages(room_id, from_device_id, to_device_id, slot_group, expires_at, payload_bytes);",
     )?;
     Ok(())
 }
@@ -262,7 +300,7 @@ impl Mailbox {
     pub fn usage_bytes(&self, room_id: &str) -> i64 {
         let conn = self.conn.lock().unwrap();
         conn.query_row(
-            "SELECT COALESCE(SUM(LENGTH(ciphertext) + LENGTH(nonce)), 0)
+            "SELECT COALESCE(SUM(payload_bytes), 0)
              FROM mailbox_messages WHERE room_id = ?1",
             rusqlite::params![room_id],
             |r| r.get(0),
@@ -402,7 +440,7 @@ impl Mailbox {
             // quota indefinitely.
             let mut usage: i64 = conn
                 .query_row(
-                    "SELECT COALESCE(SUM(LENGTH(ciphertext) + LENGTH(nonce)), 0)
+                    "SELECT COALESCE(SUM(payload_bytes), 0)
                      FROM mailbox_messages WHERE room_id = ?1",
                     rusqlite::params![room_id],
                     |r| r.get(0),
@@ -411,7 +449,7 @@ impl Mailbox {
             if let Some(s) = &slot {
                 let replaced: i64 = conn
                     .query_row(
-                        "SELECT COALESCE(SUM(LENGTH(ciphertext) + LENGTH(nonce)), 0)
+                        "SELECT COALESCE(SUM(payload_bytes), 0)
                          FROM mailbox_messages
                          WHERE room_id = ?1 AND from_device_id = ?2 AND to_device_id = ''
                            AND slot_group IS NOT NULL AND slot_group != ?3 AND expires_at = ?4",
@@ -428,9 +466,9 @@ impl Mailbox {
 
             conn.execute(
                 "INSERT OR IGNORE INTO mailbox_messages
-                 (id, room_id, to_device_id, from_device_id, ciphertext, nonce, expires_at, created_at, seen,
-                  slot_group, slot_index, slot_total, dedup_key)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, '', ?9, ?10, ?11, ?12)",
+                 (id, room_id, to_device_id, from_device_id, ciphertext, nonce, payload_bytes,
+                  expires_at, created_at, seen, slot_group, slot_index, slot_total, dedup_key)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, '', ?10, ?11, ?12, ?13)",
                 rusqlite::params![
                     id,
                     room_id,
@@ -438,6 +476,7 @@ impl Mailbox {
                     from_device_id,
                     ciphertext,
                     nonce,
+                    incoming,
                     expires_at,
                     ts,
                     slot.as_ref().map(|s| s.group.as_str()),
@@ -546,13 +585,15 @@ impl Mailbox {
         let limit = max_count.unwrap_or(100);
         let ts = now();
         let mut out = Vec::new();
+        let mut bytes = 0usize;
         let mut conn = self.conn.lock().unwrap();
         Self::prune(&mut conn, ts);
 
         // 1) Per-device queue (at-least-once): poll marks `delivered_at` and
         // keeps the row; only an ack deletes it. Rows already delivered inside
         // the redelivery window are skipped so a polling loop does not spin on
-        // duplicates.
+        // duplicates. Stop reading at the byte budget as well as the count
+        // limit, so a page of large attachments never becomes a huge Vec.
         let redeliver_before = ts.saturating_sub(REDELIVERY_WINDOW_SECS);
         {
             let mut stmt = match conn.prepare(
@@ -567,24 +608,45 @@ impl Mailbox {
                     return out;
                 }
             };
-            let rows: Vec<MailboxMessage> = stmt
-                .query_map(
-                    rusqlite::params![room_id, device_id, ts, redeliver_before, limit as i64],
-                    |r| row_to_message(r, false),
-                )
-                .ok()
-                .and_then(|m| m.collect::<Result<Vec<_>, _>>().ok())
-                .unwrap_or_default();
+            let rows = match stmt.query_map(
+                rusqlite::params![room_id, device_id, ts, redeliver_before, limit as i64],
+                |r| row_to_message(r, false),
+            ) {
+                Ok(rows) => rows,
+                Err(e) => {
+                    tracing::warn!(error = %e, "mailbox poll query failed");
+                    return out;
+                }
+            };
+            let mut rows = rows;
+            while let Some(row) = rows.next() {
+                let m = match row {
+                    Ok(m) => m,
+                    Err(e) => {
+                        tracing::warn!(error = %e, "mailbox poll row failed");
+                        break;
+                    }
+                };
+                let size = m.ciphertext.len().saturating_add(m.nonce.len());
+                if !out.is_empty() && bytes.saturating_add(size) > MAILBOX_POLL_MAX_BYTES {
+                    break;
+                }
+                bytes = bytes.saturating_add(size);
+                out.push(m);
+                if out.len() >= limit {
+                    break;
+                }
+            }
+            drop(rows);
             drop(stmt);
-            for m in &rows {
+            for m in &out {
                 let _ = conn.execute(
                     "UPDATE mailbox_messages SET delivered_at = ?1 WHERE id = ?2",
                     rusqlite::params![ts, &m.id],
                 );
             }
-            out.extend(rows);
         }
-        if out.len() >= limit {
+        if out.len() >= limit || bytes >= MAILBOX_POLL_MAX_BYTES {
             return out;
         }
 
@@ -605,15 +667,35 @@ impl Mailbox {
                     return out;
                 }
             };
-            let rows: Vec<MailboxMessage> = stmt
-                .query_map(
-                    rusqlite::params![room_id, ts, device_id, remaining as i64],
-                    |r| row_to_message(r, true),
-                )
-                .ok()
-                .and_then(|m| m.collect::<Result<Vec<_>, _>>().ok())
-                .unwrap_or_default();
-            out.extend(rows);
+            let rows = match stmt.query_map(
+                rusqlite::params![room_id, ts, device_id, remaining as i64],
+                |r| row_to_message(r, true),
+            ) {
+                Ok(rows) => rows,
+                Err(e) => {
+                    tracing::warn!(error = %e, "mailbox account poll query failed");
+                    return out;
+                }
+            };
+            let mut rows = rows;
+            while let Some(row) = rows.next() {
+                let m = match row {
+                    Ok(m) => m,
+                    Err(e) => {
+                        tracing::warn!(error = %e, "mailbox account poll row failed");
+                        break;
+                    }
+                };
+                let size = m.ciphertext.len().saturating_add(m.nonce.len());
+                if !out.is_empty() && bytes.saturating_add(size) > MAILBOX_POLL_MAX_BYTES {
+                    break;
+                }
+                bytes = bytes.saturating_add(size);
+                out.push(m);
+                if out.len() >= limit {
+                    break;
+                }
+            }
         }
         out
     }
@@ -1537,6 +1619,85 @@ mod tests {
             .unwrap();
         let rows = account_rows(&mb, "room-a", "dev-a");
         assert_eq!(rows, vec![("state".to_string(), NEVER_EXPIRES)]);
+    }
+
+    /// A poll must respect the byte budget: a page of multi-MB messages must
+    /// never be materialized as one huge Vec.
+    #[test]
+    fn poll_respects_byte_budget() {
+        let (_dir, mb) = temp_mailbox("poll-byte-budget");
+        let chunk = "x".repeat(3 * 1024 * 1024);
+        for _ in 0..6 {
+            mb.deposit(
+                "room-a",
+                "dev-a",
+                ACCOUNT_LEVEL_TARGET,
+                chunk.clone(),
+                "n".into(),
+                None,
+                None,
+                TEST_QUOTA,
+                None,
+                None,
+            )
+            .unwrap();
+        }
+        let page = mb.poll("room-a", "dev-b", Some(100));
+        let bytes: usize = page
+            .iter()
+            .map(|m| m.ciphertext.len() + m.nonce.len())
+            .sum();
+        assert!(!page.is_empty());
+        assert!(bytes <= MAILBOX_POLL_MAX_BYTES, "poll page {bytes} exceeds cap");
+        assert_eq!(page.len(), 2, "8MB budget should fit two 3MB messages");
+    }
+
+    /// Older rows lack payload_bytes; opening the database backfills it so the
+    /// quota check no longer has to read ciphertext, and new deposits persist
+    /// the byte count alongside the payload.
+    #[test]
+    fn payload_bytes_migration_and_quota_accounting() {
+        let dir = temp_dir("payload-bytes-migrate");
+        let path = dir.0.join("mailbox.sqlite");
+        {
+            let conn = rusqlite::Connection::open(&path).unwrap();
+            conn.execute_batch(
+                "CREATE TABLE mailbox_messages (
+                    seq           INTEGER PRIMARY KEY AUTOINCREMENT,
+                    id            TEXT NOT NULL UNIQUE,
+                    room_id       TEXT NOT NULL,
+                    to_device_id  TEXT NOT NULL DEFAULT '',
+                    from_device_id TEXT NOT NULL,
+                    ciphertext    TEXT NOT NULL,
+                    nonce         TEXT NOT NULL,
+                    expires_at    INTEGER NOT NULL,
+                    created_at    INTEGER NOT NULL,
+                    delivered_at  INTEGER,
+                    seen          TEXT NOT NULL DEFAULT ''
+                );",
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO mailbox_messages
+                 (id, room_id, to_device_id, from_device_id, ciphertext, nonce,
+                  expires_at, created_at, seen)
+                 VALUES ('old-1', 'room-a', '', 'dev-old', 'abc', 'de', ?1, 0, '')",
+                rusqlite::params![NEVER_EXPIRES],
+            )
+            .unwrap();
+        }
+        let mb = Mailbox::open(&path).unwrap();
+        assert_eq!(mb.usage_bytes("room-a"), 5, "migration must backfill old rows");
+
+        let err = mb
+            .deposit("room-a", "dev-a", ACCOUNT_LEVEL_TARGET, "xyz".into(), "12".into(), None, None, 9, None, None)
+            .unwrap_err();
+        assert_eq!(err, "quota_exceeded");
+        assert_eq!(mb.usage_bytes("room-a"), 5, "rejected deposit stores nothing");
+
+        mb.deposit("room-a", "dev-a", ACCOUNT_LEVEL_TARGET, "xyz".into(), "12".into(), None, None, 10, None, None)
+            .unwrap();
+        assert_eq!(mb.usage_bytes("room-a"), 10);
     }
 
     /// A checkpoint that replaces a large old generation must not be rejected

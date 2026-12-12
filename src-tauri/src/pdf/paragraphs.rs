@@ -269,19 +269,13 @@ pub fn pdfium_lines(
             reset!();
         }
 
-        // pdfium sometimes keeps two *visual* lines in one of its own lines —
-        // typically a word broken with a printed hyphen ("…Evidence-aware or-"
-        // + "chestration protects…"), where there is no space and no pdfium line
-        // break. Split those apart again so the hyphen rule can drop it, using
-        // the two signals that distinguish a wrap from a sub/superscript: the
-        // baseline steps by about a line, and the glyph starts over at the
-        // column's left edge (a subscript continues mid-line).
+        // A different baseline is a new visual line. This must not depend on
+        // x moving left: PDFium may jump from the bottom of the left column to
+        // the top of the right column with a *larger* x, which previously
+        // concatenated both columns into one page-sized line.
         let em = font.max(6.0);
-        let wrap = any
-            && (baseline_y - y).abs() > em * 0.8
-            && x_end > x_start
-            && x < x_end - em * 2.0;
-        if wrap {
+        let next_line = any && (baseline_y - y).abs() > em * 0.8;
+        if next_line {
             flush!();
             reset!();
         }

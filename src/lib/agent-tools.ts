@@ -28,8 +28,11 @@ export const TOOL_CATEGORIES: AgentToolCategory[] = [
   {
     name: '笔记',
     tools: [
-      { key: 'note_read', label: 'note_read — 读取笔记' },
-      { key: 'note_write', label: 'note_write — 写入笔记' },
+      { key: 'note_read', label: 'note_read — 读取/搜索笔记' },
+      { key: 'note_list', label: 'note_list — 列出笔记目录' },
+      { key: 'note_write', label: 'note_write — 创建/更新笔记' },
+      { key: 'note_create_folder', label: 'note_create_folder — 新建文件夹' },
+      { key: 'note_move', label: 'note_move — 移动笔记/文件夹' },
     ],
   },
   {
@@ -81,10 +84,15 @@ export const TOOL_CATEGORIES: AgentToolCategory[] = [
     tools: [
       { key: 'file_read', label: 'file_read — 读取文件' },
       { key: 'file_list', label: 'file_list — 列出文件' },
-      { key: 'file_grep', label: 'file_grep — 项目内搜索文本' },
+      { key: 'file_stat', label: 'file_stat — 查看文件信息' },
+      { key: 'file_grep', label: 'file_grep — 搜索文本/正则' },
       { key: 'file_glob', label: 'file_glob — 按模式列文件' },
       { key: 'file_write', label: 'file_write — 写文件' },
       { key: 'file_edit', label: 'file_edit — 编辑文件' },
+      { key: 'file_move', label: 'file_move — 移动/重命名' },
+      { key: 'file_copy', label: 'file_copy — 复制文件' },
+      { key: 'file_delete', label: 'file_delete — 删除文件/目录' },
+      { key: 'file_mkdir', label: 'file_mkdir — 创建目录' },
     ],
   },
   {

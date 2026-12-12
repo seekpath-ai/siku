@@ -366,6 +366,7 @@ export interface PaperLayoutBlock {
   bbox: [number, number, number, number];
   parts: [number, number, number, number][];
   part_pages?: number[];
+  column?: string | null;
   merged_from?: { block: PaperLayoutBlock }[];
   merged_into?: string | null;
   flow_id?: string | null;
@@ -381,6 +382,11 @@ export interface PaperLayoutBlock {
   asset: string | null;
   asset_origin?: 'pdf-crop' | 'pasted' | null;
   edited?: boolean;
+  split_group_id?: string | null;
+  split_parent?: string | null;
+  split_order?: number | null;
+  split_parent_group?: string | null;
+  split_ancestors?: string[];
 }
 
 export interface PaperLayoutDiagnostic {
@@ -571,6 +577,21 @@ export interface PaperLayoutImportResult {
   errors: string[];
 }
 
+export interface LayoutBundleExportResult {
+  dest: string;
+  pages: number[];
+  assets: number;
+  missing: string[];
+}
+
+export async function paperLayoutExportLayoutBundle(id: string, dest: string): Promise<LayoutBundleExportResult> {
+  return invoke<LayoutBundleExportResult>('paper_layout_export_layout_bundle', { id, dest });
+}
+
+export async function paperLayoutImportLayoutBundle(id: string, zipPath: string, overwrite: boolean): Promise<PaperLayoutImportResult> {
+  return invoke<PaperLayoutImportResult>('paper_layout_import_layout_bundle', { id, zipPath, overwrite });
+}
+
 export async function paperLayoutImportOutput(
   id: string,
   payload: unknown,
@@ -664,6 +685,19 @@ export async function paperLayoutMergeBlocks(
 
 export async function paperLayoutUnmergeBlock(id: string, survivorId: string): Promise<void> {
   return invoke<void>('paper_layout_unmerge_block', { id, survivorId });
+}
+
+export async function paperLayoutUndoSplit(id: string, page: number, splitGroupId: string): Promise<PaperLayoutBlock[]> {
+  return invoke<PaperLayoutBlock[]>('paper_layout_undo_split', { id, page, splitGroupId });
+}
+
+export async function paperLayoutSplitBlock(
+  id: string,
+  page: number,
+  blockId: string,
+  splitBeforeSourceId: string,
+): Promise<PaperLayoutBlock[]> {
+  return invoke<PaperLayoutBlock[]>('paper_layout_split_block', { id, page, blockId, splitBeforeSourceId });
 }
 
 export async function paperLayoutSplitFlow(id: string, blockId: string): Promise<void> {
@@ -2108,6 +2142,28 @@ export async function noteVersionsList(noteId: string): Promise<NoteVersion[]> {
 export async function noteVersionRestore(versionId: string): Promise<Note> {
   return invoke<Note>('note_version_restore', { versionId });
 }
+
+// ============================================================
+// Note crash recovery (device-local draft; never synced)
+// ============================================================
+
+export interface NoteRecovery {
+  note_id: string;
+  title: string;
+  content: string;
+  /** RFC3339 timestamp of the last draft write. */
+  saved_at: string;
+}
+
+export async function noteRecoveryGet(noteId: string): Promise<NoteRecovery | null> {
+  return invoke<NoteRecovery | null>('note_recovery_get', { noteId });
+}
+export async function noteRecoveryPut(noteId: string, title: string, content: string): Promise<void> {
+  return invoke<void>('note_recovery_put', { noteId, title, content });
+}
+export async function noteRecoveryClear(noteId: string): Promise<void> {
+  return invoke<void>('note_recovery_clear', { noteId });
+}
 /** Create a note under the paper's collection folder tree (Zotero-style). */
 /** Save an agent reply as a note. The reply's `[^n]` markers + ```evidence
  *  block are converted server-side into inline `[n]` links plus a
@@ -2601,6 +2657,25 @@ export async function getSyncOutboxCount(): Promise<number> {
   return invoke<number>('get_sync_outbox_count');
 }
 
+/** One queued changeset batch (payload stays encrypted; metadata only). */
+export interface SyncOutboxEntry {
+  id: string;
+  /** Empty = the account-level archive shared by every device. */
+  to_device_id: string;
+  kind: string;
+  /** JSON { rows, tables }; null for batches queued before this metadata. */
+  summary: string | null;
+  created_at: string;
+  retry_count: number;
+  last_error: string | null;
+  last_attempt_at: string | null;
+}
+
+/** Queued outbox batches for the "查看待投递" dialog. */
+export async function listSyncOutbox(): Promise<SyncOutboxEntry[]> {
+  return invoke<SyncOutboxEntry[]>('list_sync_outbox');
+}
+
 export async function exportEncryptedSeed(input: {
   archive_path: string;
   password: string;
@@ -2654,6 +2729,8 @@ export interface SyncStatus {
   pushed?: number;
   pulled?: number;
   kind?: 'lan' | 'cloud' | 'unknown';
+  /** 云端存储（mailbox 配额）已满：新更改暂存本地，扩容后自动恢复。 */
+  quota_exceeded?: boolean;
   /** 本设备的 discovery relay 连接是否存活（进程级，由 auto-sync proxy 维护）。 */
   relay_connected?: boolean;
 }
@@ -3535,8 +3612,24 @@ export interface RemotePairing {
   updated_at: string;
 }
 
+export interface RemoteModeInfo {
+  /** 'auto' = account/presence arbitration; 'local' = always active here. */
+  mode: 'auto' | 'local';
+  logged_in: boolean;
+  /** Relay presence lookup failed and the manager fell back to local active. */
+  fallback: boolean;
+  role: string;
+  holder: string;
+}
+
 export async function remoteStatus(): Promise<RemoteChannelStatus[]> {
   return invoke<RemoteChannelStatus[]>('remote_status');
+}
+export async function remoteModeGet(): Promise<RemoteModeInfo> {
+  return invoke<RemoteModeInfo>('remote_mode_get');
+}
+export async function remoteModeSet(mode: 'auto' | 'local'): Promise<void> {
+  return invoke<void>('remote_mode_set', { mode });
 }
 
 export async function remoteTakeover(): Promise<void> {

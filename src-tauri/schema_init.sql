@@ -163,6 +163,16 @@ CREATE TABLE IF NOT EXISTS note_versions (
 );
 CREATE INDEX IF NOT EXISTS idx_note_versions_note ON note_versions(note_id);
 
+-- note_recovery: device-local draft of the editor buffer for crash recovery.
+-- Deliberately NOT a CRR / sync table: drafts are per-device, and syncing
+-- half-saved content would fight the note's own CRDT merges.
+CREATE TABLE IF NOT EXISTS note_recovery (
+    note_id TEXT PRIMARY KEY NOT NULL,
+    title TEXT NOT NULL DEFAULT '',
+    content TEXT NOT NULL DEFAULT '',
+    saved_at TEXT NOT NULL DEFAULT ''
+);
+
 -- vaults (Obsidian-style note vaults). TEXT uuid PK for multi-device sync;
 -- the default vault uses a fixed id so every device converges on one row.
 -- name carries no UNIQUE constraint: CRDT merges cannot enforce uniqueness.
@@ -782,7 +792,13 @@ CREATE TABLE IF NOT EXISTS sync_outbox (
     ttl_seconds INTEGER NOT NULL,
     created_at TEXT NOT NULL,
     retry_count INTEGER DEFAULT 0,
-    message_id TEXT
+    message_id TEXT,
+    -- Troubleshooting metadata for the "待投递" UI. The payload stays
+    -- encrypted; these are summaries captured at enqueue time.
+    kind TEXT NOT NULL DEFAULT 'changeset',
+    summary TEXT,
+    last_error TEXT,
+    last_attempt_at TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_sync_outbox_peer ON sync_outbox(to_device_id);
 

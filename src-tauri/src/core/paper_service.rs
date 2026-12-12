@@ -2072,6 +2072,7 @@ mod tests {
             citation_key: None,
             bibtex: None,
             file_path: None,
+            file_exists: None,
             file_size: None,
             page_count: None,
             language: Some("en".to_string()),

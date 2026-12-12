@@ -209,6 +209,82 @@ pub async fn notes_search(
     crate::core::note_service::search_notes(&state.db, &query, limit.unwrap_or(30).clamp(1, 100), &vault_id, &unlocked_ids.unwrap_or_default()).await
 }
 
+/// Device-local crash-recovery draft for one note. Not synced.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, sqlx::FromRow)]
+pub struct NoteRecovery {
+    pub note_id: String,
+    pub title: String,
+    pub content: String,
+    pub saved_at: String,
+}
+
+/// Read the local draft left by a crash / failed save, if any.
+#[tauri::command]
+#[instrument(skip(state))]
+pub async fn note_recovery_get(
+    state: State<'_, AppState>,
+    note_id: String,
+) -> Result<Option<NoteRecovery>, String> {
+    sqlx::query_as::<_, NoteRecovery>(
+        "SELECT note_id, title, content, saved_at FROM note_recovery WHERE note_id = ?",
+    )
+    .bind(note_id)
+    .fetch_optional(&state.db)
+    .await
+    .map_err(|e| format!("db: {e}"))
+}
+
+/// Upsert the local recovery draft. Keeps at most 100 note drafts so a crash
+/// during a long editing session cannot grow the device-local table forever.
+#[tauri::command]
+#[instrument(skip(state, content))]
+pub async fn note_recovery_put(
+    state: State<'_, AppState>,
+    note_id: String,
+    title: String,
+    content: String,
+) -> Result<(), String> {
+    sqlx::query(
+        "INSERT INTO note_recovery (note_id, title, content, saved_at)
+         VALUES (?, ?, ?, ?)
+         ON CONFLICT(note_id) DO UPDATE SET
+           title = excluded.title,
+           content = excluded.content,
+           saved_at = excluded.saved_at",
+    )
+    .bind(&note_id)
+    .bind(title)
+    .bind(content)
+    .bind(crate::core::time::now_iso())
+    .execute(&state.db)
+    .await
+    .map_err(|e| format!("db: {e}"))?;
+    sqlx::query(
+        "DELETE FROM note_recovery WHERE note_id NOT IN (
+           SELECT note_id FROM note_recovery ORDER BY saved_at DESC LIMIT 100
+         )",
+    )
+    .execute(&state.db)
+    .await
+    .map_err(|e| format!("db: {e}"))?;
+    Ok(())
+}
+
+/// Drop the local draft once the note is safely saved (or on user discard).
+#[tauri::command]
+#[instrument(skip(state))]
+pub async fn note_recovery_clear(
+    state: State<'_, AppState>,
+    note_id: String,
+) -> Result<(), String> {
+    sqlx::query("DELETE FROM note_recovery WHERE note_id = ?")
+        .bind(note_id)
+        .execute(&state.db)
+        .await
+        .map_err(|e| format!("db: {e}"))?;
+    Ok(())
+}
+
 /// List version snapshots for a note (newest first).
 #[tauri::command]
 #[instrument(skip(state))]

@@ -4,7 +4,7 @@ use crate::core::error::{Result, SikuError};
 
 /// Bump whenever line extraction / bbox semantics change. Every derived cache
 /// (paragraphs, AI layout source hash, chunks on rebuild) must use this.
-pub const PDF_EXTRACT_VERSION: u32 = 1;
+pub const PDF_EXTRACT_VERSION: u32 = 2;
 
 /// Extracted text from a single page of a PDF.
 #[derive(Debug, Clone)]

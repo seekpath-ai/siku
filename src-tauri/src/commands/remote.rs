@@ -3,13 +3,45 @@
 use tauri::{AppHandle, Emitter, State};
 use tracing::instrument;
 
-use crate::remote::ChannelStatusInfo;
+use crate::remote::{ChannelStatusInfo, RemoteMode, RemoteModeInfo};
 use crate::AppState;
 
 #[tauri::command]
 #[instrument(skip(state))]
 pub async fn remote_status(state: State<'_, AppState>) -> Result<Vec<ChannelStatusInfo>, String> {
     Ok(state.remote.status().await)
+}
+
+#[tauri::command]
+#[instrument(skip(state))]
+pub async fn remote_mode_get(state: State<'_, AppState>) -> Result<RemoteModeInfo, String> {
+    let (mode, fallback, role, holder) = state.remote.mode_info().await;
+    let logged_in = crate::core::settings_service::get_device_setting(
+        &state.db,
+        crate::commands::account::ACCOUNT_TOKEN_KEY,
+    )
+    .await?
+    .map(|t| !t.is_empty())
+    .unwrap_or(false);
+    Ok(RemoteModeInfo {
+        mode: mode.as_str().to_string(),
+        logged_in,
+        fallback,
+        role,
+        holder,
+    })
+}
+
+/// Switch between account arbitration and device-local single mode.
+#[tauri::command]
+#[instrument(skip(state, app))]
+pub async fn remote_mode_set(
+    state: State<'_, AppState>,
+    app: AppHandle,
+    mode: String,
+) -> Result<(), String> {
+    let mode = RemoteMode::parse(&mode).ok_or_else(|| "无效的远程模式".to_string())?;
+    state.remote.set_mode(&state.db, &app, mode).await
 }
 
 #[tauri::command]

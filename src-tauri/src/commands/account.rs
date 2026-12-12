@@ -2,8 +2,11 @@ use crate::core::settings_service;
 use crate::sync::onboarding::ensure_device_id;
 use crate::AppState;
 use serde::{Deserialize, Serialize};
+use std::time::Duration;
 use tauri::State;
 use tracing::info;
+
+use super::api_error::{ApiError, ApiErrorKind};
 
 // ── Account state persisted in the global settings table ──────────────────
 
@@ -46,10 +49,22 @@ async fn http_post_json<T: Serialize, R: for<'de> Deserialize<'de>>(
     if let Some(token) = bearer {
         req = req.header("Authorization", format!("Bearer {token}"));
     }
-    let resp = req.send().await.map_err(|e| format!("request failed: {e}"))?;
+    let resp = req
+        .send()
+        .await
+        .map_err(|e| ApiError::from_reqwest(&e).message)?;
     let status = resp.status();
     let text = resp.text().await.unwrap_or_default();
     if !status.is_success() {
+        let code = status.as_u16();
+        if code == 401 {
+            return Err("登录已过期，请重新登录".to_string());
+        }
+        if (500..=599).contains(&code) {
+            return Err(format!("云端服务暂时异常（HTTP {code}）"));
+        }
+        // 4xx bodies carry actionable relay messages (invalid code, 账号不存在,
+        // device_conflict:…, 邮件服务未配置) used by the login fallbacks.
         return Err(format!("{}: {}", status, text.chars().take(200).collect::<String>()));
     }
     serde_json::from_str(&text).map_err(|e| format!("parse response: {e}"))
@@ -105,7 +120,7 @@ pub async fn refresh_access_token(
         .json(&serde_json::json!({ "refresh_token": refresh_token }))
         .send()
         .await
-        .map_err(|e| format!("刷新登录状态失败: {e}"))?;
+        .map_err(|e| format!("刷新登录状态失败：{}", ApiError::from_reqwest(&e).message))?;
     let status = resp.status();
     let text = resp.text().await.unwrap_or_default();
     if status == reqwest::StatusCode::UNAUTHORIZED {
@@ -299,19 +314,28 @@ pub async fn auth_logout(
 
     let db = &state.db;
     // Best-effort device unregistration while the token is still valid.
-    // Offline/failed is fine: the relay transfers ownership on the next
-    // login after a user-confirmed prompt.
+    // Bound it tightly: logout must clear local credentials even when the
+    // relay is unreachable. Offline/failed is fine — the relay transfers
+    // ownership on the next login after a user-confirmed prompt.
     if let Ok(Some(relay_url)) = settings_service::get_device_setting(db, ACCOUNT_RELAY_URL_KEY).await {
         if !relay_url.is_empty() {
             if let Ok(device_id) = ensure_device_id(db).await {
-                let _ = auth_request(
-                    db,
-                    &relay_url,
-                    reqwest::Method::DELETE,
-                    &format!("api/devices/{device_id}"),
-                    None,
+                match tokio::time::timeout(
+                    Duration::from_secs(2),
+                    auth_request(
+                        db,
+                        &relay_url,
+                        reqwest::Method::DELETE,
+                        &format!("api/devices/{device_id}"),
+                        None,
+                    ),
                 )
-                .await;
+                .await
+                {
+                    Ok(Ok(_)) => {}
+                    Ok(Err(e)) => tracing::debug!(error = %e, "auth_logout: device unregister skipped"),
+                    Err(_) => tracing::warn!("auth_logout: device unregister timed out; clearing local credentials"),
+                }
             }
         }
     }
@@ -321,8 +345,16 @@ pub async fn auth_logout(
     let _ = settings_service::set_device_setting(db, ACCOUNT_USER_ID_KEY, "").await;
     let _ = settings_service::set_device_setting(db, ACCOUNT_EMAIL_KEY, "").await;
 
-    // Credentials cleared: remote channels must turn off now (force-off in
-    // `evaluate`), not whenever the arbiter's next 45s tick happens.
+    // Logout stops sync, not remote access: the app may still be open at
+    // this location. Switch to device-local mode so Feishu/WeChat keep
+    // working without relay; the user can switch back to account
+    // arbitration after logging in.
+    let _ = settings_service::set_device_setting(
+        db,
+        settings_service::REMOTE_MODE_KEY,
+        "local",
+    )
+    .await;
     state.remote.sync_config(&state.db, &app).await;
     Ok(())
 }
@@ -384,45 +416,54 @@ pub(crate) async fn auth_request(
     method: reqwest::Method,
     path: &str,
     body: Option<serde_json::Value>,
-) -> Result<(reqwest::StatusCode, String), String> {
+) -> Result<(reqwest::StatusCode, String), ApiError> {
     let base_url = crate::sync::onboarding::normalize_http_base(relay_url);
-    let token = stored_access_token(db).await?;
+    let token = stored_access_token(db).await.map_err(ApiError::from_message)?;
     let url = format!("{}/{}", base_url.trim_end_matches('/'), path);
     let client = reqwest::Client::builder()
         .timeout(std::time::Duration::from_secs(15))
         .build()
-        .map_err(|e| format!("http client: {e}"))?;
+        .map_err(|e| {
+            ApiError::new(ApiErrorKind::Config, "无法初始化网络客户端")
+                .with_detail(e.to_string())
+        })?;
     let mut req = client.request(method.clone(), url).header("Authorization", format!("Bearer {token}"));
     if let Some(ref b) = body {
         req = req.json(b);
     }
-    let resp = req.send().await.map_err(|e| format!("request failed: {e}"))?;
+    let resp = req.send().await.map_err(|e| ApiError::from_reqwest(&e))?;
     let status = resp.status();
     let text = resp.text().await.unwrap_or_default();
 
     if status == reqwest::StatusCode::UNAUTHORIZED {
         // Access token expired: try to refresh once and retry the original request.
-        let new_token = refresh_access_token(db, relay_url).await?;
+        let new_token = refresh_access_token(db, relay_url)
+            .await
+            .map_err(ApiError::from_message)?;
         let mut req2 = client
             .request(method, format!("{}/{}", base_url.trim_end_matches('/'), path))
             .header("Authorization", format!("Bearer {new_token}"));
         if let Some(ref b) = body {
             req2 = req2.json(b);
         }
-        let resp2 = req2.send().await.map_err(|e| format!("request failed: {e}"))?;
+        let resp2 = req2.send().await.map_err(|e| ApiError::from_reqwest(&e))?;
         let status2 = resp2.status();
         let text2 = resp2.text().await.unwrap_or_default();
         if status2 == reqwest::StatusCode::UNAUTHORIZED {
-            return Err("登录已过期，请重新登录".to_string());
+            return Err(ApiError::new(
+                ApiErrorKind::Auth,
+                "登录已过期，请重新登录",
+            )
+            .with_status(status2));
         }
         if !status2.is_success() {
-            return Err(format!("{}: {}", status2, text2.chars().take(200).collect::<String>()));
+            return Err(ApiError::from_status(status2, &text2));
         }
         return Ok((status2, text2));
     }
 
     if !status.is_success() {
-        return Err(format!("{}: {}", status, text.chars().take(200).collect::<String>()));
+        return Err(ApiError::from_status(status, &text));
     }
     Ok((status, text))
 }
@@ -432,9 +473,11 @@ pub(crate) async fn auth_request(
 pub async fn device_list(
     state: State<'_, AppState>,
     relay_url: String,
-) -> Result<Vec<DeviceRow>, String> {
+) -> Result<Vec<DeviceRow>, ApiError> {
     let (_, text) = auth_request(&state.db, &relay_url, reqwest::Method::GET, "api/devices", None).await?;
-    let rows: Vec<serde_json::Value> = serde_json::from_str(&text).map_err(|e| format!("parse: {e}"))?;
+    let rows: Vec<serde_json::Value> = serde_json::from_str(&text).map_err(|e| {
+        ApiError::new(ApiErrorKind::Unknown, "解析设备列表失败").with_detail(e.to_string())
+    })?;
     Ok(rows
         .into_iter()
         .map(|r| DeviceRow {
@@ -454,7 +497,9 @@ pub(crate) async fn fetch_account_devices(
         .await?
         .filter(|u| !u.is_empty())
         .ok_or_else(|| "未登录同步账号".to_string())?;
-    let (_, text) = auth_request(db, &relay_url, reqwest::Method::GET, "api/devices", None).await?;
+    let (_, text) = auth_request(db, &relay_url, reqwest::Method::GET, "api/devices", None)
+        .await
+        .map_err(|e| e.to_string())?;
     let rows: Vec<serde_json::Value> = serde_json::from_str(&text).map_err(|e| format!("parse: {e}"))?;
     Ok(rows
         .into_iter()
@@ -474,7 +519,7 @@ pub async fn device_remove(
     state: State<'_, AppState>,
     relay_url: String,
     device_id: String,
-) -> Result<(), String> {
+) -> Result<(), ApiError> {
     auth_request(
         &state.db,
         &relay_url,
@@ -493,7 +538,7 @@ pub async fn device_rename(
     relay_url: String,
     device_id: String,
     name: String,
-) -> Result<(), String> {
+) -> Result<(), ApiError> {
     auth_request(
         &state.db,
         &relay_url,
@@ -572,15 +617,21 @@ pub struct StorageOrder {
     pub pay_url: Option<String>,
 }
 
+fn parse_api_json<T: for<'de> Deserialize<'de>>(text: &str, what: &str) -> Result<T, ApiError> {
+    serde_json::from_str(text).map_err(|e| {
+        ApiError::new(ApiErrorKind::Unknown, format!("解析{what}失败")).with_detail(e.to_string())
+    })
+}
+
 /// 查询当前账号的云端存储用量与配额。
 #[tauri::command]
 pub async fn storage_status(
     state: State<'_, AppState>,
     relay_url: String,
-) -> Result<StorageStatus, String> {
+) -> Result<StorageStatus, ApiError> {
     let (_, text) =
         auth_request(&state.db, &relay_url, reqwest::Method::GET, "api/storage", None).await?;
-    serde_json::from_str(&text).map_err(|e| format!("parse: {e}"))
+    parse_api_json(&text, "云端存储信息")
 }
 
 /// 列出可选购的扩容套餐。
@@ -588,10 +639,10 @@ pub async fn storage_status(
 pub async fn storage_plans(
     state: State<'_, AppState>,
     relay_url: String,
-) -> Result<Vec<StoragePlan>, String> {
+) -> Result<Vec<StoragePlan>, ApiError> {
     let (_, text) =
         auth_request(&state.db, &relay_url, reqwest::Method::GET, "api/plans", None).await?;
-    serde_json::from_str(&text).map_err(|e| format!("parse: {e}"))
+    parse_api_json(&text, "扩容套餐")
 }
 
 /// 提交扩容申请（创建 pending 订单）。period 为 "month" 或 "year"；同账号
@@ -604,7 +655,7 @@ pub async fn storage_order_create(
     plan_id: String,
     period: String,
     channel: Option<String>,
-) -> Result<StorageOrderCreateResult, String> {
+) -> Result<StorageOrderCreateResult, ApiError> {
     let (_, text) = auth_request(
         &state.db,
         &relay_url,
@@ -613,7 +664,7 @@ pub async fn storage_order_create(
         Some(serde_json::json!({ "plan_id": plan_id, "period": period, "channel": channel })),
     )
     .await?;
-    serde_json::from_str(&text).map_err(|e| format!("parse: {e}"))
+    parse_api_json(&text, "扩容订单")
 }
 
 /// 列出当前账号的扩容订单（含审核状态）。
@@ -621,10 +672,10 @@ pub async fn storage_order_create(
 pub async fn storage_order_list(
     state: State<'_, AppState>,
     relay_url: String,
-) -> Result<Vec<StorageOrder>, String> {
+) -> Result<Vec<StorageOrder>, ApiError> {
     let (_, text) =
         auth_request(&state.db, &relay_url, reqwest::Method::GET, "api/storage/orders", None).await?;
-    serde_json::from_str(&text).map_err(|e| format!("parse: {e}"))
+    parse_api_json(&text, "扩容订单")
 }
 
 /// 查询单个扩容订单的状态（等待支付结果时轮询用）。
@@ -633,7 +684,7 @@ pub async fn storage_order_status(
     state: State<'_, AppState>,
     relay_url: String,
     order_id: String,
-) -> Result<StorageOrder, String> {
+) -> Result<StorageOrder, ApiError> {
     let (_, text) = auth_request(
         &state.db,
         &relay_url,
@@ -642,5 +693,5 @@ pub async fn storage_order_status(
         None,
     )
     .await?;
-    serde_json::from_str(&text).map_err(|e| format!("parse: {e}"))
+    parse_api_json(&text, "订单状态")
 }

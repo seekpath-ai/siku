@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   CheckCircle2,
   ChevronDown,
@@ -38,6 +38,8 @@ import {
 import { openInBrowser } from '@/lib/externalLinks';
 import { useDialog } from '@/hooks/useDialog';
 import { Modal } from '@/components/ui/Modal';
+import { ErrorNotice } from '@/components/ui/ErrorNotice';
+import { parseApiError, type ApiErrorInfo } from '@/lib/syncErrors';
 
 /** 用量字节数转人类可读单位（GB/MB/KB）。 */
 function formatBytes(bytes: number): string {
@@ -92,7 +94,11 @@ export function AccountSettings({ onLoggedIn }: Props) {
   const [email, setEmail] = useState('');
   const [suggestedName, setSuggestedName] = useState('');
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState('');
+  const [loggingOut, setLoggingOut] = useState(false);
+  /** Login / registration / verification-code failures (shown in the form). */
+  const [authError, setAuthError] = useState('');
+  /** Failures of user actions in the logged-in view (rename, remove, order). */
+  const [actionError, setActionError] = useState<{ title: string; info: ApiErrorInfo } | null>(null);
   // 邮箱验证码（passwordless 唯一凭证）；发送后 60s 倒计时防重发
   const [code, setCode] = useState('');
   const [codeSending, setCodeSending] = useState(false);
@@ -104,6 +110,10 @@ export function AccountSettings({ onLoggedIn }: Props) {
   const [deviceConflict, setDeviceConflict] = useState('');
   const [devices, setDevices] = useState<AccountDeviceRow[]>([]);
   const [loadingDevices, setLoadingDevices] = useState(false);
+  /** Section-scoped load failures: never overwrite each other, and success
+   *  clears them (a transient 5s-poll failure must not stay red forever). */
+  const [devicesError, setDevicesError] = useState<ApiErrorInfo | null>(null);
+  const [storageError, setStorageError] = useState<ApiErrorInfo | null>(null);
 
   // 云端存储（配额 / 套餐 / 扩容订单）
   const [storage, setStorage] = useState<StorageStatus | null>(null);
@@ -127,6 +137,11 @@ export function AccountSettings({ onLoggedIn }: Props) {
   const httpBase = serverUrl.trim();
 
   const { prompt } = useDialog();
+
+  const devicesInFlight = useRef(false);
+  const storageInFlight = useRef(false);
+
+  const isAuthError = (e: unknown) => parseApiError(e).kind === 'auth';
 
   // Persist server config.
   useEffect(() => {
@@ -154,44 +169,83 @@ export function AccountSettings({ onLoggedIn }: Props) {
       .catch(() => {});
   }, []);
 
-  const isAuthError = (e: unknown) => {
-    const msg = String(e);
-    return msg.includes('401') || msg.includes('Unauthorized') || msg.includes('登录已过期');
-  };
-
   const refreshDevices = useCallback(
-    async (showLoading = true) => {
-      if (!auth?.access_token) return;
+    async (showLoading = true): Promise<boolean | null> => {
+      if (!auth?.access_token || devicesInFlight.current) return null;
+      devicesInFlight.current = true;
       if (showLoading) setLoadingDevices(true);
       try {
         setDevices(await deviceList(httpBase));
+        setDevicesError(null);
+        return true;
       } catch (e) {
         if (isAuthError(e)) {
           await authLogout().catch(() => {});
           setAuth(null);
           setDevices([]);
-          setError('登录已过期，请重新登录');
+          setDevicesError(null);
+          setAuthError('登录已过期，请重新登录');
         } else {
-          setError(`加载设备列表失败: ${e}`);
+          // Keep the last successful list: stale is better than empty, and the
+          // error banner explains that it may be outdated.
+          setDevicesError(parseApiError(e));
         }
+        return false;
       } finally {
+        devicesInFlight.current = false;
         if (showLoading) setLoadingDevices(false);
       }
     },
     [auth, httpBase]
   );
 
-  // 设备列表自动刷新：在线状态与设备名称（改名后）会变化，轮询保持最新
+  // 设备列表自动刷新：在线状态与设备名称会变化。失败后退避（5s→60s），
+  // 网络恢复 / 页面重新可见时立即重试；隐藏窗口时不做无谓请求。
   useEffect(() => {
     if (!auth?.access_token) return;
-    refreshDevices();
-    const id = window.setInterval(() => refreshDevices(false), 5000);
-    return () => window.clearInterval(id);
+    let cancelled = false;
+    let timer: number | undefined;
+    let delay = 5000;
+    let first = true;
+    const schedule = (ms: number) => {
+      if (cancelled) return;
+      timer = window.setTimeout(() => void tick(), ms);
+    };
+    const tick = async () => {
+      if (cancelled) return;
+      if (document.hidden) {
+        schedule(5000);
+        return;
+      }
+      // The first load shows the spinner; background polls stay silent.
+      const showLoading = first;
+      first = false;
+      const ok = await refreshDevices(showLoading);
+      if (cancelled) return;
+      if (ok !== null) delay = ok ? 5000 : Math.min(delay * 2, 60000);
+      schedule(delay);
+    };
+    const retryNow = () => {
+      if (cancelled) return;
+      if (timer) window.clearTimeout(timer);
+      delay = 5000;
+      void tick();
+    };
+    void tick();
+    window.addEventListener('online', retryNow);
+    document.addEventListener('visibilitychange', retryNow);
+    return () => {
+      cancelled = true;
+      if (timer) window.clearTimeout(timer);
+      window.removeEventListener('online', retryNow);
+      document.removeEventListener('visibilitychange', retryNow);
+    };
   }, [auth, refreshDevices]);
 
   const refreshStorage = useCallback(
-    async (showLoading = true) => {
-      if (!auth?.access_token) return;
+    async (showLoading = true): Promise<boolean | null> => {
+      if (!auth?.access_token || storageInFlight.current) return null;
+      storageInFlight.current = true;
       if (showLoading) setLoadingStorage(true);
       try {
         const [status, orders] = await Promise.all([
@@ -200,16 +254,22 @@ export function AccountSettings({ onLoggedIn }: Props) {
         ]);
         setStorage(status);
         setStorageOrders(orders);
+        setStorageError(null);
+        return true;
       } catch (e) {
         if (isAuthError(e)) {
           await authLogout().catch(() => {});
           setAuth(null);
           setDevices([]);
-          setError('登录已过期，请重新登录');
+          setStorageError(null);
+          setAuthError('登录已过期，请重新登录');
         } else {
-          setError(`加载云端存储信息失败: ${e}`);
+          // Keep the last known usage card; it is only marked as stale.
+          setStorageError(parseApiError(e));
         }
+        return false;
       } finally {
+        storageInFlight.current = false;
         if (showLoading) setLoadingStorage(false);
       }
     },
@@ -227,10 +287,21 @@ export function AccountSettings({ onLoggedIn }: Props) {
       setPayWaiting(false);
       setPayTimedOut(false);
       setNotice('');
+      setDevicesError(null);
+      setStorageError(null);
+      setActionError(null);
       return;
     }
     refreshStorage();
   }, [auth, refreshStorage]);
+
+  // 网络恢复后自动重试一次失败的存储信息（设备列表由上面的轮询负责）。
+  useEffect(() => {
+    if (!auth?.access_token || !storageError) return;
+    const retry = () => void refreshStorage(false);
+    window.addEventListener('online', retry);
+    return () => window.removeEventListener('online', retry);
+  }, [auth, storageError, refreshStorage]);
 
   // 成功提示短暂展示后自动消失
   useEffect(() => {
@@ -273,13 +344,14 @@ export function AccountSettings({ onLoggedIn }: Props) {
     setSelectedPlanId('');
     setPayWaiting(false);
     setPayTimedOut(false);
+    setActionError(null);
     setLoadingPlans(true);
     try {
       const list = await storagePlans(httpBase);
       // 只展示付费套餐（free 免费档不参与扩容选择）
       setPlans(list.filter((p) => p.id !== 'free'));
     } catch (e) {
-      setError(`加载套餐失败: ${e}`);
+      setActionError({ title: '加载套餐失败', info: parseApiError(e) });
       setPlanModalOpen(false);
     } finally {
       setLoadingPlans(false);
@@ -289,6 +361,7 @@ export function AccountSettings({ onLoggedIn }: Props) {
   const handleCreateOrder = async () => {
     if (!selectedPlanId) return;
     setOrdering(true);
+    setActionError(null);
     try {
       // 优先走支付宝在线支付；relay 未配置时响应无 pay_url，自动回退线下转账
       const result = await storageOrderCreate(httpBase, selectedPlanId, orderPeriod, 'alipay');
@@ -300,7 +373,7 @@ export function AccountSettings({ onLoggedIn }: Props) {
       }
       await refreshStorage(false);
     } catch (e) {
-      setError(`提交扩容申请失败: ${e}`);
+      setActionError({ title: '提交扩容申请失败', info: parseApiError(e) });
     } finally {
       setOrdering(false);
     }
@@ -308,7 +381,7 @@ export function AccountSettings({ onLoggedIn }: Props) {
 
   const handleSendCode = async () => {
     setCodeSending(true);
-    setError('');
+    setAuthError('');
     try {
       await authSendCode(httpBase, email.trim());
       setCodeCountdown(60);
@@ -324,9 +397,9 @@ export function AccountSettings({ onLoggedIn }: Props) {
         // 自建 relay 未配置 SMTP（503），或旧版 relay 没有验证码端点（404）：
         // 验证码不可用，回退密码登录
         setPasswordMode(true);
-        setError('该服务器不支持邮箱验证码，请使用密码登录');
+        setAuthError('该服务器不支持邮箱验证码，请使用密码登录');
       } else {
-        setError(msg);
+        setAuthError(msg);
       }
     } finally {
       setCodeSending(false);
@@ -335,7 +408,7 @@ export function AccountSettings({ onLoggedIn }: Props) {
 
   const doLogin = async (transferDevice: boolean) => {
     setBusy(true);
-    setError('');
+    setAuthError('');
     setDeviceConflict('');
     try {
       // 设备名自动为主机名 + id 前缀，不再让用户填写
@@ -365,7 +438,7 @@ export function AccountSettings({ onLoggedIn }: Props) {
       if (conflict) {
         setDeviceConflict(conflict[1]);
       } else {
-        setError(msg);
+        setAuthError(msg);
       }
     } finally {
       setBusy(false);
@@ -380,6 +453,7 @@ export function AccountSettings({ onLoggedIn }: Props) {
     });
     if (!next || next.trim() === currentName) return;
     setBusy(true);
+    setActionError(null);
     try {
       await deviceRename(httpBase, deviceId, next.trim());
       await refreshDevices();
@@ -388,9 +462,9 @@ export function AccountSettings({ onLoggedIn }: Props) {
         await authLogout().catch(() => {});
         setAuth(null);
         setDevices([]);
-        setError('登录已过期，请重新登录');
+        setAuthError('登录已过期，请重新登录');
       } else {
-        setError(`改名失败: ${e}`);
+        setActionError({ title: '重命名设备失败', info: parseApiError(e) });
       }
     } finally {
       setBusy(false);
@@ -398,14 +472,27 @@ export function AccountSettings({ onLoggedIn }: Props) {
   };
 
   const handleLogout = async () => {
-    await authLogout().catch(() => {});
-    setAuth(null);
-    setDevices([]);
+    if (loggingOut) return;
+    setLoggingOut(true);
+    try {
+      // Backend bounds the best-effort relay unregister to 2s, so this
+      // cannot hang for the full HTTP timeout.
+      await authLogout().catch(() => {});
+    } finally {
+      setAuth(null);
+      setDevices([]);
+      setAuthError('');
+      setDevicesError(null);
+      setStorageError(null);
+      setActionError(null);
+      setLoggingOut(false);
+    }
   };
 
   const handleRemove = async (deviceId: string) => {
     if (!auth) return;
     setBusy(true);
+    setActionError(null);
     try {
       await deviceRemove(httpBase, deviceId);
       await refreshDevices();
@@ -414,9 +501,9 @@ export function AccountSettings({ onLoggedIn }: Props) {
         await authLogout().catch(() => {});
         setAuth(null);
         setDevices([]);
-        setError('登录已过期，请重新登录');
+        setAuthError('登录已过期，请重新登录');
       } else {
-        setError(`移除失败: ${e}`);
+        setActionError({ title: '移除设备失败', info: parseApiError(e) });
       }
     } finally {
       setBusy(false);
@@ -542,7 +629,7 @@ export function AccountSettings({ onLoggedIn }: Props) {
               </div>
             </div>
           )}
-          {error && <div className="text-xs text-red-400">{error}</div>}
+          {authError && <div className="text-xs text-red-400">{authError}</div>}
         </div>
       ) : (
         <div className="space-y-3">
@@ -550,9 +637,15 @@ export function AccountSettings({ onLoggedIn }: Props) {
             <div className="text-sm font-medium text-text-primary">账号</div>
             <button
               onClick={handleLogout}
-              className="flex items-center gap-1 text-xs text-text-secondary hover:text-red-400 transition-colors"
+              disabled={loggingOut}
+              className="flex items-center gap-1 text-xs text-text-secondary hover:text-red-400 transition-colors disabled:opacity-50"
             >
-              <LogOut size={12} /> 退出登录
+              {loggingOut ? (
+                <Loader2 size={12} className="animate-spin" />
+              ) : (
+                <LogOut size={12} />
+              )}
+              {loggingOut ? '正在退出…' : '退出登录'}
             </button>
           </div>
           <div className="px-3 py-2 bg-surface border border-surface-hover rounded-lg text-xs text-text-secondary">
@@ -566,7 +659,23 @@ export function AccountSettings({ onLoggedIn }: Props) {
             </div>
           </div>
 
+          {actionError && (
+            <ErrorNotice
+              error={actionError.info}
+              title={actionError.title}
+              onDismiss={() => setActionError(null)}
+            />
+          )}
+
           <div className="text-xs font-medium text-text-secondary">设备列表</div>
+          {devicesError && (
+            <ErrorNotice
+              error={devicesError}
+              title="无法获取设备列表"
+              hint={devices.length > 0 ? '下面显示的是上次成功获取的列表' : undefined}
+              onRetry={() => void refreshDevices()}
+            />
+          )}
           <div className="space-y-2">
             {devices.map((d) => {
               const isSelf = d.device_id === auth.device_id;
@@ -616,7 +725,7 @@ export function AccountSettings({ onLoggedIn }: Props) {
                 </div>
               );
             })}
-            {devices.length === 0 && !loadingDevices && (
+            {devices.length === 0 && !loadingDevices && !devicesError && (
               <div className="text-xs text-text-secondary/60">暂无设备，登录后将自动注册</div>
             )}
             {loadingDevices && (
@@ -646,6 +755,14 @@ export function AccountSettings({ onLoggedIn }: Props) {
               </button>
             </div>
           </div>
+          {storageError && (
+            <ErrorNotice
+              error={storageError}
+              title="云端存储信息刷新失败"
+              hint={storage ? '下面的用量可能不是最新数据' : undefined}
+              onRetry={() => void refreshStorage()}
+            />
+          )}
           {storage ? (
             <div className="px-3 py-2 bg-surface border border-surface-hover rounded-lg space-y-1.5">
               <div className="flex items-center justify-between text-xs">
@@ -727,7 +844,6 @@ export function AccountSettings({ onLoggedIn }: Props) {
             </div>
           )}
           {notice && <div className="text-xs text-emerald-400">{notice}</div>}
-          {error && <div className="text-xs text-red-400">{error}</div>}
         </div>
       )}
 
@@ -748,6 +864,14 @@ export function AccountSettings({ onLoggedIn }: Props) {
                 <X size={14} />
               </button>
             </div>
+
+            {actionError && (
+              <ErrorNotice
+                error={actionError.info}
+                title={actionError.title}
+                onDismiss={() => setActionError(null)}
+              />
+            )}
 
             {orderResult ? (
               orderResult.pay_url ? (

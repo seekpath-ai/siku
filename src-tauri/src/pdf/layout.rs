@@ -44,6 +44,9 @@ pub struct LayoutBlock {
     /// Page for each entry in `parts`; empty means all parts are on `page`.
     #[serde(default)]
     pub part_pages: Vec<u16>,
+    /// Physical page column: left/right/full/spanning/unknown.
+    #[serde(default)]
+    pub column: Option<String>,
     #[serde(default)]
     pub merged_from: Vec<MergedBlockMember>,
     #[serde(default)]
@@ -69,6 +72,19 @@ pub struct LayoutBlock {
     /// Set when the user manually edits this block.
     #[serde(default)]
     pub edited: bool,
+    /// Split provenance: fragments share a group and can be joined again.
+    #[serde(default)]
+    pub split_group_id: Option<String>,
+    #[serde(default)]
+    pub split_parent: Option<String>,
+    #[serde(default)]
+    pub split_order: Option<i32>,
+    /// Group of the fragment that was split again; enables nested undo.
+    #[serde(default)]
+    pub split_parent_group: Option<String>,
+    /// Ancestor split groups, nearest first. Enables arbitrary-depth undo.
+    #[serde(default)]
+    pub split_ancestors: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -308,6 +324,61 @@ fn hide_text_inside_visual_blocks(blocks: &mut [LayoutBlock], page_width: f32, p
             overlap / area > 0.8
         });
         if contained { block.visible = false; }
+    }
+}
+
+/// Assign a physical column to every block. This is a geometry pass, not an
+/// LLM judgment: merged/edited `parts` are authoritative.
+pub(crate) fn compute_columns(width: f32, blocks: &mut [LayoutBlock]) {
+    if width <= 0.0 { return; }
+    let body: Vec<&LayoutBlock> = blocks.iter()
+        .filter(|b| b.visible && !b.source_text.trim().is_empty())
+        .collect();
+    let mut left = 0usize;
+    let mut right = 0usize;
+    for b in &body {
+        let boxes = if b.parts.is_empty() { vec![b.bbox] } else { b.parts.clone() };
+        for r in boxes {
+            if (r[2] - r[0]) / width >= 0.55 { continue; }
+            let cx = (r[0] + r[2]) / 2.0 / width;
+            if cx < 0.45 { left += 1; } else if cx > 0.55 { right += 1; }
+        }
+    }
+    let two_col = left >= 2 && right >= 2;
+    for b in blocks.iter_mut() {
+        if b.bbox[2] <= b.bbox[0] || b.bbox[3] <= b.bbox[1] {
+            b.column = Some("unknown".into());
+            continue;
+        }
+        let boxes = if b.parts.is_empty() { vec![b.bbox] } else { b.parts.clone() };
+        let mut has_left = false;
+        let mut has_right = false;
+        for r in &boxes {
+            if (r[2] - r[0]) / width >= 0.55 { continue; }
+            let cx = (r[0] + r[2]) / 2.0 / width;
+            if cx < 0.45 { has_left = true; }
+            if cx > 0.55 { has_right = true; }
+        }
+        let width_ratio = (b.bbox[2] - b.bbox[0]) / width;
+        let center = (b.bbox[0] + b.bbox[2]) / 2.0 / width;
+        let visual = matches!(b.kind.as_str(), "figure" | "table" | "formula");
+        // A full-width visual is one continuous object (e.g. Figure 8), not a
+        // text paragraph split across the gutter. Do not label it spanning
+        // merely because its sub-panels touch both columns.
+        let full_threshold = if visual { 0.65 } else { 0.55 };
+        b.column = Some(if !two_col {
+            "full".into()
+        } else if has_left && has_right && !visual {
+            "spanning".into()
+        } else if width_ratio >= full_threshold {
+            "full".into()
+        } else if center < 0.45 {
+            "left".into()
+        } else if center > 0.55 {
+            "right".into()
+        } else {
+            "full".into()
+        });
     }
 }
 
@@ -1081,6 +1152,7 @@ fn reconcile_page(
                 bbox,
                 parts,
                 part_pages: Vec::new(),
+                column: None,
                 merged_from: Vec::new(),
                 merged_into: None,
                 flow_id: rb["flow_id"].as_str().filter(|s| !s.trim().is_empty()).map(str::to_string),
@@ -1096,6 +1168,11 @@ fn reconcile_page(
                 asset,
                 asset_origin: Some("pdf-crop".into()),
                 edited: false,
+                split_group_id: None,
+                split_parent: None,
+                split_order: None,
+                split_parent_group: None,
+                split_ancestors: Vec::new(),
             });
         }
     }
@@ -1122,6 +1199,7 @@ fn reconcile_page(
                 bbox: line.bbox,
                 parts: vec![line.bbox],
                 part_pages: Vec::new(),
+                column: None,
                 merged_from: Vec::new(),
                 merged_into: None,
                 flow_id: None,
@@ -1137,6 +1215,11 @@ fn reconcile_page(
                 asset: None,
                 asset_origin: None,
                 edited: false,
+                split_group_id: None,
+                split_parent: None,
+                split_order: None,
+                split_parent_group: None,
+                split_ancestors: Vec::new(),
             });
             continue;
         }
@@ -1149,6 +1232,7 @@ fn reconcile_page(
             bbox: line.bbox,
             parts: vec![line.bbox],
             part_pages: Vec::new(),
+            column: None,
             merged_from: Vec::new(),
             merged_into: None,
             flow_id: None,
@@ -1164,6 +1248,11 @@ fn reconcile_page(
             asset: None,
             asset_origin: None,
             edited: false,
+            split_group_id: None,
+            split_parent: None,
+            split_order: None,
+            split_parent_group: None,
+            split_ancestors: Vec::new(),
         };
         // Insert at the source line's reading position instead of appending
         // every omitted line after all model blocks.
@@ -1183,6 +1272,7 @@ fn reconcile_page(
     let mut blocks = merge_adjacent_lists(blocks);
     hide_text_inside_visual_blocks(&mut blocks, page.width, page.height);
     auto_merge_same_page_flows(page, &mut blocks);
+    compute_columns(page.width, &mut blocks);
     let has_abstract_heading = blocks
         .iter()
         .any(|b| b.kind == "heading" && normalize_label(&b.source_text) == "abstract");
@@ -1232,6 +1322,28 @@ fn extract_page_emails(page: &LayoutPage) -> Option<Value> {
         "raw": raw,
         "values": values,
     }))
+}
+
+/// Resolve the page-level continuation boolean into an explicit block id.
+/// The model often sets `continues_previous` but cannot know the previous
+/// page's final block id (concurrent generation + reconcile-assigned ids).
+pub(crate) fn resolve_cross_page_links(pages: &mut [LayoutPageResult]) {
+    pages.sort_by_key(|p| p.page);
+    for i in 1..pages.len() {
+        let prev = pages[i - 1].blocks.iter()
+            .filter(|b| b.visible && matches!(b.kind.as_str(), "paragraph" | "abstract"))
+            .max_by_key(|b| b.order)
+            .map(|b| b.id.clone());
+        let Some(prev_id) = prev else { continue };
+        if let Some(block) = pages[i].blocks.iter_mut()
+            .filter(|b| b.visible && matches!(b.kind.as_str(), "paragraph" | "abstract"))
+            .find(|b| b.continues_previous)
+        {
+            if block.continues_from.is_none() {
+                block.continues_from = Some(prev_id);
+            }
+        }
+    }
 }
 
 /// Generate a full layout. Page rendering and model requests are sequential;
@@ -1528,6 +1640,7 @@ pub async fn generate_layout(
             Value::Object(frontmatter.clone()),
         );
     }
+    resolve_cross_page_links(&mut result_pages);
     let complete = result_pages.len() == pages.len() && result_pages.iter().all(|p| p.error.is_none());
     Ok(PaperLayout {
         paper_id: paper_id.to_string(),
@@ -1685,6 +1798,7 @@ async fn generate_layout_parallel(
         on_stream(page, &kind, &content, elapsed);
     }
     result_pages.sort_by_key(|p| p.page);
+    resolve_cross_page_links(&mut result_pages);
     let complete = result_pages.len() == pages.len() && result_pages.iter().all(|p| p.error.is_none());
     Ok(PaperLayout {
         paper_id: paper_id.to_string(), model: cfg.model.clone(),

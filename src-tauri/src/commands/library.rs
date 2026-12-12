@@ -212,9 +212,24 @@ pub async fn list_papers(
     state: State<'_, AppState>,
     params: ListPapersParams,
 ) -> Result<Vec<Paper>, String> {
-    paper_service::list_papers(&state.db, params)
+    let mut papers = paper_service::list_papers(&state.db, params)
         .await
-        .map_err(|e| e.to_string())
+        .map_err(|e| e.to_string())?;
+    for paper in &mut papers {
+        mark_file_exists(&state.app_data_dir, paper);
+    }
+    Ok(papers)
+}
+
+/// Fill `Paper::file_exists` for the main PDF. A row can arrive from another
+/// device before its blob does (metadata-only sync), and large blobs are only
+/// pulled on demand — so "has file_path" does not imply "file is here".
+fn mark_file_exists(app_data_dir: &Path, paper: &mut Paper) {
+    paper.file_exists = paper
+        .file_path
+        .as_deref()
+        .filter(|rel| !rel.is_empty())
+        .map(|rel| file_store::resolve_blob_path(app_data_dir, rel).is_file());
 }
 
 #[tauri::command]
@@ -222,9 +237,11 @@ pub async fn get_paper(
     state: State<'_, AppState>,
     id: String,
 ) -> Result<Paper, String> {
-    paper_service::get_paper(&state.db, &id)
+    let mut paper = paper_service::get_paper(&state.db, &id)
         .await
-        .map_err(|e| e.to_string())
+        .map_err(|e| e.to_string())?;
+    mark_file_exists(&state.app_data_dir, &mut paper);
+    Ok(paper)
 }
 
 /// Open a paper's PDF with the system default application.

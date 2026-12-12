@@ -13,6 +13,8 @@ import {
   remotePairingSetGrant,
   remotePairings,
   remoteStatus,
+  remoteModeGet,
+  remoteModeSet,
   remoteTakeover,
   remoteWeixinConfig,
   remoteWeixinLoginStart,
@@ -22,7 +24,7 @@ import {
   remoteOutboundFilesEnabled,
   remoteOutboundFilesSet,
 } from '@/lib/tauri';
-import type { FeishuBotConfig, RemoteChannelStatus, RemotePairing, WeixinConfigInfo, WeixinQrEvent } from '@/lib/tauri';
+import type { FeishuBotConfig, RemoteChannelStatus, RemoteModeInfo, RemotePairing, WeixinConfigInfo, WeixinQrEvent } from '@/lib/tauri';
 
 const CHANNEL_LABEL: Record<string, string> = { feishu: '飞书', weixin: '微信' };
 
@@ -59,6 +61,8 @@ export function RemoteSettings() {
   const [loading, setLoading] = useState(true);
   const [bots, setBots] = useState<FeishuBotConfig[]>([]);
   const [status, setStatus] = useState<RemoteChannelStatus[]>([]);
+  const [modeInfo, setModeInfo] = useState<RemoteModeInfo | null>(null);
+  const [switchingMode, setSwitchingMode] = useState(false);
   const [pairings, setPairings] = useState<RemotePairing[]>([]);
   const [weixinCfg, setWeixinCfg] = useState<WeixinConfigInfo | null>(null);
   const [qrDataUrl, setQrDataUrl] = useState<string | null>(null);
@@ -102,10 +106,15 @@ export function RemoteSettings() {
     let cancelled = false;
     (async () => {
       try {
-        const [st, wx] = await Promise.all([remoteStatus(), remoteWeixinConfig()]);
+        const [st, wx, mode] = await Promise.all([
+          remoteStatus(),
+          remoteWeixinConfig(),
+          remoteModeGet(),
+        ]);
         if (!cancelled) {
           setStatus(st);
           setWeixinCfg(wx);
+          setModeInfo(mode);
         }
       } catch (e) {
         console.error('load remote settings:', e);
@@ -115,7 +124,14 @@ export function RemoteSettings() {
     loadBots();
     loadPairings();
 
-    const un1 = listen<RemoteChannelStatus[]>('remote:status', (e) => setStatus(e.payload));
+    const un1 = listen<RemoteChannelStatus[]>('remote:status', (e) => {
+      setStatus(e.payload);
+      // Channel status also fires after login/logout and mode changes; keep
+      // the mode banner in sync without another polling loop.
+      remoteModeGet().then((m) => {
+        if (!cancelled) setModeInfo(m);
+      }).catch(() => {});
+    });
     const un2 = listen('remote:pairing', () => loadPairings());
     const un3 = listen<WeixinQrEvent>('remote:weixin-qr', async (e) => {
       const { url, message, need_verify } = e.payload;
@@ -221,10 +237,28 @@ export function RemoteSettings() {
     setTakingOver(true);
     try {
       await remoteTakeover();
+      const [st, mode] = await Promise.all([remoteStatus(), remoteModeGet()]);
+      setStatus(st);
+      setModeInfo(mode);
     } catch (e) {
       console.error('remote takeover:', e);
     } finally {
       setTakingOver(false);
+    }
+  };
+
+  const switchMode = async (next: 'auto' | 'local') => {
+    if (!modeInfo || modeInfo.mode === next) return;
+    setSwitchingMode(true);
+    try {
+      await remoteModeSet(next);
+      const [st, mode] = await Promise.all([remoteStatus(), remoteModeGet()]);
+      setStatus(st);
+      setModeInfo(mode);
+    } catch (e) {
+      console.error('remote mode switch:', e);
+    } finally {
+      setSwitchingMode(false);
     }
   };
 
@@ -253,9 +287,62 @@ export function RemoteSettings() {
       <div>
         <h2 className="text-base font-semibold text-text-primary">远程接入</h2>
         <p className="text-xs text-text-secondary/60 mt-1">
-          思库运行期间，通过飞书/微信机器人远程对话：查询笔记、文献，或让智能体处理任务。配置与配对随账号同步漫游，同时只有一台在线设备持有连接，其它设备自动待机。远程会话显示在主对话列表中，能力与本机对话一致，按配对成员授予「全部 / 只读」权限。
+          通过飞书/微信机器人远程使用思库。账号模式下配置与配对随账号同步，同一账号单设备在线；也可切换单机模式。远程会话能力与本机对话一致，按成员授予「全部 / 只读」权限。
         </p>
       </div>
+
+      {modeInfo && (
+        <div className="rounded-lg border border-surface-hover bg-surface px-4 py-3">
+          <div className="flex items-center gap-3">
+            <div className="flex-1 min-w-0">
+              <div className="flex items-center gap-2">
+                <span className="text-sm font-medium text-text-primary">远程运行模式</span>
+                <div className="inline-flex items-center rounded-lg border border-surface-hover bg-background p-0.5">
+                  <button
+                    onClick={() => switchMode('local')}
+                    disabled={switchingMode || modeInfo.mode === 'local'}
+                    className={`h-7 px-3 rounded-md text-xs font-medium transition-colors disabled:cursor-default ${
+                      modeInfo.mode === 'local'
+                        ? 'bg-primary text-white'
+                        : 'text-text-secondary hover:text-text-primary'
+                    }`}
+                  >
+                    单机模式
+                  </button>
+                  <button
+                    onClick={() => switchMode('auto')}
+                    disabled={switchingMode || modeInfo.mode === 'auto'}
+                    className={`h-7 px-3 rounded-md text-xs font-medium transition-colors disabled:cursor-default ${
+                      modeInfo.mode === 'auto'
+                        ? 'bg-primary text-white'
+                        : 'text-text-secondary hover:text-text-primary'
+                    }`}
+                  >
+                    账号模式
+                  </button>
+                </div>
+                {switchingMode && <Loader2 size={13} className="animate-spin text-text-secondary" />}
+                {modeInfo.fallback && modeInfo.logged_in && (
+                  <span className="text-xs px-2 py-0.5 rounded-full bg-amber-500/10 text-amber-500">
+                    云端暂不可达
+                  </span>
+                )}
+              </div>
+            </div>
+          </div>
+          <p className="text-xs text-text-secondary/60 mt-1">
+            {modeInfo.mode === 'local'
+              ? '本机直接连接飞书/微信，不依赖账号或 relay；多设备同时使用可能重复回复。'
+              : !modeInfo.logged_in
+                ? '未登录同步账号：当前按单机模式运行，远程接入不依赖 relay。'
+                : modeInfo.fallback
+                  ? '账号已登录，但设备列表请求失败；远程已回退为单机运行，relay 恢复后重新切换回账号模式。'
+                  : modeInfo.role === 'standby'
+                    ? `账号模式：当前由 ${modeInfo.holder || '另一台设备'} 接管。`
+                    : '账号模式：同一账号只让一台设备持有连接；relay 故障时自动回退单机运行。'}
+          </p>
+        </div>
+      )}
 
       {/* Outbound file kill switch: off = the agent never sees the tool. */}
       <div className="rounded-lg border border-surface-hover bg-surface px-4 py-3 flex items-center gap-3">
@@ -289,7 +376,7 @@ export function RemoteSettings() {
       </div>
 
       {/* Standby banner: another device holds the connection */}
-      {standbyHolder && (
+      {standbyHolder && modeInfo?.mode !== 'local' && (
         <div className="rounded-lg border border-amber-500/40 bg-amber-500/5 px-4 py-3 flex items-center gap-3">
           <div className="flex-1 min-w-0 text-sm text-text-secondary">
             远程接入当前由 <span className="text-text-primary font-medium">{standbyHolder}</span> 接管，本机处于待机。

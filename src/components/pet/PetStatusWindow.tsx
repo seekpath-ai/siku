@@ -83,9 +83,12 @@ export function PetStatusWindow() {
     const self = getCurrentWindow();
     const place = () =>
       placeNearBall('above')
-        .then((next) => setPlacement((prev) =>
-          prev && prev.side === next.side && prev.tailX === next.tailX ? prev : next,
-        ))
+        .then((next) => {
+          if (!next) return;
+          setPlacement((prev) =>
+            prev && prev.side === next.side && prev.tailX === next.tailX ? prev : next,
+          );
+        })
         .catch(() => null);
     place().then(() => self.show().catch(() => {}));
     let unlisten: (() => void) | undefined;

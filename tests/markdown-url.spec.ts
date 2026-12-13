@@ -18,6 +18,9 @@ test('file URL 在 Markdown 安全转换前归一化为本地路径', async ({ p
       { input: 'file://server/share/a.png', expected: '\\\\server\\share\\a.png' },
       { input: 'C:/Users/Test/a.png', expected: 'C:/Users/Test/a.png' },
       { input: 'https://example.com/a.png', expected: 'https://example.com/a.png' },
+      // Linux convertFileSrc returns an asset:// URL; the transform must not
+      // strip it as an unknown scheme.
+      { input: 'asset://localhost/tmp/a.png', expected: 'asset://localhost/tmp/a.png' },
     ];
     return cases.map(({ input, expected }) => ({
       input,

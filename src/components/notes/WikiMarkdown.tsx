@@ -51,7 +51,7 @@ const EMBED_RE = /!\[\[([^\]]+?)\]\]/g;
 // ReactMarkdown v9 strips unknown protocols by default. We need `note://`,
 // `note-create://`, `siku-reader://` and `pw://` preserved so our custom link
 // component can handle navigation / evidence highlighting / password fields.
-const ALLOWED_URL_PROTOCOLS = /^(https?|mailto|tel|note|note-create|siku-reader|pw)$/i;
+const ALLOWED_URL_PROTOCOLS = /^(https?|mailto|tel|note|note-create|siku-reader|pw|asset)$/i;
 function allowCustomProtocols(url: string): string | undefined {
   // Local absolute paths (img src from tools/notes): a single-letter
   // "protocol" followed by a separator is a Windows drive letter, not a

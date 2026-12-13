@@ -83,30 +83,14 @@ export function PetStatusWindow() {
     const self = getCurrentWindow();
     const place = () =>
       placeNearBall('above')
-        .then((next) => {
-          if (!next) return;
-          setPlacement((prev) =>
-            prev && prev.side === next.side && prev.tailX === next.tailX ? prev : next,
-          );
-        })
+        .then(setPlacement)
         .catch(() => null);
     place().then(() => self.show().catch(() => {}));
     let unlisten: (() => void) | undefined;
     listen('pet:ball-moved', () => place()).then((u) => {
       unlisten = u;
     });
-    // Linux/WebKitGTK does not reliably deliver `onMoved` while the WM is
-    // running a native move-drag loop, so the event above can arrive only
-    // after the drag ends (the card visibly lags behind the ball). This
-    // window has its own event loop; poll the ball's position there as a
-    // fallback. It is harmless on platforms where events already arrive.
-    const follow = window.setInterval(() => {
-      if (!document.hidden) void place();
-    }, 150);
-    return () => {
-      unlisten?.();
-      window.clearInterval(follow);
-    };
+    return () => unlisten?.();
   }, []);
 
   const openPanel = useCallback(() => {

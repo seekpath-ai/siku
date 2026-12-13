@@ -1,3 +1,4 @@
+import { Select } from '@/components/ui/Select';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { listen } from '@/lib/events';
 import { useQueryClient } from '@tanstack/react-query';
@@ -1617,7 +1618,7 @@ export function AiClassifyDialog() {
                                 onAdd={(label) => void moveItem(it.paperId, [...it.labels, label])}
                               />
                             ) : (
-                              <select
+                              <Select
                                 value={it.labels[0] ?? ''}
                                 onChange={(e) =>
                                   void moveItem(it.paperId, e.target.value ? [e.target.value] : [])
@@ -1634,7 +1635,7 @@ export function AiClassifyDialog() {
                                     {p}
                                   </option>
                                 ))}
-                              </select>
+                              </Select>
                             )}
                             {it.edited && <span className="text-[10px] text-primary/70">手动</span>}
                           </td>
@@ -2019,7 +2020,7 @@ function LabelChips({
         ))}
       </div>
       {canAdd && (
-        <select
+        <Select
           value=""
           onChange={(e) => {
             if (e.target.value) onAdd(e.target.value);
@@ -2032,7 +2033,7 @@ function LabelChips({
               {p}
             </option>
           ))}
-        </select>
+        </Select>
       )}
     </div>
   );

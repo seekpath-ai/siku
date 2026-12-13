@@ -1,3 +1,4 @@
+import { Select } from '@/components/ui/Select';
 import { useState, useEffect } from 'react';
 import { X, Bot, FolderOpen, Copy, Check, Trash2 } from 'lucide-react';
 import type { AgentSession, ApprovalConfig, LlmConfigBlock, LlmProvider } from '@/lib/types';
@@ -325,7 +326,7 @@ export function AgentConfigPanel({ agent, onClose, onSave }: Props) {
             </div>
 
             {!useCustomLlm ? (
-              <select
+              <Select
                 value={selectedProviderId}
                 onChange={(e) => setSelectedProviderId(e.target.value)}
                 className="w-full bg-codex-bg border border-codex-border rounded-lg px-3 py-2 text-sm text-codex-primary outline-none focus:border-codex-border-light"
@@ -335,7 +336,7 @@ export function AgentConfigPanel({ agent, onClose, onSave }: Props) {
                     {p.name} ({p.provider}/{p.model})
                   </option>
                 ))}
-              </select>
+              </Select>
             ) : (
               <LlmConfigFields
                 config={customLlm}
@@ -352,7 +353,7 @@ export function AgentConfigPanel({ agent, onClose, onSave }: Props) {
 
           <div className="space-y-1.5">
             <label className="text-xs text-codex-muted">所属项目</label>
-            <select
+            <Select
               value={projectId}
               onChange={(e) => {
                 const pid = e.target.value;
@@ -369,12 +370,12 @@ export function AgentConfigPanel({ agent, onClose, onSave }: Props) {
                   {p.name}（{p.path}）
                 </option>
               ))}
-            </select>
+            </Select>
           </div>
 
           <div className="space-y-1.5">
             <label className="text-xs text-codex-muted">写入目录（相对路径默认落点）</label>
-            <select
+            <Select
               value={workingDirMode}
               onChange={(e) => setWorkingDirMode(e.target.value as 'project' | 'full')}
               className="w-full bg-codex-bg border border-codex-border rounded-lg px-3 py-2 text-sm text-codex-primary outline-none focus:border-codex-border-light"
@@ -383,7 +384,7 @@ export function AgentConfigPanel({ agent, onClose, onSave }: Props) {
                 项目目录：{boundProjectPath ?? agent.working_dir ?? '未绑定项目'}
               </option>
               <option value="full">不指定（用会话工作区）</option>
-            </select>
+            </Select>
             {workingDirMode === 'full' && (
               <div className="rounded-lg border border-codex-border bg-codex-bg px-3 py-2 space-y-1.5">
                 <div className="flex items-center justify-between gap-2">
@@ -434,7 +435,7 @@ export function AgentConfigPanel({ agent, onClose, onSave }: Props) {
 
           <div className="space-y-1.5">
             <label className="text-xs text-codex-muted">多模态模型（可选）</label>
-            <select
+            <Select
               value={visionProviderId}
               onChange={(e) => setVisionProviderId(e.target.value)}
               className="w-full bg-codex-bg border border-codex-border rounded-lg px-3 py-2 text-sm text-codex-primary outline-none focus:border-codex-border-light"
@@ -447,7 +448,7 @@ export function AgentConfigPanel({ agent, onClose, onSave }: Props) {
                     {p.name} ({p.provider}/{p.model})
                   </option>
                 ))}
-            </select>
+            </Select>
           </div>
 
           <div className="space-y-1.5">
@@ -464,7 +465,7 @@ export function AgentConfigPanel({ agent, onClose, onSave }: Props) {
 
           <div className="space-y-2 border-t border-codex-border pt-3">
             <h4 className="text-xs font-semibold text-codex-muted uppercase tracking-wide">审批策略</h4>
-            <select
+            <Select
               value={approvalMode}
               onChange={(e) => setApprovalMode(e.target.value as ApprovalConfig['mode'])}
               className="w-full bg-codex-bg border border-codex-border rounded-lg px-3 py-2 text-sm text-codex-primary outline-none focus:border-codex-border-light"
@@ -474,7 +475,7 @@ export function AgentConfigPanel({ agent, onClose, onSave }: Props) {
                   {opt.label}
                 </option>
               ))}
-            </select>
+            </Select>
             {approvalMode === 'auto_expire_time' && (
               <div className="space-y-1">
                 <label className="text-xs text-codex-muted">过期秒数</label>

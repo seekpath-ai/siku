@@ -1,3 +1,4 @@
+import { Select } from '@/components/ui/Select';
 import { useEffect, useState } from 'react';
 import { Loader2 } from 'lucide-react';
 import { settingsGet, settingsSet, petDomains, petListSkins, petGetSkinSelection, petSetSkinSelection, petGetSize, petSetSize, petGetChatLinked, petSetChatLinked } from '@/lib/tauri';
@@ -139,7 +140,7 @@ export function PetSettings() {
               兼容 Codex 宠物包：把宠物目录放入应用数据目录 pets/ 或 ~/.codex/pets/ 后重新打开本页即可选择。
             </div>
           </div>
-          <select
+          <Select
             value={skinId}
             onChange={async (e) => {
               const id = e.target.value;
@@ -154,7 +155,7 @@ export function PetSettings() {
                 {s.displayName}{s.source === 'codex' ? '（来自 Codex）' : ''}
               </option>
             ))}
-          </select>
+          </Select>
         </div>
         {skinId && !skins.some((s) => s.id === skinId) && (
           <div className="text-xs text-amber-500 mt-2">当前选择的皮肤已不存在，已回退为内置球显示；请重新选择。</div>
@@ -163,7 +164,7 @@ export function PetSettings() {
           <div className="flex-1 min-w-0">
             <div className="text-sm font-medium text-text-primary">桌宠大小</div>
           </div>
-          <select
+          <Select
             value={ballSize}
             onChange={async (e) => {
               const size = Number(e.target.value);
@@ -176,7 +177,7 @@ export function PetSettings() {
             <option value={72}>中</option>
             <option value={96}>大</option>
             <option value={128}>超大</option>
-          </select>
+          </Select>
         </div>
         <div className="flex items-center gap-3 mt-3 pt-3 border-t border-surface-hover">
           <div className="flex-1 min-w-0">

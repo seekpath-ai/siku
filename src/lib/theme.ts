@@ -181,6 +181,25 @@ export type ThemeOverrides = Record<string, string>;
 
 const LS_KEY = 'siku-theme';
 
+/** Last native window theme pushed to Tauri. Kept module-local so hover
+ *  previews and repeated applyTheme calls don't churn the window appearance. */
+let lastNativeTheme: 'light' | 'dark' | null = null;
+
+function syncNativeTheme(theme: 'light' | 'dark'): void {
+  if (lastNativeTheme === theme) return;
+  lastNativeTheme = theme;
+  if (!isTauri()) return;
+  // WKWebView/AppKit popups (native <select> is being retired, but dialogs
+  // still use AppKit menus) follow the window appearance, not CSS variables.
+  void import('@tauri-apps/api/window')
+    .then(({ getCurrentWindow }) => getCurrentWindow().setTheme(theme))
+    .catch(() => {
+      // Linux WebKitGTK may not implement window theming; CSS color-scheme
+      // remains the fallback there.
+      lastNativeTheme = null;
+    });
+}
+
 export function hexToRgbTriplet(hex: string): string | null {
   const m = /^#?([0-9a-fA-F]{6})$/.exec(hex.trim());
   if (!m) return null;
@@ -210,6 +229,10 @@ const KNOWN_THEME_VARS: string[] = (() => {
 export function applyTheme(presetId: string | null | undefined, overrides?: ThemeOverrides | null): void {
   const preset = getPreset(presetId);
   const root = document.documentElement;
+  const nativeTheme = preset.id === 'light' ? 'light' : 'dark';
+  // Keep native selects/scrollbars in the same light/dark mode as the app.
+  root.style.colorScheme = nativeTheme;
+  syncNativeTheme(nativeTheme);
   const next = new Set<string>();
   for (const [name, value] of Object.entries(preset.vars)) {
     root.style.setProperty(`--${name}`, value);

@@ -1,3 +1,4 @@
+import { Select } from '@/components/ui/Select';
 import { useEffect, useState } from 'react';
 import { Check, ExternalLink, Loader2 } from 'lucide-react';
 import { open as shellOpen } from '@tauri-apps/plugin-shell';
@@ -259,7 +260,7 @@ export function ModelSetupStep() {
             </div>
           )}
           <div className="flex gap-2">
-            <select
+            <Select
               value={model}
               onChange={(e) => setModel(e.target.value)}
               className="flex-1 min-w-0 px-3 py-2 rounded-lg bg-background border border-surface-hover text-xs text-text-primary focus:outline-none focus:border-primary/50"
@@ -270,7 +271,7 @@ export function ModelSetupStep() {
                   {preset.models.includes(m) ? '（推荐）' : ''}
                 </option>
               ))}
-            </select>
+            </Select>
             <button
               onClick={handleSave}
               disabled={!model || busy}

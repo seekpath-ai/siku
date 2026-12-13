@@ -1,3 +1,4 @@
+import { Select } from '@/components/ui/Select';
 import { useCallback, useEffect, useRef, useState, type RefObject } from 'react';
 import { listen } from '@/lib/events';
 import { useNavigate } from '@tanstack/react-router';
@@ -853,18 +854,18 @@ export function ReviewGenDialog() {
                   <div className="flex gap-3">
                     <div className="space-y-1.5 flex-1">
                       <label className="text-xs text-text-secondary">写作语言</label>
-                      <select
+                      <Select
                         value={language}
                         onChange={(event) => setLanguage(event.target.value)}
                         className="w-full bg-background border border-surface-hover rounded-lg px-3 py-2 text-[13px] text-text-primary outline-none"
                       >
                         <option>中文</option>
                         <option>English</option>
-                      </select>
+                      </Select>
                     </div>
                     <div className="space-y-1.5 flex-1">
                       <label className="text-xs text-text-secondary">目标字数</label>
-                      <select
+                      <Select
                         value={targetWords}
                         onChange={(event) => setTargetWords(Number(event.target.value))}
                         className="w-full bg-background border border-surface-hover rounded-lg px-3 py-2 text-[13px] text-text-primary outline-none"
@@ -874,7 +875,7 @@ export function ReviewGenDialog() {
                             约 {words} 字
                           </option>
                         ))}
-                      </select>
+                      </Select>
                     </div>
                   </div>
                   <div className="space-y-1.5">

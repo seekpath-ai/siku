@@ -537,6 +537,13 @@ pub fn run() {
                 });
             }
 
+            // Linux bundles place libpdfium.so at the resource root, not next
+            // to the executable; make that directory discoverable before any
+            // PDF work starts.
+            if let Ok(resource_dir) = app.path().resource_dir() {
+                crate::pdf::bindings::set_resource_dir(resource_dir);
+            }
+
             let handle = app.handle().clone();
             // Sync engine tasks emit UI events (e.g. "remote changes applied")
             // through this handle.

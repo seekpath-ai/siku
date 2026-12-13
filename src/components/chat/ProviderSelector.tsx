@@ -1,3 +1,4 @@
+import { Select } from '@/components/ui/Select';
 import type { LlmProviderType } from '@/lib/types';
 
 interface Props {
@@ -15,7 +16,7 @@ const providers: { value: LlmProviderType; label: string }[] = [
 
 export function ProviderSelector({ value, onChange }: Props) {
   return (
-    <select
+    <Select
       value={value}
       onChange={(e) => onChange(e.target.value as LlmProviderType)}
       className="bg-surface border border-surface-hover rounded-lg px-3 py-2 text-sm text-text-primary focus:outline-none focus:border-primary"
@@ -25,6 +26,6 @@ export function ProviderSelector({ value, onChange }: Props) {
           {p.label}
         </option>
       ))}
-    </select>
+    </Select>
   );
 }

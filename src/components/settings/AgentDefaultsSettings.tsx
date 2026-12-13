@@ -1,3 +1,4 @@
+import { Select } from '@/components/ui/Select';
 import { useEffect, useState } from 'react';
 import { Loader2, FolderOpen } from 'lucide-react';
 import { settingsAppGet, settingsAppSave, llmProviderList, settingsGetDataDir, llmProviderSetDefault } from '@/lib/tauri';
@@ -156,7 +157,7 @@ export function AgentDefaultsSettings() {
 
       <div className="space-y-3">
         <label className="block text-sm text-text-secondary">默认审批策略</label>
-        <select
+        <Select
           value={approval.mode}
           onChange={(e) => setApproval({ mode: e.target.value as ApprovalConfig['mode'] })}
           className="w-full bg-surface border border-surface-hover rounded-lg px-3 py-2 text-sm text-text-primary focus:outline-none focus:border-primary"
@@ -166,7 +167,7 @@ export function AgentDefaultsSettings() {
               {opt.label}
             </option>
           ))}
-        </select>
+        </Select>
         {approval.mode === 'auto_expire_time' && (
           <div className="space-y-2">
             <label className="block text-sm text-text-secondary">过期秒数</label>

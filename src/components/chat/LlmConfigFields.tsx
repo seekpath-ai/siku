@@ -1,3 +1,4 @@
+import { Select } from '@/components/ui/Select';
 import type { LlmConfigBlock } from '@/lib/types';
 import { LLM_PRESETS, findPreset } from '@/lib/llm-presets';
 
@@ -23,7 +24,7 @@ export function LlmConfigFields({ config, onChange, apiKeyOptional }: Props) {
     <div className="space-y-3">
       <div className="space-y-1.5">
         <label className="text-xs text-codex-muted">Provider</label>
-        <select
+        <Select
           value={config.provider}
           onChange={(e) => handleProviderChange(e.target.value)}
           className="w-full bg-codex-surface border border-codex-border rounded-lg px-3 py-2 text-sm text-codex-primary outline-none focus:border-codex-border-light"
@@ -33,12 +34,12 @@ export function LlmConfigFields({ config, onChange, apiKeyOptional }: Props) {
               {p.label}
             </option>
           ))}
-        </select>
+        </Select>
       </div>
 
       <div className="space-y-1.5">
         <label className="text-xs text-codex-muted">Model</label>
-        <select
+        <Select
           value={config.model}
           onChange={(e) => onChange({ model: e.target.value })}
           className="w-full bg-codex-surface border border-codex-border rounded-lg px-3 py-2 text-sm text-codex-primary outline-none focus:border-codex-border-light"
@@ -51,7 +52,7 @@ export function LlmConfigFields({ config, onChange, apiKeyOptional }: Props) {
           {!preset?.models.includes(config.model) && (
             <option value={config.model}>{config.model}</option>
           )}
-        </select>
+        </Select>
       </div>
 
       <div className="space-y-1.5">
@@ -66,7 +67,7 @@ export function LlmConfigFields({ config, onChange, apiKeyOptional }: Props) {
 
       <div className="space-y-1.5">
         <label className="text-xs text-codex-muted">回传思考内容（reasoning）</label>
-        <select
+        <Select
           value={
             config.reasoning_passthrough === undefined || config.reasoning_passthrough === null
               ? 'auto'
@@ -85,7 +86,7 @@ export function LlmConfigFields({ config, onChange, apiKeyOptional }: Props) {
           <option value="auto">自动（DeepSeek 官方端点默认开）</option>
           <option value="on">总是回传</option>
           <option value="off">从不回传</option>
-        </select>
+        </Select>
         <p className="text-[11px] text-codex-muted">
           DeepSeek 思考模型在带 tools 的请求里<strong className="font-semibold">必须</strong>把历史
           reasoning_content 回传，否则 API 返回 400；回传后会被拼进上下文，模型因此能接着之前的思考继续

@@ -1,3 +1,4 @@
+import { Select } from '@/components/ui/Select';
 import { useState, useEffect, useMemo } from 'react';
 import {
   Save,
@@ -135,7 +136,7 @@ function SelectField({
   return (
     <label className="block">
       <span className="text-[11px] font-medium text-text-secondary/70 uppercase tracking-wider">{label}</span>
-      <select
+      <Select
         value={value}
         onChange={(e) => onChange(e.target.value)}
         className="mt-1 w-full h-8 rounded-lg bg-surface border border-surface-hover px-2 text-xs text-text-primary focus:outline-none focus:border-primary/50"
@@ -145,7 +146,7 @@ function SelectField({
             {o.label}
           </option>
         ))}
-      </select>
+      </Select>
     </label>
   );
 }
@@ -200,7 +201,7 @@ function CreatorEditor({
     <div className="space-y-1.5">
       {creators.map((c, i) => (
         <div key={i} className="flex items-center gap-1.5">
-          <select
+          <Select
             value={c.role}
             onChange={(e) => update(i, { role: e.target.value })}
             className="w-16 h-7 shrink-0 rounded-lg bg-surface border border-surface-hover text-xs text-text-primary focus:outline-none focus:border-primary/50"
@@ -210,7 +211,7 @@ function CreatorEditor({
                 {r.label}
               </option>
             ))}
-          </select>
+          </Select>
           <input
             type="text"
             value={display(c)}

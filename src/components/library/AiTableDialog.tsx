@@ -1,3 +1,4 @@
+import { Select } from '@/components/ui/Select';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { listen } from '@/lib/events';
 import { X, Plus, Trash2, Play, Square, Download, Loader2, AlertTriangle, PanelRight, PanelLeftClose, PanelLeftOpen, Columns3, SlidersHorizontal, RefreshCw, Search } from 'lucide-react';
@@ -632,7 +633,7 @@ export function AiTableDialog() {
             </button>
               </section>
               <div className="shrink-0 p-2.5 border-t border-surface-hover space-y-1.5">
-                <select
+                <Select
                   value=""
                   onChange={(e) => {
                     const b = builtins.find((x) => x.id === e.target.value);
@@ -647,8 +648,8 @@ export function AiTableDialog() {
                       {b.name}
                     </option>
                   ))}
-                </select>
-                <select
+                </Select>
+                <Select
                   value={selectedPreset}
                   onChange={(e) => applyPreset(e.target.value)}
                   className="w-full bg-background border border-surface-hover rounded px-2 py-1.5 text-[12px] text-text-primary outline-none"
@@ -659,7 +660,7 @@ export function AiTableDialog() {
                       {p.name}
                     </option>
                   ))}
-                </select>
+                </Select>
                 <div className="flex gap-1.5">
                   <button
                     onClick={() => void savePreset()}
@@ -689,7 +690,7 @@ export function AiTableDialog() {
                   设置本次抽取的深度、内容详略、交叉验证和模型。
                 </p>
                 <label className="block text-[11px] text-text-secondary/60">提取深度（成本 ↔ 精度）</label>
-                <select
+                <Select
                   value={depth}
                   onChange={(e) => setDepth(e.target.value as AiTableDepth)}
                   disabled={running}
@@ -699,7 +700,7 @@ export function AiTableDialog() {
                   <option value="standard">标准 · 1 次 + 弱证据补判</option>
                   <option value="deep">深入 · 8 段/列，章节覆盖</option>
                   <option value="per_column">逐列精查 · 每列 1 次</option>
-                </select>
+                </Select>
                 <p className="text-[10px] text-text-secondary/45 leading-snug">
                   {depth === 'fast'
                     ? '最省：证据 ≤6000 字，可能漏抽长文里的细节。'
@@ -718,7 +719,7 @@ export function AiTableDialog() {
                       : '1 次'}
                 </p>
                 <label className="block text-[11px] text-text-secondary/60 pt-2">详细程度</label>
-                <select
+                <Select
                   value={detail}
                   onChange={(e) => setDetail(e.target.value as AiTableDetail)}
                   disabled={running}
@@ -727,12 +728,12 @@ export function AiTableDialog() {
                   <option value="brief">简洁（≤40 字）</option>
                   <option value="normal">标准（1~2 句）</option>
                   <option value="rich">详细（3~6 句，带数字）</option>
-                </select>
+                </Select>
                 <p className="text-[10px] text-text-secondary/45 leading-snug">
                   列说明里写明长度/详略时以列说明为准；已抽取的单元格不会因改这里而重算。
                 </p>
                 <label className="block text-[11px] text-text-secondary/60 pt-2">交叉验证（额外调用）</label>
-                <select
+                <Select
                   value={verify}
                   onChange={(e) => setVerify(e.target.value as AiTableVerify)}
                   disabled={running}
@@ -741,7 +742,7 @@ export function AiTableDialog() {
                   <option value="off">关闭 · 不额外调用</option>
                   <option value="doubtful">仅存疑格 · 每篇最多 6 格</option>
                   <option value="all">全部已抽取值 · 每篇最多 10 格</option>
-                </select>
+                </Select>
                 <p className="text-[10px] text-text-secondary/45 leading-snug">
                   {verify === 'off'
                     ? '只做一次抽取；可疑的格子仍会被标出来，但不复核。'

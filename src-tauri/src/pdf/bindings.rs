@@ -1,3 +1,4 @@
+use std::path::PathBuf;
 use std::sync::{Mutex, MutexGuard, OnceLock};
 
 use pdfium_render::prelude::Pdfium;
@@ -23,6 +24,15 @@ pub fn pdfium_guard() -> MutexGuard<'static, ()> {
     PDFIUM_LOCK.lock().unwrap_or_else(|e| e.into_inner())
 }
 
+/// Resource directory supplied by Tauri at startup. Tauri's resource map on
+/// Linux installs `libpdfium.so` at the resource root (not next to the
+/// executable), so the loader needs this explicit candidate.
+static RESOURCE_DIR: OnceLock<PathBuf> = OnceLock::new();
+
+pub fn set_resource_dir(dir: PathBuf) {
+    let _ = RESOURCE_DIR.set(dir);
+}
+
 /// Lazily bound, process-wide Pdfium instance.
 ///
 /// pdfium-render only allows binding the dynamic library ONCE per process
@@ -46,7 +56,9 @@ pub fn pdfium_guard() -> MutexGuard<'static, ()> {
 ///    single fat dylib through the resources map;
 /// 5. `<cwd>/bin/<lib>` (cargo dev/test run with src-tauri as CWD, where
 ///    bin/pdfium.dll / bin/libpdfium.so / bin/libpdfium-*.dylib live);
-/// 6. the OS default search (system-wide installs).
+/// 6. Tauri's resource directory, and `<resource>/bin` — Linux installs the
+///    bundled `libpdfium.so` at the resource root, unlike Windows;
+/// 7. the OS default search (system-wide installs).
 pub fn pdfium() -> Result<&'static Pdfium, String> {
     static INSTANCE: OnceLock<Result<Pdfium, String>> = OnceLock::new();
     INSTANCE
@@ -81,6 +93,10 @@ pub fn pdfium() -> Result<&'static Pdfium, String> {
             }
             if let Ok(cwd) = std::env::current_dir() {
                 dirs.push(cwd.join("bin"));
+            }
+            if let Some(resource_dir) = RESOURCE_DIR.get() {
+                dirs.push(resource_dir.clone());
+                dirs.push(resource_dir.join("bin"));
             }
 
             let mut candidates: Vec<std::path::PathBuf> = Vec::new();

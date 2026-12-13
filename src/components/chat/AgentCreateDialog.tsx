@@ -1,3 +1,4 @@
+import { Select } from '@/components/ui/Select';
 import { useState, useEffect } from 'react';
 import { X, Bot, FolderOpen } from 'lucide-react';
 import type { ApprovalConfig, LlmProvider } from '@/lib/types';
@@ -198,7 +199,7 @@ export function AgentCreateDialog({ onClose, onCreate, projectPath }: Props) {
             </div>
 
             {!useCustomLlm ? (
-              <select
+              <Select
                 value={selectedProviderId}
                 onChange={(e) => setSelectedProviderId(e.target.value)}
                 className="w-full bg-codex-bg border border-codex-border rounded-lg px-3 py-2 text-sm text-codex-primary outline-none focus:border-codex-border-light"
@@ -208,7 +209,7 @@ export function AgentCreateDialog({ onClose, onCreate, projectPath }: Props) {
                     {p.name} ({p.provider}/{p.model})
                   </option>
                 ))}
-              </select>
+              </Select>
             ) : (
               <LlmConfigFields
                 config={customLlm}
@@ -220,7 +221,7 @@ export function AgentCreateDialog({ onClose, onCreate, projectPath }: Props) {
 
           <div className="space-y-2 border-t border-codex-border pt-3">
             <h4 className="text-xs font-semibold text-codex-muted uppercase tracking-wide">写入目录（相对路径默认落点）</h4>
-            <select
+            <Select
               value={workingDirMode}
               onChange={(e) => setWorkingDirMode(e.target.value as 'project' | 'full')}
               className="w-full bg-codex-bg border border-codex-border rounded-lg px-3 py-2 text-sm text-codex-primary outline-none focus:border-codex-border-light"
@@ -229,7 +230,7 @@ export function AgentCreateDialog({ onClose, onCreate, projectPath }: Props) {
                 {projectPath ? `项目目录：${projectPath}` : '项目目录（未绑定项目，不可用）'}
               </option>
               <option value="full">不指定（用会话工作区）</option>
-            </select>
+            </Select>
             <p className="text-[11px] text-codex-muted">
               写入目录只是相对路径的默认落点，不是沙箱：绝对路径可以指向任意位置；落在该目录之外的写入会在审批卡上高亮提醒。
             </p>
@@ -252,7 +253,7 @@ export function AgentCreateDialog({ onClose, onCreate, projectPath }: Props) {
 
           <div className="space-y-1.5">
             <label className="text-xs text-codex-muted">多模态模型（可选）</label>
-            <select
+            <Select
               value={visionProviderId}
               onChange={(e) => setVisionProviderId(e.target.value)}
               className="w-full bg-codex-bg border border-codex-border rounded-lg px-3 py-2 text-sm text-codex-primary outline-none focus:border-codex-border-light"
@@ -265,7 +266,7 @@ export function AgentCreateDialog({ onClose, onCreate, projectPath }: Props) {
                     {p.name} ({p.provider}/{p.model})
                   </option>
                 ))}
-            </select>
+            </Select>
             {providers.filter((p) => p.is_vision).length === 0 && (
               <p className="text-[11px] text-codex-muted">
                 暂无多模态模型，可在「设置 → 模型提供商」中将模型标记为多模态。
@@ -275,7 +276,7 @@ export function AgentCreateDialog({ onClose, onCreate, projectPath }: Props) {
 
           <div className="space-y-2 border-t border-codex-border pt-3">
             <h4 className="text-xs font-semibold text-codex-muted uppercase tracking-wide">审批模式</h4>
-            <select
+            <Select
               value={approvalMode}
               onChange={(e) => setApprovalMode(e.target.value as ApprovalConfig['mode'])}
               className="w-full bg-codex-bg border border-codex-border rounded-lg px-3 py-2 text-sm text-codex-primary outline-none focus:border-codex-border-light"
@@ -285,7 +286,7 @@ export function AgentCreateDialog({ onClose, onCreate, projectPath }: Props) {
                   {opt.label}
                 </option>
               ))}
-            </select>
+            </Select>
             {approvalMode === 'auto_expire_time' && (
               <div className="space-y-1">
                 <label className="text-xs text-codex-muted">过期秒数</label>

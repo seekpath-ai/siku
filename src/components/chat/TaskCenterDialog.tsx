@@ -1,3 +1,4 @@
+import { Select } from '@/components/ui/Select';
 import { useState, useEffect, useCallback } from 'react';
 import {
   CalendarClock, X, Loader2, Trash2, Plus, Square, ChevronRight, Terminal, Clock, AlertTriangle,
@@ -371,7 +372,7 @@ export function TaskCenterDialog({ sessionId, onClose }: Props) {
             {/* 创建表单 */}
             <div className="border-t border-surface-hover px-3 py-2.5 shrink-0 space-y-2">
               <div className="flex items-center gap-2 flex-wrap">
-                <select
+                <Select
                   value={schedType}
                   onChange={(e) => setSchedType(e.target.value as SchedType)}
                   className={inputCls}
@@ -380,7 +381,7 @@ export function TaskCenterDialog({ sessionId, onClose }: Props) {
                   <option value="daily">每天</option>
                   <option value="weekly">每周</option>
                   <option value="interval">每隔 N 小时</option>
-                </select>
+                </Select>
                 {schedType === 'once' && (
                   <input
                     type="datetime-local"
@@ -399,7 +400,7 @@ export function TaskCenterDialog({ sessionId, onClose }: Props) {
                 )}
                 {schedType === 'weekly' && (
                   <>
-                    <select
+                    <Select
                       value={weeklyDay}
                       onChange={(e) => setWeeklyDay(e.target.value)}
                       className={inputCls}
@@ -409,7 +410,7 @@ export function TaskCenterDialog({ sessionId, onClose }: Props) {
                           周{w}
                         </option>
                       ))}
-                    </select>
+                    </Select>
                     <input
                       type="time"
                       value={weeklyTime}

@@ -1,3 +1,4 @@
+import { Select } from '@/components/ui/Select';
 import { useState, useEffect, useCallback } from 'react';
 import { Loader2, Cat, Check, Home, Camera, Compass } from 'lucide-react';
 import { listen } from '@/lib/events';
@@ -119,7 +120,7 @@ export function GeneralSettings() {
           </div>
         ) : (
           <div className="flex items-center gap-3 px-4 py-3.5 bg-surface border border-surface-hover rounded-xl">
-            <select
+            <Select
               value={homepage}
               onChange={(e) => {
                 const next = e.target.value;
@@ -134,7 +135,7 @@ export function GeneralSettings() {
                   {opt.label}
                 </option>
               ))}
-            </select>
+            </Select>
             {homepageSaved && !homepageSaving && (
               <span className="flex items-center gap-1 text-xs text-accent shrink-0">
                 <Check size={12} /> 已保存

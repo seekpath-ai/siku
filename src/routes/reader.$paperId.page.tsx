@@ -2169,6 +2169,8 @@ function ReaderView({ paperId }: { paperId: string }) {
     resizeStartXRef.current = e.clientX;
     resizeStartWidthRef.current = panelWidth;
     maxPanelWidthRef.current = Math.floor((layoutRef.current?.clientWidth ?? window.innerWidth) / 2);
+    document.body.style.userSelect = 'none';
+    document.body.style.cursor = 'col-resize';
   };
 
   // Left sidebar resize
@@ -2181,6 +2183,8 @@ function ReaderView({ paperId }: { paperId: string }) {
     isLeftResizingRef.current = true;
     leftResizeStartXRef.current = e.clientX;
     leftResizeStartWidthRef.current = leftSidebarWidth;
+    document.body.style.userSelect = 'none';
+    document.body.style.cursor = 'col-resize';
   };
 
   useEffect(() => {
@@ -2197,6 +2201,8 @@ function ReaderView({ paperId }: { paperId: string }) {
     const onMouseUp = () => {
       isResizingRef.current = false;
       isLeftResizingRef.current = false;
+      document.body.style.userSelect = '';
+      document.body.style.cursor = '';
     };
     window.addEventListener('mousemove', onMouseMove);
     window.addEventListener('mouseup', onMouseUp);
@@ -2871,9 +2877,11 @@ function ReaderView({ paperId }: { paperId: string }) {
             </div>
             <div
               onMouseDown={onLeftResizeMouseDown}
-              className="w-px shrink-0 bg-surface-hover/30 hover:bg-primary/50 active:bg-primary cursor-col-resize transition-colors"
+              className="group relative w-2 shrink-0 cursor-col-resize touch-none"
               style={{ userSelect: 'none' }}
-            />
+            >
+              <div className="pointer-events-none absolute inset-y-0 left-1/2 w-px -translate-x-1/2 bg-surface-hover/30 transition-colors group-hover:bg-primary/50 group-active:bg-primary" />
+            </div>
           </>
         )}
 
@@ -2983,9 +2991,11 @@ function ReaderView({ paperId }: { paperId: string }) {
             {/* Resize handle */}
             {!readingMode && <div
               onMouseDown={onResizeMouseDown}
-              className="w-px shrink-0 bg-surface-hover/30 hover:bg-primary/50 active:bg-primary cursor-col-resize transition-colors"
+              className="group relative w-2 shrink-0 cursor-col-resize touch-none"
               style={{ userSelect: 'none' }}
-            />}
+            >
+              <div className="pointer-events-none absolute inset-y-0 left-1/2 w-px -translate-x-1/2 bg-surface-hover/30 transition-colors group-hover:bg-primary/50 group-active:bg-primary" />
+            </div>}
             <div className={readingMode ? 'relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden' : 'relative flex min-h-0 shrink-0 flex-col overflow-hidden'} style={readingMode ? undefined : { width: panelWidth }}>
               {panel === 'compare' && (
                 <div className="flex shrink-0 flex-wrap items-center gap-2 border-b border-surface-hover px-3 py-1.5">

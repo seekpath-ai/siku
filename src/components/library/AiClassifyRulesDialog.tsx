@@ -1,3 +1,4 @@
+import { Select } from '@/components/ui/Select';
 import { useCallback, useEffect, useState } from 'react';
 import { X, Loader2, Plus, Trash2, Play, BookMarked, AlertTriangle } from 'lucide-react';
 import { useAiClassifyStore } from '@/stores/aiClassifyStore';
@@ -196,7 +197,7 @@ export function AiClassifyRulesDialog() {
             <div className="grid grid-cols-2 gap-2.5">
               <label className="block">
                 <span className="block text-[11px] text-text-secondary/60 mb-1">范围</span>
-                <select
+                <Select
                   value={scopeCollectionId}
                   onChange={(e) => setScopeCollectionId(e.target.value)}
                   className="w-full bg-background border border-surface-hover rounded px-2 py-1 text-[12px] text-text-primary outline-none"
@@ -207,18 +208,18 @@ export function AiClassifyRulesDialog() {
                       {c.name}
                     </option>
                   ))}
-                </select>
+                </Select>
               </label>
               <label className="block">
                 <span className="block text-[11px] text-text-secondary/60 mb-1">写入到</span>
-                <select
+                <Select
                   value={target}
                   onChange={(e) => setTarget(e.target.value as 'collection' | 'tag')}
                   className="w-full bg-background border border-surface-hover rounded px-2 py-1 text-[12px] text-text-primary outline-none"
                 >
                   <option value="collection">集合（分类）</option>
                   <option value="tag">标签</option>
-                </select>
+                </Select>
               </label>
             </div>
             <div className="flex flex-wrap items-center gap-1.5">

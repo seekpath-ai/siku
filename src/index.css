@@ -11,6 +11,10 @@
    - --codex-*：对话与工作区表面（chat/pet 对话/MarkdownEditor），刻意更深；
    - --warning/--danger：全局语义色（浅色预设有自己的取值，仍由预设重写）。 */
 :root {
+  /* Native form controls (notably <select> popups on Linux/WebKitGTK) follow
+     the document color scheme, not the app's CSS variables. Without this the
+     page is dark but the native dropdown renders on a white GTK surface. */
+  color-scheme: dark;
   --background: 26 26 30;
   --surface: 36 36 43;
   --surface-hover: 46 46 54;
@@ -50,6 +54,14 @@ body.in-tauri {
 /* Frameless window drag region (Windows / Linux fallback) */
 .titlebar-drag {
   -webkit-app-region: drag;
+}
+
+/* Fallback for WebKitGTK versions that paint option rows themselves. The
+   native popup still follows color-scheme above; this only helps when the
+   engine honors option CSS. */
+select option {
+  background-color: rgb(var(--surface));
+  color: rgb(var(--text-primary));
 }
 .titlebar-drag button,
 .titlebar-drag a,

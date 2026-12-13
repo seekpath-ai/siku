@@ -1,3 +1,4 @@
+import { Select } from '@/components/ui/Select';
 import { useEffect, useState } from 'react';
 import { llmProviderList } from '@/lib/tauri';
 import type { LlmProvider } from '@/lib/types';
@@ -23,7 +24,7 @@ export function ModelOverrideSelect({
   const starred = providers.find((p) => p.is_default);
 
   return (
-    <select
+    <Select
       value={value}
       onChange={(e) => onChange(e.target.value)}
       disabled={disabled}
@@ -36,6 +37,6 @@ export function ModelOverrideSelect({
           {p.name}（{p.model}）
         </option>
       ))}
-    </select>
+    </Select>
   );
 }

@@ -1,4 +1,9 @@
 import { useEffect, useRef } from 'react';
+import Lightbox from 'yet-another-react-lightbox';
+import Zoom from 'yet-another-react-lightbox/plugins/zoom';
+import Counter from 'yet-another-react-lightbox/plugins/counter';
+import 'yet-another-react-lightbox/styles.css';
+import 'yet-another-react-lightbox/plugins/counter.css';
 
 /**
  * 全应用统一的模态弹层容器。
@@ -115,16 +120,55 @@ export function Modal({
   );
 }
 
-/** 图片放大预览：点击任意位置（含图片本身）或 Esc 关闭。 */
-export function ImageLightbox({ src, alt, onClose }: { src: string; alt?: string; onClose: () => void }) {
+export interface LightboxSlide {
+  src: string;
+  alt?: string;
+}
+
+/** Shared image viewer. Uses a mature lightbox/zoom implementation so long
+ * screenshots can be zoomed/panned with wheel, pinch, double-click and drag;
+ * multiple images in the same message can be swiped and counted. */
+export function ImageLightbox({
+  src,
+  alt,
+  onClose,
+  slides,
+  index = 0,
+}: {
+  src?: string;
+  alt?: string;
+  onClose: () => void;
+  slides?: readonly LightboxSlide[];
+  index?: number;
+}) {
+  const resolvedSlides = slides?.length ? slides : src ? [{ src, alt }] : [];
+  if (resolvedSlides.length === 0) return null;
   return (
-    <Modal onClose={onClose} zTier="lightbox" backdropClassName="bg-black/80" className="cursor-zoom-out">
-      <img
-        src={src}
-        alt={alt ?? ''}
-        onClick={onClose}
-        className="max-w-[92vw] max-h-[92vh] object-contain rounded shadow-2xl"
-      />
-    </Modal>
+    <Lightbox
+      open
+      close={onClose}
+      slides={resolvedSlides}
+      index={index}
+      plugins={resolvedSlides.length > 1 ? [Zoom, Counter] : [Zoom]}
+      carousel={{ imageFit: 'contain' }}
+      zoom={{
+        scrollToZoom: true,
+        maxZoomPixelRatio: 4,
+        doubleClickMaxStops: 3,
+      }}
+      controller={{ closeOnPullDown: true, closeOnPullUp: false }}
+      labels={{
+        Close: '关闭',
+        Next: '下一张',
+        Previous: '上一张',
+        Slide: '图片',
+        Carousel: '图片轮播',
+        Lightbox: '图片查看器',
+        'Photo gallery': '图片预览',
+        '{index} of {total}': '第 {index} / {total} 张',
+        'Zoom in': '放大',
+        'Zoom out': '缩小',
+      }}
+    />
   );
 }

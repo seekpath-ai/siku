@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { X } from 'lucide-react';
-import { ImageLightbox } from './Modal';
+import { ImageLightbox, type LightboxSlide } from './Modal';
 
 /** A staged (pre-send) image attachment. The thumbnail opens a lightbox so the
  * user can verify the image before sending; the remove control is separate. */
@@ -9,11 +9,15 @@ export function StagedImageChip({
   previewUrl,
   onRemove,
   className = '',
+  gallery,
+  index = 0,
 }: {
   name: string;
   previewUrl: string;
   onRemove: () => void;
   className?: string;
+  gallery?: readonly LightboxSlide[];
+  index?: number;
 }) {
   const [open, setOpen] = useState(false);
   return (
@@ -41,7 +45,15 @@ export function StagedImageChip({
           <X size={11} />
         </button>
       </span>
-      {open && <ImageLightbox src={previewUrl} alt={name} onClose={() => setOpen(false)} />}
+      {open && (
+        <ImageLightbox
+          src={previewUrl}
+          alt={name}
+          slides={gallery}
+          index={index}
+          onClose={() => setOpen(false)}
+        />
+      )}
     </>
   );
 }

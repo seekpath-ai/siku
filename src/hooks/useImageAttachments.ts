@@ -1,7 +1,7 @@
 import { useState, useRef, useEffect, useCallback } from 'react';
 import { screenshotStart } from '@/lib/tauri';
 import { readClipboardShot, shotStamp } from '@/lib/clipboardImage';
-import { MAX_IMAGE_PARTS, normalizeImageAttachment } from '@/lib/imageAttachmentNormalize';
+import { normalizeImageAttachment } from '@/lib/imageAttachmentNormalize';
 import { loadImageDraft, saveImageDraft, type StoredDraftImage } from '@/lib/imageDraftStore';
 
 /** Local image attachment staged in an input box (sent as ChatAttachment). */
@@ -192,16 +192,13 @@ export function useImageAttachments({
     async (file: File) => {
       try {
         const { base64, mime } = await fileToBase64(file);
-        const prepared = await normalizeImageAttachment(
-          { name: file.name, mime, base64 },
-          max ?? MAX_IMAGE_PARTS,
-        );
-        addNormalizedImages(prepared);
+        const prepared = await normalizeImageAttachment({ name: file.name, mime, base64 });
+        addNormalizedImages([prepared]);
       } catch (err) {
         console.error('Failed to read image file:', err);
       }
     },
-    [max, addNormalizedImages]
+    [addNormalizedImages]
   );
 
   const removeImage = useCallback((id: string) => {
@@ -251,13 +248,14 @@ export function useImageAttachments({
     }
     shotFocusReturn.current = null;
     setShotArmed(false);
-    const prepared = await normalizeImageAttachment(
-      { name: `截图-${shotStamp()}.png`, mime: 'image/png', base64: shot.base64 },
-      max ?? MAX_IMAGE_PARTS,
-    );
-    addNormalizedImages(prepared);
+    const prepared = await normalizeImageAttachment({
+      name: `截图-${shotStamp()}.png`,
+      mime: 'image/png',
+      base64: shot.base64,
+    });
+    addNormalizedImages([prepared]);
     onAttached?.();
-  }, [max, addNormalizedImages, onAttached]);
+  }, [addNormalizedImages, onAttached]);
 
   useEffect(() => {
     if (!shotArmed) return;
@@ -341,14 +339,15 @@ export function useImageAttachments({
       const shot = await readClipboardShot();
       if (shot) {
         e.preventDefault();
-        const prepared = await normalizeImageAttachment(
-          { name: `粘贴-${shotStamp()}.png`, mime: 'image/png', base64: shot.base64 },
-          max ?? MAX_IMAGE_PARTS,
-        );
-        addNormalizedImages(prepared);
+        const prepared = await normalizeImageAttachment({
+          name: `粘贴-${shotStamp()}.png`,
+          mime: 'image/png',
+          base64: shot.base64,
+        });
+        addNormalizedImages([prepared]);
       }
     },
-    [addImageFile, max, addNormalizedImages]
+    [addImageFile, addNormalizedImages]
   );
 
   return {

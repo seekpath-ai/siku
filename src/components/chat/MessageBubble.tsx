@@ -153,6 +153,17 @@ function MessageBubbleInner({ message, agentSteps = [], prevUserMessage, highlig
     () => (isUser ? parseAttachments(message.attachments).filter(isOutboundFile) : []),
     [isUser, message.attachments],
   );
+  const inlineImages = useMemo(
+    () => (isUser ? parseAttachments(message.attachments).filter(isInlineImage) : []),
+    [isUser, message.attachments],
+  );
+  const inlineImageSlides = useMemo(
+    () => inlineImages.map((att, idx) => ({
+      src: `data:${att.mime};base64,${att.base64 ?? ''}`,
+      alt: att.name || `图片 ${idx + 1}`,
+    })),
+    [inlineImages],
+  );
   const hasLegacyReasoning = !!message.reasoning_content;
   const hasLegacyToolCalls = toolCalls.length > 0;
   const hasSteps = agentSteps.length > 0;
@@ -357,16 +368,16 @@ function MessageBubbleInner({ message, agentSteps = [], prevUserMessage, highlig
             )}
             {message.attachments && (
               <div className="flex flex-wrap gap-2 mt-2">
-                {parseAttachments(message.attachments)
-                  .filter(isInlineImage)
-                  .map((att, idx) => (
-                    <AttachmentImage
-                      key={idx}
-                      att={att}
-                      alt={att.name || `图片 ${idx + 1}`}
-                      className="max-w-[120px] max-h-[120px] object-cover rounded-lg border border-codex-border/50"
-                    />
-                  ))}
+                {inlineImages.map((att, idx) => (
+                  <AttachmentImage
+                    key={idx}
+                    att={att}
+                    alt={att.name || `图片 ${idx + 1}`}
+                    slides={inlineImageSlides}
+                    index={idx}
+                    className="max-w-[120px] max-h-[120px] object-cover rounded-lg border border-codex-border/50"
+                  />
+                ))}
                 {userFiles.map((att, idx) => (
                   <FileAttachmentCard key={`file-${idx}`} att={att} />
                 ))}

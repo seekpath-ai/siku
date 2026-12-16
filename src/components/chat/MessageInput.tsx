@@ -287,6 +287,7 @@ export function MessageInput({ disabled }: Props) {
   const canSend =
     !disabled &&
     (!!input.trim() || textAttachments.length > 0 || images.length > 0 || contexts.length > 0);
+  const stagedImageSlides = images.map((a) => ({ src: a.previewUrl, alt: a.name }));
 
   return (
     <div className="px-5 pb-5 pt-2 bg-background">
@@ -341,13 +342,15 @@ export function MessageInput({ disabled }: Props) {
                   </button>
                 </span>
               ))}
-              {images.map((a) => (
+              {images.map((a, idx) => (
                 <StagedImageChip
                   key={a.id}
                   name={a.name}
                   previewUrl={a.previewUrl}
                   onRemove={() => removeImage(a.id)}
                   className="max-w-[220px]"
+                  gallery={stagedImageSlides}
+                  index={idx}
                 />
               ))}
             </div>

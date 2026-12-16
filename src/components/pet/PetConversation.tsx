@@ -19,7 +19,7 @@ import { assistantMarkdownComponents, assistantRehypePlugins, assistantRemarkPlu
 import { ApprovalCard } from '@/components/chat/ApprovalCard';
 import { PetAskUserDialog } from '@/components/chat/AskUserDialog';
 import { ApprovalPolicySwitch } from '@/components/chat/ApprovalPolicySwitch';
-import { parseAttachments, ATTACH_FILTERS, dispatchAttachmentPaths } from '@/lib/attachments';
+import { parseAttachments, isInlineImage, ATTACH_FILTERS, dispatchAttachmentPaths } from '@/lib/attachments';
 import { ReasoningProcessCard } from '@/components/chat/ReasoningProcessCard';
 import { AttachmentImage } from '@/components/ui/AttachmentImage';
 import { StagedImageChip } from '@/components/ui/StagedImageChip';
@@ -202,7 +202,11 @@ function PetMessage({ msg, onCitation, onSaveNote, saving }: {
   // the citation badges (cheap: one regex + one JSON.parse per render).
   const evidence = useMemo(() => parseEvidence(msg.content).evidence, [msg.content]);
   if (msg.role === 'user') {
-    const images = parseAttachments(msg.attachments);
+    const images = parseAttachments(msg.attachments).filter(isInlineImage);
+    const imageSlides = images.map((att, idx) => ({
+      src: `data:${att.mime};base64,${att.base64 ?? ''}`,
+      alt: att.name || `图片 ${idx + 1}`,
+    }));
     return (
       <div className="flex justify-end">
         <div className="max-w-[82%] bg-surface px-3 py-2 rounded-xl rounded-tr-sm text-[13px] text-text-primary">
@@ -220,6 +224,8 @@ function PetMessage({ msg, onCitation, onSaveNote, saving }: {
                   key={idx}
                   att={att}
                   alt={att.name || `图片 ${idx + 1}`}
+                  slides={imageSlides}
+                  index={idx}
                   className="max-w-[96px] max-h-[96px] object-cover rounded-lg border border-surface-hover"
                 />
               ))}
@@ -428,7 +434,6 @@ export function PetConversation({ context, liveSelection = true }: PetConversati
       imageExists: (name) => images.some((a) => a.name === name),
       addImage: addImageData,
       addTextPath: (path) => addTextPath(path),
-      maxTiles: 3,
     });
     if (failures.length > 0) {
       showToast('error', failures.join('；'));
@@ -1051,13 +1056,15 @@ export function PetConversation({ context, liveSelection = true }: PetConversati
                   </button>
                 </span>
               ))}
-              {images.map((a) => (
+              {images.map((a, idx) => (
                 <StagedImageChip
                   key={a.id}
                   name={a.name}
                   previewUrl={a.previewUrl}
                   onRemove={() => removeImage(a.id)}
                   className="max-w-[160px]"
+                  gallery={images.map((img) => ({ src: img.previewUrl, alt: img.name }))}
+                  index={idx}
                 />
               ))}
             </div>

@@ -6,7 +6,7 @@
 
 - **LAN P2P**：`lan_discovery.rs`（UDP 广播发现，端口 53455）+ `local_signaling.rs`（UDP 信令交换 SDP/ICE，端口 53456，6 位配对码握手）→ WebRTC DataChannel。
 - **公网自动同步**：登录后由命令层（`commands/sync.rs`）启动 auto-sync 代理，经自建 relay（`crates/sync-relay`，axum WebSocket `/v1/signaling`）按账号房间撮合，设备 ID 字典序较小的一方发 offer。
-- **离线 mailbox 中继**：P2P 不可达时，加密 changeset 投递到 relay 上的 per-device 信箱（另有账号级存档供未来新设备拉取）；中继 mailbox 已 SQLite 持久化，投递成功以 `MailboxDepositAck` 确认——**发送端仅在 ack 后才推进游标**，失败写本地 `sync_outbox` 表由 `flush_outbox_with` 重试（同 message_id 幂等重投；投递目标已有待投行时跳过重发防堆积，有毒消息/过期清理见 `engine.rs::prune_outbox`）。auto-sync proxy 每个 tick 都会自动 flush outbox。**自托管 relay 必须与客户端同批升级**（`MailboxDepositAck` 协议），旧 relay 不回 ack，客户端会把所有投递视为未确认。
+- **离线 mailbox 中继**：P2P 不可达时，加密 changeset 投递到 relay 上的 per-device 信箱（另有账号级存档供未来新设备拉取）；中继 mailbox 已 SQLite 持久化，投递成功以 `MailboxDepositAck` 确认——**发送端仅在 ack 后才推进游标**，失败写本地 `sync_outbox` 表由 `flush_outbox_with` 重试（同 message_id 幂等重投；投递目标已有待投行时跳过重发防堆积，有毒消息/过期清理见 `engine.rs::prune_outbox`）。protocol v4 起，flush 会先/超时后用 `mailbox_deposit_status` 查询服务端是否已存储该 message_id，ACK 延迟或丢失时无需重传大包。auto-sync proxy 每个 tick 都会自动 flush outbox。**自托管 relay 必须与客户端同批升级**（`MailboxDepositAck` 协议），旧 relay 不回 ack，客户端会把所有投递视为未确认。
 - **种子导出/导入**（`onboarding.rs`）：`VACUUM INTO` 快照 + blobs 打成加密 zip，用于无网络换机。
 
 ## 模块

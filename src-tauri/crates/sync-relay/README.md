@@ -4,13 +4,14 @@ Siku 多端同步的官方中继服务。职责三块：**WebRTC 信令转发**�
 
 > ⚠️ 已知限制：账号级同步密钥（`sync_key`）目前由服务器在注册时生成、登录时下发，即服务器持有密钥——并非严格 E2E。改造方案（客户端持钥 + 设备配对）见 `docs/sync-hardening-plan.md` #1。
 
-> 📌 版本要求：本服务实现协议 v2（`ServerHello` + `mailbox_deposit_ack`）。客户端与 relay 必须同批升级——旧 relay 不回 ack，新客户端会判定为「relay 过旧」并暂停 mailbox 投递（数据不丢，走 outbox 兜底重投）。
+> 📌 版本要求：本服务实现协议 v4（`ServerHello` + `mailbox_deposit_ack` + 状态槽 + `mailbox_deposit_status`）。客户端与 relay 必须同批升级——旧 relay 不回 ack，新客户端会在 ACK 超时后走 outbox 兜底重投（数据不丢）；只有显式声明 protocol < 2 的 `ServerHello` 才会触发「relay 过旧」快速失败。
 
 ## 功能
 
 - WebSocket 接入：`/v1/signaling`，token 走 `Authorization: Bearer <jwt>` 头（旧客户端的 `?token=` 查询串仍兼容）
 - 协议握手：join 成功后服务端回发 `server_hello { protocol: 2 }`，客户端据此识别 relay 能力（无 hello 或 protocol < 2 = 旧版 relay，mailbox 确认不可用）
 - 账户 API：`/api/register`、`/api/login`、`/api/devices`（列表/改名/移除）
+- 投递状态查询：`mailbox_deposit_status` RPC（协议 v4），供 outbox 在 ACK 延迟/丢失后核对消息是否已落库
 - JWT（HS256）认证：token 由 `/api/login` 服务端签发（有效期 7 天，claims 含 `jti`）
 - 设备校验：已移除或未知设备的连接在 WS 握手阶段直接拒绝
 - 房间（room）管理：同一 room（= 用户 id）内的设备互相可见；一个设备的多条连接（发现/会话/邮箱）互不影响在线状态
@@ -374,7 +375,7 @@ join 成功后服务端先回发 `server_hello`（`protocol: 2`），随后推�
 4. 同一账号的多个设备登录后自动互相发现并同步；离线期间的变更通过加密邮箱投递（ack 确认 + 失败重投），对方上线即收到。
 5. 局域网直连（同网段无需 relay）走独立的 LAN 配对流程，不经过本服务。
 
-> relay 与客户端必须同批升级：protocol v2 的客户端连旧 relay 会报「relay 过旧」并暂停 mailbox 投递（数据经 outbox 兜底，不丢）。
+> relay 与客户端必须同批升级：protocol v2 的客户端连旧 relay 时，缺失/延迟的 `ServerHello` 不再被固定超时直接判定为过旧；只有 relay 显式声明 protocol < 2 才会快速失败。旧 relay 不回 ack 时由 ACK 超时和 outbox 兜底，不丢数据。
 
 ## 数据与安全模型
 

@@ -308,6 +308,25 @@ impl Mailbox {
         .unwrap_or(0)
     }
 
+    /// Whether this exact message id is still stored for the room (and has not
+    /// expired). Used by the idempotent outbox reconciliation RPC; it never
+    /// creates or mutates rows.
+    pub fn contains_message(&self, room_id: &str, message_id: &str) -> bool {
+        if message_id.is_empty() {
+            return false;
+        }
+        let conn = self.conn.lock().unwrap();
+        let ts = now();
+        conn.query_row(
+            "SELECT 1 FROM mailbox_messages
+             WHERE id = ?1 AND room_id = ?2 AND expires_at > ?3
+             LIMIT 1",
+            rusqlite::params![message_id, room_id, ts],
+            |_| Ok(true),
+        )
+        .unwrap_or(false)
+    }
+
     /// Deposit a ciphertext message. An empty `to_device_id` stores it in the
     /// account-level archive (no target device needs to exist or be online);
     /// otherwise it goes to that device's queue (target must have joined).

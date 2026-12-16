@@ -8,6 +8,9 @@ pub enum RelayClientMsg {
     Signal { payload: SignalPayload },
     Relay { payload: serde_json::Value },
     MailboxDeposit { payload: MailboxDepositPayload },
+    /// Ask whether a previously deposited message id still exists on the relay.
+    /// Used to reconcile an outbox row after an ACK was lost/delayed.
+    MailboxDepositStatus { payload: MailboxDepositStatusPayload },
     MailboxPoll { payload: MailboxPollPayload },
     MailboxAck { payload: MailboxAckPayload },
     /// Reply to the relay's periodic `Ping`. Without it the relay's receive
@@ -31,6 +34,8 @@ pub enum RelayServerMsg {
     /// (or rejected). `ok=false` means the deposit was NOT stored — the
     /// sender must retry / queue it rather than advance its cursor.
     MailboxDepositAck { payload: MailboxDepositAckPayload },
+    /// Response to `MailboxDepositStatus`.
+    MailboxDepositStatus { payload: MailboxDepositStatusPayload },
     /// Capability handshake sent by the relay right after a successful Join.
     /// `protocol >= 2` means mailbox deposit acks are supported; a relay that
     /// never sends this (or sends protocol 1) is a legacy build.
@@ -51,6 +56,7 @@ impl RelayServerMsg {
             RelayServerMsg::Error { .. } => "error",
             RelayServerMsg::MailboxBatch { .. } => "mailbox_batch",
             RelayServerMsg::MailboxDepositAck { .. } => "mailbox_deposit_ack",
+            RelayServerMsg::MailboxDepositStatus { .. } => "mailbox_deposit_status",
             RelayServerMsg::ServerHello { .. } => "server_hello",
         }
     }
@@ -176,6 +182,17 @@ pub struct MailboxDepositAckPayload {
     pub id: String,
     pub ok: bool,
     #[serde(default)]
+    pub error: Option<String>,
+}
+
+/// `MailboxDepositStatus` request/response. The client sends only
+/// `message_id`; the relay fills `stored` (or `error`) in the response.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MailboxDepositStatusPayload {
+    pub message_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stored: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
 }
 

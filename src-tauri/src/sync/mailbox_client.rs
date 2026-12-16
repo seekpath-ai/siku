@@ -23,15 +23,22 @@ impl MailboxClient {
         token: &str,
         room_id: &str,
         device_id: &str,
+        role: &'static str,
     ) -> Result<Self> {
-        let relay = RelayClient::connect(relay_url, token).await?;
+        let relay = RelayClient::connect_with_role(relay_url, token, role).await?;
         relay.send(RelayClientMsg::Join {
             payload: JoinPayload {
                 room_id: room_id.to_string(),
                 device_id: Some(device_id.to_string()),
             },
         })?;
-        info!(room = %room_id, device = %device_id, "mailbox client connected");
+        info!(
+            connection_id = %relay.connection_id(),
+            role = %relay.role(),
+            room = %room_id,
+            device = %device_id,
+            "mailbox client connected"
+        );
         Ok(Self {
             relay,
             tasks: std::sync::Mutex::new(Vec::new()),
@@ -174,8 +181,12 @@ impl MailboxClient {
                 task.abort();
             }
         }
-        self.relay.shutdown();
-        info!("mailbox client shut down");
+        self.relay.shutdown_with_reason("mailbox-client-shutdown");
+        info!(
+            connection_id = %self.relay.connection_id(),
+            role = %self.relay.role(),
+            "mailbox client shut down"
+        );
     }
 }
 

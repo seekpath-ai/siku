@@ -503,7 +503,12 @@ pub async fn spawn_auto_sync_proxy(
                     }
                 }
             }
-            let relay = match crate::sync::relay_client::RelayClient::connect(&relay_url, &token).await
+            let relay = match crate::sync::relay_client::RelayClient::connect_with_role(
+                &relay_url,
+                &token,
+                "auto-sync-discovery",
+            )
+            .await
             {
                 Ok(r) => r,
                 Err(e) => {
@@ -548,7 +553,7 @@ pub async fn spawn_auto_sync_proxy(
                 // Send failed: the socket is already unusable — close it
                 // explicitly instead of leaking a half-open connection that
                 // keeps this device marked online on the relay.
-                relay.shutdown();
+                relay.shutdown_with_reason("auto-sync-join-send-failed");
                 tokio::time::sleep(std::time::Duration::from_secs(3)).await;
                 continue;
             }
@@ -604,7 +609,7 @@ pub async fn spawn_auto_sync_proxy(
                 if stop.load(std::sync::atomic::Ordering::Relaxed) {
                     info!("auto-sync proxy stopped");
                     crate::sync::engine::set_relay_connected(false);
-                    relay.shutdown();
+                    relay.shutdown_with_reason("auto-sync-stopped");
                     if discovery_slot
                         .lock()
                         .await
@@ -619,7 +624,7 @@ pub async fn spawn_auto_sync_proxy(
                 if gen_flag.load(std::sync::atomic::Ordering::Relaxed) != generation {
                     info!("auto-sync proxy superseded; dropping connection");
                     crate::sync::engine::set_relay_connected(false);
-                    relay.shutdown();
+                    relay.shutdown_with_reason("auto-sync-superseded");
                     if discovery_slot
                         .lock()
                         .await
@@ -802,7 +807,7 @@ pub async fn spawn_auto_sync_proxy(
                             None => {
                                 info!("auto-sync discovery relay closed; reconnecting");
                                 crate::sync::engine::set_relay_connected(false);
-                                relay.shutdown();
+                                relay.shutdown_with_reason("auto-sync-relay-closed");
                                 if discovery_slot
                                     .lock()
                                     .await
@@ -819,7 +824,7 @@ pub async fn spawn_auto_sync_proxy(
                     _ = watch_stop_flag(&stop) => {
                         info!("auto-sync proxy stop requested; closing discovery connection");
                         crate::sync::engine::set_relay_connected(false);
-                        relay.shutdown();
+                        relay.shutdown_with_reason("auto-sync-watch-stop");
                         if discovery_slot
                             .lock()
                             .await
@@ -1025,7 +1030,7 @@ async fn attach_mailbox(
             return engine;
         }
     };
-    match MailboxClient::connect(relay_url, token, room_id, &device_id).await {
+    match MailboxClient::connect(relay_url, token, room_id, &device_id, "engine-mailbox").await {
         Ok(mailbox) => engine.with_mailbox(mailbox).with_sync_key(key),
         Err(e) => {
             tracing::warn!(error = %e, "mailbox connect failed; P2P only");
@@ -1200,7 +1205,7 @@ async fn build_mailbox_from_account(app_state: &AppState) -> Result<MailboxClien
                 .to_string(),
         );
     }
-    MailboxClient::connect(&normalized, &token, &room_id, &device_id)
+    MailboxClient::connect(&normalized, &token, &room_id, &device_id, "one-shot-mailbox")
         .await
         .map_err(|e| format!("邮箱连接失败: {e}"))
 }
@@ -1294,7 +1299,7 @@ async fn restart_auto_sync_proxy(sync_state: &SyncState, app_state: &AppState) {
         .auto_stop
         .store(true, std::sync::atomic::Ordering::Relaxed);
     if let Some(relay) = sync_state.discovery_relay.lock().await.take() {
-        relay.shutdown();
+        relay.shutdown_with_reason("auto-sync-restart");
     }
     let db = &app_state.db;
     let relay_url = settings_service::get_device_setting(
@@ -1570,7 +1575,7 @@ pub async fn stop_all_sync(sync_state: &SyncState) {
     // noticing the stop flag (it may be mid-`recv()`/reconnect).
     if let Some(relay) = sync_state.discovery_relay.lock().await.take() {
         tracing::info!("stop_all_sync: shutting down discovery relay connection");
-        relay.shutdown();
+        relay.shutdown_with_reason("stop-all-sync");
     } else {
         tracing::info!("stop_all_sync: no discovery relay connection to close");
     }

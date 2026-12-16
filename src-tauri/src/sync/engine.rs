@@ -230,8 +230,14 @@ const SYNC_PUSH_INTERVAL_SECS: u64 = 15;
 /// How long to wait for the relay's `MailboxDepositAck` before treating a
 /// deposit as unconfirmed (queued to the outbox / retried). This is only the
 /// floor: `deposit_await_ack` scales the wait with the payload size (large
-/// frames take seconds just to transmit), capped at 60s.
-const MAILBOX_ACK_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(3);
+/// frames take seconds just to transmit), capped at 60s. It is deliberately
+/// longer than the 3s base: even though control frames now have priority over
+/// mailbox batches, one large batch frame already in flight can still delay
+/// the ACK on a slow uplink.
+const MAILBOX_ACK_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// Short timeout for the small, priority-routed deposit-status probe.
+const MAILBOX_STATUS_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
 
 /// JSON budget for one changeset slice deposited to the mailbox. The wire
 /// frame is ~4/3 of this after encryption + base64 (plus a small envelope),
@@ -1490,6 +1496,38 @@ pub async fn flush_outbox_with(
                 m
             }
         };
+        // A previous flush may have stored this id but lost its ACK. Ask the
+        // relay before uploading the payload again; this is what lets an
+        // outbox row survive delayed ACKs and reconnects without a full
+        // re-upload. Status is a small priority RPC on protocol v4+.
+        if relay.supports_deposit_status() {
+            match relay.deposit_status(&message_id, MAILBOX_STATUS_TIMEOUT).await {
+                Ok(true) => {
+                    sqlx::query("DELETE FROM sync_outbox WHERE id = ?")
+                        .bind(&id)
+                        .execute(db)
+                        .await?;
+                    any_acked = true;
+                    info!(id = %id, to = %to_device_id, "outbox row already stored; reconciled");
+                    continue;
+                }
+                Ok(false) => {}
+                Err(e @ (crate::sync::relay_client::AckError::TimedOut
+                    | crate::sync::relay_client::AckError::SendFailed(_))) => {
+                    // Do not immediately re-upload a payload whose status we
+                    // could not confirm; keep the row for the next probe.
+                    mark_outbox_failure(db, &id, &format!("状态查询未确认：{e}"), false).await;
+                    warn!(id = %id, error = %e, "outbox status unconfirmed; pausing flush");
+                    transport_failed = true;
+                    break;
+                }
+                Err(crate::sync::relay_client::AckError::Rejected(e)) => {
+                    // Unsupported/transient status error: fall through to the
+                    // normal idempotent deposit rather than blocking sync.
+                    warn!(id = %id, error = %e, "outbox status probe rejected; trying deposit");
+                }
+            }
+        }
         let ack_result = relay
             .deposit_await_ack(
                 crate::sync::types::MailboxDepositPayload {
@@ -1497,7 +1535,7 @@ pub async fn flush_outbox_with(
                     ciphertext,
                     nonce,
                     ttl_seconds: Some(ttl_seconds.max(0) as u64),
-                    message_id: Some(message_id),
+                    message_id: Some(message_id.clone()),
                     dedup_key: None,
                     slot: None,
                 },
@@ -1533,6 +1571,26 @@ pub async fn flush_outbox_with(
             }
             Err(e @ (crate::sync::relay_client::AckError::TimedOut
                 | crate::sync::relay_client::AckError::SendFailed(_))) => {
+                // The deposit may already be durable even though its ACK was
+                // delayed/lost (for example behind a large inbound batch).
+                // Reconcile by id before declaring the transport unhealthy.
+                if relay.supports_deposit_status() {
+                    match relay.deposit_status(&message_id, MAILBOX_STATUS_TIMEOUT).await {
+                        Ok(true) => {
+                            sqlx::query("DELETE FROM sync_outbox WHERE id = ?")
+                                .bind(&id)
+                                .execute(db)
+                                .await?;
+                            any_acked = true;
+                            info!(id = %id, to = %to_device_id, "outbox message reconciled via status");
+                            continue;
+                        }
+                        Ok(false) => {}
+                        Err(status_err) => {
+                            warn!(id = %id, error = %status_err, "outbox status reconciliation failed");
+                        }
+                    }
+                }
                 // Unconfirmed: the transport is likely down. Stop the flush —
                 // every remaining row would only time out again, and stalling
                 // here blocks the sync loop. The retry count is NOT bumped:

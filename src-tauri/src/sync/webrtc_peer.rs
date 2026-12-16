@@ -80,7 +80,7 @@ pub async fn start_sync_session(
     peer_device_id: String,
     guest_device_id: Option<String>,
 ) -> Result<SyncSession> {
-    let relay = RelayClient::connect(&relay_url, &token).await?;
+    let relay = RelayClient::connect_with_role(&relay_url, &token, "webrtc-signaling").await?;
     // On any early `?` return the guard closes the socket; on success it is
     // disarmed below (the relay moves into the background ICE loop).
     let guard = ShutdownOnDrop(relay.clone());
@@ -179,7 +179,7 @@ pub async fn accept_offer(
     peer_device_id: String,
     offer_sdp: String,
 ) -> Result<SyncSession> {
-    let relay = RelayClient::connect(&relay_url, &token).await?;
+    let relay = RelayClient::connect_with_role(&relay_url, &token, "webrtc-signaling").await?;
     let guard = ShutdownOnDrop(relay.clone());
     relay.send(RelayClientMsg::Join {
         payload: JoinPayload {

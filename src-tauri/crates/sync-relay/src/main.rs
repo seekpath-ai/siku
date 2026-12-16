@@ -10,7 +10,7 @@ use futures::{SinkExt, StreamExt};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tokio::sync::mpsc;
 use tracing::{info, warn};
 
@@ -121,6 +121,8 @@ enum RelayClientMsg {
     Signal { payload: SignalPayload },
     Relay { payload: RelayPayload },
     MailboxDeposit { payload: MailboxDepositPayload },
+    /// Ask whether a previously deposited message id still exists on this room.
+    MailboxDepositStatus { payload: MailboxDepositStatusPayload },
     MailboxPoll { payload: MailboxPollPayload },
     MailboxAck { payload: MailboxAckPayload },
     /// Reply to the server's periodic `Ping`; keeps the connection alive so an
@@ -183,6 +185,17 @@ struct MailboxBatchPayload {
     messages: Vec<MailboxMessage>,
 }
 
+/// `MailboxDepositStatus` request/response. Request has only `message_id`;
+/// response fills `stored` (or `error`).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct MailboxDepositStatusPayload {
+    message_id: String,
+    #[serde(default)]
+    stored: Option<bool>,
+    #[serde(default)]
+    error: Option<String>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct RelayPayload {
     to_device_id: String,
@@ -234,6 +247,8 @@ enum RelayServerMsg {
     /// (or rejected). `ok=false` means the deposit was NOT stored — the
     /// sender must retry / queue it rather than advance its cursor.
     MailboxDepositAck { payload: MailboxDepositAckPayload },
+    /// Response to `MailboxDepositStatus`.
+    MailboxDepositStatus { payload: MailboxDepositStatusPayload },
     /// Capability handshake sent right after a successful Join. Lets the
     /// client detect a legacy relay that never acks mailbox deposits instead
     /// of timing out on every deposit. Old clients ignore unknown message
@@ -242,22 +257,24 @@ enum RelayServerMsg {
 }
 
 /// Relay protocol versions: 1 = legacy (no mailbox deposit acks), 2 = durable
-/// mailbox with `MailboxDepositAck`, 3 = account-archive state slots:
-/// persistent WAL (no TTL on account-level deposits that omit `ttl_seconds`),
-/// checkpoint groups that replace older generations and purge covered WAL.
-const RELAY_PROTOCOL_VERSION: u32 = 3;
+/// mailbox with `MailboxDepositAck`, 3 = account-archive state slots
+/// (persistent WAL, checkpoint groups), 4 = mailbox deposit status queries
+/// for outbox reconciliation.
+const RELAY_PROTOCOL_VERSION: u32 = 4;
 
 /// Byte budget for one `MailboxBatch` frame. The websocket has no explicit
 /// max_message_size (tungstenite's 64MB default applies); a single frame
 /// carrying the whole poll result once exceeded that on accounts with large
 /// snapshot backlogs, killing delivery. Payload size is approximated by
 /// ciphertext + nonce lengths, which dominate the serialized frame.
-const MAILBOX_BATCH_MAX_BYTES: usize = 8 * 1024 * 1024;
+const MAILBOX_BATCH_MAX_BYTES: usize = 256 * 1024;
 
 /// Group mailbox messages into batches whose cumulative payload stays within
 /// `max_bytes`, preserving order. A single message larger than the budget
 /// gets its own frame — it must still be deliverable (a ~10MB snapshot is
-/// ~16MB base64, well under the 64MB websocket cap).
+/// ~16MB base64, well under the 64MB websocket cap). Keep the normal batch
+/// small: a deposit ACK shares this WebSocket, and the forwarder can only
+/// interleave control messages between frames, not inside one.
 fn chunk_mailbox_messages(messages: Vec<MailboxMessage>, max_bytes: usize) -> Vec<Vec<MailboxMessage>> {
     let mut batches: Vec<Vec<MailboxMessage>> = Vec::new();
     let mut current: Vec<MailboxMessage> = Vec::new();
@@ -612,6 +629,10 @@ async fn signaling_handler(
 async fn handle_socket(socket: WebSocket, state: Arc<AppState>, claims: Claims) {
     let (mut sender, mut receiver) = socket.split();
     let (tx, mut rx) = mpsc::unbounded_channel::<RelayServerMsg>();
+    // Control frames (ServerHello / deposit ACK) must not sit behind a large
+    // mailbox batch that is already queued for this device. Priority frames
+    // are selected before normal frames between WebSocket writes.
+    let (priority_tx, mut priority_rx) = mpsc::unbounded_channel::<RelayServerMsg>();
 
     let room_id = claims.sub;
     let device_id = claims.device_id;
@@ -620,7 +641,15 @@ async fn handle_socket(socket: WebSocket, state: Arc<AppState>, claims: Claims) 
 
     // Forward server -> client messages over the WebSocket.
     let forward_task = tokio::spawn(async move {
-        while let Some(msg) = rx.recv().await {
+        loop {
+            let msg = tokio::select! {
+                biased;
+                msg = priority_rx.recv() => msg,
+                msg = rx.recv() => msg,
+            };
+            let Some(msg) = msg else {
+                break;
+            };
             let json = match serde_json::to_string(&msg) {
                 Ok(j) => j,
                 Err(e) => {
@@ -667,6 +696,7 @@ async fn handle_socket(socket: WebSocket, state: Arc<AppState>, claims: Claims) 
 
                 match client_msg {
                     RelayClientMsg::Join { payload } => {
+                        let join_started = Instant::now();
                         // In PoC the token's subject authorizes exactly one room.
                         if payload.room_id != room_id {
                             let _ = tx.send(RelayServerMsg::Error {
@@ -683,6 +713,7 @@ async fn handle_socket(socket: WebSocket, state: Arc<AppState>, claims: Claims) 
                         // removes this override (each device has its own token).
                         let join_device_id =
                             payload.device_id.clone().unwrap_or_else(|| device_id.clone());
+                        info!(device_id = %join_device_id, room = %room_id, "join received");
 
                         // Leave previous room if any.
                         if let Some(prev) = joined_room.take() {
@@ -720,18 +751,24 @@ async fn handle_socket(socket: WebSocket, state: Arc<AppState>, claims: Claims) 
                         };
 
                         state.join(&room_id, &join_device_id, conn_seq, tx.clone());
-                        state.mailboxes.ensure_device(&room_id, &join_device_id);
                         joined_room = Some(room_id.clone());
 
-                        // Capability handshake, sent before anything else so
-                        // the client can tell a modern relay (mailbox deposit
-                        // acks) from a legacy one. Clients that predate this
-                        // message ignore the unknown type.
-                        let _ = tx.send(RelayServerMsg::ServerHello {
+                        // Capability handshake, sent before any mailbox work so
+                        // a slow/locked mailbox DB cannot delay the client's
+                        // protocol detection. Clients that predate this message
+                        // ignore the unknown type.
+                        let _ = priority_tx.send(RelayServerMsg::ServerHello {
                             payload: ServerHelloPayload {
                                 protocol: RELAY_PROTOCOL_VERSION,
                             },
                         });
+                        let hello_sent = join_started.elapsed();
+
+                        // Ensure the device row before polling pending batches;
+                        // this is the potentially slow DB section, now after
+                        // the handshake.
+                        state.mailboxes.ensure_device(&room_id, &join_device_id);
+                        let ensure_done = join_started.elapsed();
 
                         if is_first_connection {
                             let pending = state
@@ -778,7 +815,14 @@ async fn handle_socket(socket: WebSocket, state: Arc<AppState>, claims: Claims) 
                             },
                         );
 
-                        info!(device_id = %join_device_id, room = %room_id, "joined room");
+                        info!(
+                            device_id = %join_device_id,
+                            room = %room_id,
+                            join_ms = join_started.elapsed().as_millis() as u64,
+                            hello_ms = hello_sent.as_millis() as u64,
+                            ensure_ms = ensure_done.as_millis() as u64,
+                            "joined room"
+                        );
                     }
                     RelayClientMsg::Signal { payload } => {
                         let Some(room) = joined_room.as_ref() else {
@@ -852,7 +896,7 @@ async fn handle_socket(socket: WebSocket, state: Arc<AppState>, claims: Claims) 
                         } = payload;
                         let ack_id = message_id.clone().unwrap_or_default();
                         let Some(room) = joined_room.as_ref() else {
-                            let _ = tx.send(RelayServerMsg::MailboxDepositAck {
+                            let _ = priority_tx.send(RelayServerMsg::MailboxDepositAck {
                                 payload: MailboxDepositAckPayload {
                                     id: ack_id,
                                     ok: false,
@@ -881,7 +925,7 @@ async fn handle_socket(socket: WebSocket, state: Arc<AppState>, claims: Claims) 
                                     message_id = %id,
                                     "mailbox deposit accepted (durable)"
                                 );
-                                let _ = tx.send(RelayServerMsg::MailboxDepositAck {
+                                let _ = priority_tx.send(RelayServerMsg::MailboxDepositAck {
                                     payload: MailboxDepositAckPayload {
                                         id,
                                         ok: true,
@@ -902,7 +946,7 @@ async fn handle_socket(socket: WebSocket, state: Arc<AppState>, claims: Claims) 
                                 } else {
                                     warn!(from = %device_id, to = %to_device_id, error = %e, "mailbox deposit rejected");
                                 }
-                                let _ = tx.send(RelayServerMsg::MailboxDepositAck {
+                                let _ = priority_tx.send(RelayServerMsg::MailboxDepositAck {
                                     payload: MailboxDepositAckPayload {
                                         id: ack_id,
                                         ok: false,
@@ -911,6 +955,26 @@ async fn handle_socket(socket: WebSocket, state: Arc<AppState>, claims: Claims) 
                                 });
                             }
                         }
+                    }
+                    RelayClientMsg::MailboxDepositStatus { payload } => {
+                        let Some(room) = joined_room.as_ref() else {
+                            let _ = priority_tx.send(RelayServerMsg::MailboxDepositStatus {
+                                payload: MailboxDepositStatusPayload {
+                                    message_id: payload.message_id,
+                                    stored: None,
+                                    error: Some("send join before mailbox deposit status".to_string()),
+                                },
+                            });
+                            continue;
+                        };
+                        let stored = state.mailboxes.contains_message(room, &payload.message_id);
+                        let _ = priority_tx.send(RelayServerMsg::MailboxDepositStatus {
+                            payload: MailboxDepositStatusPayload {
+                                message_id: payload.message_id,
+                                stored: Some(stored),
+                                error: None,
+                            },
+                        });
                     }
                     RelayClientMsg::MailboxPoll { payload } => {
                         let Some(room) = joined_room.as_ref() else {
@@ -2478,6 +2542,82 @@ mod tests {
         .unwrap();
         assert!(ack.contains(r#""ok":true"#), "deposit should be acked ok, got: {ack}");
         assert!(ack.contains(r#""id":"m-1""#), "ack must echo the client message_id, got: {ack}");
+    }
+
+    /// A deposit-status request reports the durable mailbox row by message id;
+    /// this is the outbox recovery path when the ACK itself is lost/delayed.
+    #[tokio::test]
+    async fn mailbox_deposit_status_over_websocket() {
+        use futures::{SinkExt, StreamExt};
+        use tokio_tungstenite::connect_async;
+        use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+        use tokio_tungstenite::tungstenite::Message;
+
+        std::env::set_var("JWT_SECRET", "test-secret");
+        let state = Arc::new(AppState::new());
+        seed_account(&state);
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            axum::serve(listener, app(state)).await.unwrap();
+        });
+        tokio::time::sleep(Duration::from_millis(100)).await;
+
+        let token = make_token("user-1", "device-a");
+        let mut request = format!("ws://127.0.0.1:{port}/v1/signaling")
+            .into_client_request()
+            .unwrap();
+        request.headers_mut().insert(
+            axum::http::header::AUTHORIZATION,
+            axum::http::HeaderValue::from_str(&format!("Bearer {token}")).unwrap(),
+        );
+        let (mut ws, _) = connect_async(request).await.unwrap();
+        ws.send(Message::Text(
+            r#"{"type":"join","payload":{"room_id":"user-1"}}"#.into(),
+        ))
+        .await
+        .unwrap();
+        tokio::time::sleep(Duration::from_millis(200)).await;
+
+        async fn read_kind(
+            ws: &mut tokio_tungstenite::WebSocketStream<
+                tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>,
+            >,
+            kind: &str,
+        ) -> String {
+            while let Some(Ok(Message::Text(text))) = ws.next().await {
+                if text.contains(kind) {
+                    return text;
+                }
+            }
+            String::new()
+        }
+
+        // Not deposited yet: explicit false.
+        ws.send(Message::Text(
+            r#"{"type":"mailbox_deposit_status","payload":{"message_id":"m-status"}}"#.into(),
+        ))
+        .await
+        .unwrap();
+        let not_yet = read_kind(&mut ws, "mailbox_deposit_status").await;
+        assert!(not_yet.contains(r#""stored":false"#), "got: {not_yet}");
+
+        // Deposit, then the same id is reported stored.
+        ws.send(Message::Text(
+            r#"{"type":"mailbox_deposit","payload":{"to_device_id":"","ciphertext":"c","nonce":"n","message_id":"m-status"}}"#.into(),
+        ))
+        .await
+        .unwrap();
+        let ack = read_kind(&mut ws, "mailbox_deposit_ack").await;
+        assert!(ack.contains(r#""ok":true"#), "got: {ack}");
+
+        ws.send(Message::Text(
+            r#"{"type":"mailbox_deposit_status","payload":{"message_id":"m-status"}}"#.into(),
+        ))
+        .await
+        .unwrap();
+        let stored = read_kind(&mut ws, "mailbox_deposit_status").await;
+        assert!(stored.contains(r#""stored":true"#), "got: {stored}");
     }
 
     /// MailboxDeposit is rejected (ok=false) when the sender never joined the

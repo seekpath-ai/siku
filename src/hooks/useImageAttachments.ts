@@ -1,6 +1,8 @@
 import { useState, useRef, useEffect, useCallback } from 'react';
 import { screenshotStart } from '@/lib/tauri';
 import { readClipboardShot, shotStamp } from '@/lib/clipboardImage';
+import { MAX_IMAGE_PARTS, normalizeImageAttachment } from '@/lib/imageAttachmentNormalize';
+import { loadImageDraft, saveImageDraft, type StoredDraftImage } from '@/lib/imageDraftStore';
 
 /** Local image attachment staged in an input box (sent as ChatAttachment). */
 export interface ImageAttachment {
@@ -39,6 +41,8 @@ const SHOT_CANCEL_GRACE_MS = 2500;
 interface UseImageAttachmentsOptions {
   /** Max staged images; additions beyond this are rejected via onError. */
   max?: number;
+  /** Per-conversation staging key. Persists images across tab/window unmount. */
+  draftKey?: string | null;
   /** When true, the Ctrl+Shift+S shortcut (if enabled) does not fire. */
   disabled?: boolean;
   /** Register the global Ctrl+Shift+S shortcut. Only ONE mounted input may
@@ -55,12 +59,77 @@ interface UseImageAttachmentsOptions {
  * image auto-attached). Used by the main chat MessageInput and the pet panel. */
 export function useImageAttachments({
   max,
+  draftKey,
   disabled,
   enableShortcut,
   onAttached,
   onError,
 }: UseImageAttachmentsOptions = {}) {
   const [images, setImages] = useState<ImageAttachment[]>([]);
+  const imagesRef = useRef<ImageAttachment[]>([]);
+  const loadedDraftKey = useRef<string | null>(null);
+
+  useEffect(() => {
+    imagesRef.current = images;
+  }, [images]);
+
+  // Load the staging draft whenever the active conversation changes. Setting
+  // loadedDraftKey only after the async load prevents an empty initial state
+  // from overwriting the saved draft.
+  useEffect(() => {
+    let cancelled = false;
+    loadedDraftKey.current = null;
+    if (!draftKey) {
+      setImages([]);
+      return () => { cancelled = true; };
+    }
+    setImages([]);
+    void loadImageDraft(draftKey).then((stored) => {
+      if (cancelled) return;
+      const restored: ImageAttachment[] = stored.map((img) => ({
+        kind: 'image',
+        id: img.id,
+        name: img.name,
+        mime: img.mime,
+        base64: img.base64,
+        path: img.path,
+        previewUrl: `data:${img.mime};base64,${img.base64}`,
+      }));
+      setImages(max === undefined ? restored : restored.slice(0, max));
+      loadedDraftKey.current = draftKey;
+    });
+    return () => { cancelled = true; };
+  }, [draftKey, max]);
+
+  // Persist after every staged-image change. The base64 payload stays in
+  // IndexedDB; previewUrl is rebuilt on load.
+  useEffect(() => {
+    if (!draftKey || loadedDraftKey.current !== draftKey) return;
+    const stored: StoredDraftImage[] = images.map((img) => ({
+      kind: 'image',
+      id: img.id,
+      name: img.name,
+      mime: img.mime,
+      base64: img.base64,
+      path: img.path,
+    }));
+    void saveImageDraft(draftKey, stored);
+  }, [draftKey, images]);
+
+  // Last-chance save on unmount (e.g. switching an app tab immediately after
+  // attaching a screenshot, before the async save effect settles).
+  useEffect(() => () => {
+    const key = loadedDraftKey.current;
+    if (!key) return;
+    void saveImageDraft(key, imagesRef.current.map((img) => ({
+      kind: 'image',
+      id: img.id,
+      name: img.name,
+      mime: img.mime,
+      base64: img.base64,
+      path: img.path,
+    })));
+  }, []);
   const shotPending = useRef<{ since: number; prevSig: string | null } | null>(null);
   const [shotArmed, setShotArmed] = useState(false);
   /** Set when the window regains focus while armed: a focus-stealing snipping
@@ -77,7 +146,7 @@ export function useImageAttachments({
           onError?.(`最多附加 ${max} 张图片`, '图片附件');
           return prev;
         }
-        return [
+        const next: ImageAttachment[] = [
           ...prev,
           {
             kind: 'image' as const,
@@ -85,6 +154,35 @@ export function useImageAttachments({
             ...data,
           },
         ];
+        imagesRef.current = next;
+        return next;
+      });
+    },
+    [max, onError]
+  );
+
+  const addNormalizedImages = useCallback(
+    (prepared: Array<{ name: string; mime: string; base64: string; previewUrl: string; path?: string }>) => {
+      if (prepared.length === 0) return;
+      setImages((prev) => {
+        const room = max === undefined ? prepared.length : Math.max(0, max - prev.length);
+        if (room <= 0) {
+          onError?.(`最多附加 ${max} 张图片`, '图片附件');
+          return prev;
+        }
+        if (prepared.length > room) {
+          onError?.(`最多附加 ${max} 张图片`, '图片附件');
+        }
+        const next: ImageAttachment[] = [
+          ...prev,
+          ...prepared.slice(0, room).map((img) => ({
+            kind: 'image' as const,
+            id: `img_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
+            ...img,
+          })),
+        ];
+        imagesRef.current = next;
+        return next;
       });
     },
     [max, onError]
@@ -93,20 +191,31 @@ export function useImageAttachments({
   const addImageFile = useCallback(
     async (file: File) => {
       try {
-        const { base64, mime, previewUrl } = await fileToBase64(file);
-        addImageData({ name: file.name, mime, base64, previewUrl });
+        const { base64, mime } = await fileToBase64(file);
+        const prepared = await normalizeImageAttachment(
+          { name: file.name, mime, base64 },
+          max ?? MAX_IMAGE_PARTS,
+        );
+        addNormalizedImages(prepared);
       } catch (err) {
         console.error('Failed to read image file:', err);
       }
     },
-    [addImageData]
+    [max, addNormalizedImages]
   );
 
   const removeImage = useCallback((id: string) => {
-    setImages((prev) => prev.filter((a) => a.id !== id));
+    setImages((prev) => {
+      const next = prev.filter((a) => a.id !== id);
+      imagesRef.current = next;
+      return next;
+    });
   }, []);
 
-  const clearImages = useCallback(() => setImages([]), []);
+  const clearImages = useCallback(() => {
+    imagesRef.current = [];
+    setImages([]);
+  }, []);
 
   // Screenshot flow: the scissors button launches the OS snipping tool; a
   // fresh clipboard image within SCREENSHOT_TIMEOUT_MS is attached
@@ -142,14 +251,13 @@ export function useImageAttachments({
     }
     shotFocusReturn.current = null;
     setShotArmed(false);
-    addImageData({
-      name: `截图-${shotStamp()}.png`,
-      mime: 'image/png',
-      base64: shot.base64,
-      previewUrl: shot.dataUrl,
-    });
+    const prepared = await normalizeImageAttachment(
+      { name: `截图-${shotStamp()}.png`, mime: 'image/png', base64: shot.base64 },
+      max ?? MAX_IMAGE_PARTS,
+    );
+    addNormalizedImages(prepared);
     onAttached?.();
-  }, [addImageData, onAttached]);
+  }, [max, addNormalizedImages, onAttached]);
 
   useEffect(() => {
     if (!shotArmed) return;
@@ -233,15 +341,14 @@ export function useImageAttachments({
       const shot = await readClipboardShot();
       if (shot) {
         e.preventDefault();
-        addImageData({
-          name: `粘贴-${shotStamp()}.png`,
-          mime: 'image/png',
-          base64: shot.base64,
-          previewUrl: shot.dataUrl,
-        });
+        const prepared = await normalizeImageAttachment(
+          { name: `粘贴-${shotStamp()}.png`, mime: 'image/png', base64: shot.base64 },
+          max ?? MAX_IMAGE_PARTS,
+        );
+        addNormalizedImages(prepared);
       }
     },
-    [addImageFile, addImageData]
+    [addImageFile, max, addNormalizedImages]
   );
 
   return {

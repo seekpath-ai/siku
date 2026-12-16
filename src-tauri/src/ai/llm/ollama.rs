@@ -40,10 +40,12 @@ fn message_to_openai_json(msg: &ChatMessage) -> serde_json::Value {
         }
         if let Ok(attachments) = serde_json::from_str::<Vec<crate::ai::llm::ImageAttachment>>(attachments_json) {
             for att in attachments {
-                content_blocks.push(serde_json::json!({
-                    "type": "image_url",
-                    "image_url": { "url": format!("data:{};base64,{}", att.mime, att.base64) },
-                }));
+                for att in crate::ai::llm::sanitize_attachments_for_vision(&att) {
+                    content_blocks.push(serde_json::json!({
+                        "type": "image_url",
+                        "image_url": { "url": format!("data:{};base64,{}", att.mime, att.base64) },
+                    }));
+                }
             }
         }
         obj.insert("content".to_string(), serde_json::Value::Array(content_blocks));
@@ -150,7 +152,7 @@ impl LlmClient for OllamaClient {
         if !user.is_empty() {
             content.push(serde_json::json!({"type": "text", "text": user}));
         }
-        for img in images {
+        for img in crate::ai::llm::sanitize_image_parts_for_vision(images) {
             content.push(serde_json::json!({
                 "type": "image_url",
                 "image_url": { "url": format!("data:{};base64,{}", img.mime, img.base64) },

@@ -238,6 +238,31 @@ mod tests {
     }
 }
 
+/// Read a local image as raw bytes for the frontend normalizer. The chat entry
+/// uses this path so it can apply the same thumbnail/tiling rules as paste and
+/// screenshots (including splitting tall screenshots). Provider request
+/// builders still sanitize every attachment as a last line of defence.
+#[tauri::command]
+#[instrument]
+pub async fn read_image_file_raw(path: String) -> Result<ImageAttachment, String> {
+    let resolved = std::path::Path::new(&path)
+        .canonicalize()
+        .map_err(|e| format!("invalid path: {e}"))?;
+    if !resolved.is_file() {
+        return Err(format!("not a file: {path}"));
+    }
+    let bytes = tokio::fs::read(&resolved)
+        .await
+        .map_err(|e| format!("read failed: {e}"))?;
+    let name = resolved
+        .file_name()
+        .and_then(|n| n.to_str())
+        .map(|n| n.to_string());
+    let mime = guess_image_mime(&resolved.to_string_lossy());
+    let base64 = base64::engine::general_purpose::STANDARD.encode(&bytes);
+    Ok(ImageAttachment { mime: mime.to_string(), base64, name })
+}
+
 /// Read a local image file and return it as a base64-encoded ImageAttachment.
 /// WebP and other exotic formats are transcoded to PNG: several OpenAI-
 /// compatible vision backends (vLLM without webp support) reject them with

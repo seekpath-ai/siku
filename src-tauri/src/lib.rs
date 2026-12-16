@@ -1210,6 +1210,7 @@ pub fn run() {
             commands::attachments::save_attachment_bytes,
             commands::attachments::vault_attachments_dir,
             commands::attachments::read_image_file,
+            commands::attachments::read_image_file_raw,
             // System
             commands::system::system_info,
             commands::system::export_diagnostics,

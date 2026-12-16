@@ -22,6 +22,7 @@ import { ApprovalPolicySwitch } from '@/components/chat/ApprovalPolicySwitch';
 import { parseAttachments, ATTACH_FILTERS, dispatchAttachmentPaths } from '@/lib/attachments';
 import { ReasoningProcessCard } from '@/components/chat/ReasoningProcessCard';
 import { AttachmentImage } from '@/components/ui/AttachmentImage';
+import { StagedImageChip } from '@/components/ui/StagedImageChip';
 import { SessionModelBadge } from '@/components/chat/SessionModelBadge';
 import { useDialog } from '@/hooks/useDialog';
 import { useImageAttachments } from '@/hooks/useImageAttachments';
@@ -405,6 +406,7 @@ export function PetConversation({ context, liveSelection = true }: PetConversati
     handlePaste,
   } = useImageAttachments({
     max: 3,
+    draftKey: store.session?.id ? `siku.pet.images.${store.session.id}` : null,
     onAttached: () => inputRef.current?.focus(),
     onError: (msg) => showToast('error', msg),
   });
@@ -426,6 +428,7 @@ export function PetConversation({ context, liveSelection = true }: PetConversati
       imageExists: (name) => images.some((a) => a.name === name),
       addImage: addImageData,
       addTextPath: (path) => addTextPath(path),
+      maxTiles: 3,
     });
     if (failures.length > 0) {
       showToast('error', failures.join('；'));
@@ -1049,22 +1052,13 @@ export function PetConversation({ context, liveSelection = true }: PetConversati
                 </span>
               ))}
               {images.map((a) => (
-                <span
+                <StagedImageChip
                   key={a.id}
-                  className="inline-flex items-center gap-1 px-1.5 py-1 rounded-md bg-primary/10 text-primary text-[11px] max-w-[160px]"
-                  title={a.name}
-                >
-                  <img src={a.previewUrl} alt={a.name} className="w-6 h-6 object-cover rounded" />
-                  <span className="truncate">{a.name}</span>
-                  <button
-                    type="button"
-                    onClick={() => removeImage(a.id)}
-                    className="hover:text-red-400 shrink-0"
-                    aria-label="移除图片"
-                  >
-                    <X size={11} />
-                  </button>
-                </span>
+                  name={a.name}
+                  previewUrl={a.previewUrl}
+                  onRemove={() => removeImage(a.id)}
+                  className="max-w-[160px]"
+                />
               ))}
             </div>
           )}

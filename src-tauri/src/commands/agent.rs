@@ -16,6 +16,30 @@ use crate::core::models::{AgentSessionInput, AgentStep, ChatSession};
 use crate::core::settings_service;
 use crate::core::time;
 
+/// How many of the most recent history user turns may keep image attachments
+/// in the model prompt. The current user message is separate and always keeps
+/// its images. Older images stay in local history but are replaced by a text
+/// placeholder; otherwise one old oversized image is replayed forever.
+const HISTORY_IMAGE_TURNS: usize = 2;
+
+/// Keep image attachments only from the most recent `keep_user_turns` user
+/// turns in the loaded history. Older images are replaced with a text
+/// placeholder (the original rows in chat_messages are untouched).
+fn strip_old_history_images(history: &mut [ChatMessage], keep_user_turns: usize) {
+    let mut history_user_turns = 0usize;
+    for m in history.iter_mut().rev() {
+        if m.role == "user" {
+            history_user_turns += 1;
+        }
+        if m.attachments.is_some() && history_user_turns > keep_user_turns {
+            m.attachments = None;
+            if !m.content.contains("较早的图片已省略") {
+                m.content.push_str("\n\n（较早的图片已省略，原始图片仍保存在本地历史中。）");
+            }
+        }
+    }
+}
+
 fn now_iso() -> String {
     time::now_iso()
 }
@@ -1660,16 +1684,13 @@ async fn run_agent_turn_inner(
         });
     }
     // Attachments are base64 blobs; keeping them on every historical message
-    // resends every past image on every turn. Keep them only on the most
-    // recent message that carried any — older turns' images have already
-    // been described in the conversation.
-    if let Some(last_idx) = history.iter().rposition(|m| m.attachments.is_some()) {
-        for (i, m) in history.iter_mut().enumerate() {
-            if i != last_idx {
-                m.attachments = None;
-            }
-        }
-    }
+    // resends every past image on every turn. Keep images only from the most
+    // recent HISTORY_IMAGE_TURNS user turns. In particular, do not pin the
+    // last image forever when no newer image arrives: that made one oversized
+    // image keep failing every later turn even after it left the normal
+    // conversation window. The current user message is built separately and
+    // keeps its attachments (sanitized at request-build time).
+    strip_old_history_images(&mut history, HISTORY_IMAGE_TURNS);
     let history_note = loaded_history.older_note.clone();
 
     // Save user message to DB (after the history load so it is not duplicated
@@ -3038,6 +3059,41 @@ mod workspace_guard_tests {
         std::fs::create_dir_all(&auto).unwrap();
         assert!(!is_forbidden_working_dir(&auto, &app_data));
         assert!(!is_forbidden_working_dir(&project, &app_data));
+    }
+}
+
+#[cfg(test)]
+mod history_image_tests {
+    use super::strip_old_history_images;
+    use crate::ai::llm::ChatMessage;
+
+    fn msg(role: &str, image: bool) -> ChatMessage {
+        ChatMessage {
+            reasoning_content: None,
+            role: role.to_string(),
+            content: format!("{role}-text"),
+            attachments: image.then(|| "[]".to_string()),
+            tool_calls: None,
+            tool_call_id: None,
+            name: None,
+        }
+    }
+
+    #[test]
+    fn strips_images_older_than_recent_user_turns() {
+        let mut history = vec![
+            msg("user", true),
+            msg("assistant", false),
+            msg("user", true),
+            msg("assistant", false),
+            msg("user", true),
+            msg("assistant", false),
+        ];
+        strip_old_history_images(&mut history, 2);
+        assert!(history[0].attachments.is_none());
+        assert!(history[0].content.contains("较早的图片已省略"));
+        assert!(history[2].attachments.is_some());
+        assert!(history[4].attachments.is_some());
     }
 }
 

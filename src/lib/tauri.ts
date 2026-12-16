@@ -2491,6 +2491,11 @@ export async function readImageFile(path: string): Promise<InlineImageAttachment
   return invoke<InlineImageAttachment>('read_image_file', { path });
 }
 
+/** Raw image bytes for the shared frontend thumbnail/tiling normalizer. */
+export async function readImageFileRaw(path: string): Promise<InlineImageAttachment> {
+  return invoke<InlineImageAttachment>('read_image_file_raw', { path });
+}
+
 // ============================================================
 // Annotations (snippets)
 // ============================================================

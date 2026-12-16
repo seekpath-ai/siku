@@ -168,14 +168,15 @@ fn message_to_openai_json(msg: &ChatMessage, include_reasoning: bool) -> serde_j
         }
         if let Ok(attachments) = serde_json::from_str::<Vec<crate::ai::llm::ImageAttachment>>(attachments_json) {
             for att in &attachments {
-                // History may carry formats the backend cannot decode (webp
-                // was saved before the transcode fix); sanitize at build time
-                // so one bad legacy image does not poison every later turn.
-                let att = crate::ai::llm::sanitize_attachment_for_vision(att);
-                content_blocks.push(serde_json::json!({
-                    "type": "image_url",
-                    "image_url": { "url": format!("data:{};base64,{}", att.mime, att.base64) },
-                }));
+                // History may carry formats the backend cannot decode or
+                // images larger than the provider's dimension limit. Normalize
+                // at build time; tall screenshots may expand into tiles.
+                for att in crate::ai::llm::sanitize_attachments_for_vision(att) {
+                    content_blocks.push(serde_json::json!({
+                        "type": "image_url",
+                        "image_url": { "url": format!("data:{};base64,{}", att.mime, att.base64) },
+                    }));
+                }
             }
         }
         obj.insert("content".to_string(), serde_json::Value::Array(content_blocks));
@@ -313,7 +314,7 @@ impl LlmClient for OpenAiClient {
         if !user.is_empty() {
             content.push(serde_json::json!({"type": "text", "text": user}));
         }
-        for img in images {
+        for img in crate::ai::llm::sanitize_image_parts_for_vision(images) {
             content.push(serde_json::json!({
                 "type": "image_url",
                 "image_url": { "url": format!("data:{};base64,{}", img.mime, img.base64) },

@@ -197,27 +197,157 @@ pub fn transcode_image_to_png(bytes: &[u8]) -> Option<Vec<u8>> {
     Some(out)
 }
 
-/// Transcode an attachment to PNG when its format is not vision-safe. This
-/// runs at request-build time so legacy messages stored with webp (or other
-/// exotic) attachments keep working — without it every later message in the
-/// session re-sends the bad image and fails with the same 400 forever.
-pub fn sanitize_attachment_for_vision(att: &ImageAttachment) -> ImageAttachment {
-    if is_vision_safe_mime(&att.mime) {
-        return att.clone();
-    }
-    use base64::Engine;
+/// Largest edge sent to a vision provider. Keep headroom under common
+/// provider limits (the production error was "width and height must each be
+/// at most 8192 pixels"); 2048 also keeps base64 payloads small.
+pub const MAX_VISION_IMAGE_EDGE: u32 = 2048;
+/// Vertical overlap between adjacent tiles of a tall screenshot.
+const VISION_TILE_OVERLAP: u32 = 128;
+/// Bound the number of images produced from one extremely tall screenshot.
+const MAX_VISION_TILES: u32 = 6;
+
+fn encode_png_base64(img: &image::DynamicImage) -> Option<String> {
+    use base64::Engine as _;
+    let mut out = Vec::new();
+    img.write_to(&mut std::io::Cursor::new(&mut out), image::ImageFormat::Png)
+        .ok()?;
+    Some(base64::engine::general_purpose::STANDARD.encode(out))
+}
+
+fn make_image_attachment(
+    img: &image::DynamicImage,
+    mime: &str,
+    name: Option<String>,
+) -> Option<ImageAttachment> {
+    Some(ImageAttachment {
+        mime: mime.to_string(),
+        base64: encode_png_base64(img)?,
+        name,
+    })
+}
+
+/// Convert an attachment into one or more provider-safe images.
+///
+/// - normal images: longest edge capped at [`MAX_VISION_IMAGE_EDGE`];
+/// - tall screenshots: split into overlapping vertical tiles so text stays
+///   readable instead of being compressed into an unreadable strip;
+/// - non-vision-safe formats: re-encoded as PNG;
+/// - undecodable images: left untouched (the provider will make the final
+///   call rather than silently dropping user input).
+///
+/// This is the last line of defence at request-build time. It also heals old
+/// history rows that were stored before image limits existed.
+pub fn sanitize_attachments_for_vision(att: &ImageAttachment) -> Vec<ImageAttachment> {
+    use base64::Engine as _;
     let raw = match base64::engine::general_purpose::STANDARD.decode(&att.base64) {
         Ok(b) => b,
-        Err(_) => return att.clone(),
+        Err(_) => return vec![att.clone()],
     };
-    match transcode_image_to_png(&raw) {
-        Some(png) => ImageAttachment {
-            mime: "image/png".to_string(),
-            base64: base64::engine::general_purpose::STANDARD.encode(png),
-            name: att.name.clone(),
-        },
-        None => att.clone(),
+    let img = match image::load_from_memory(&raw) {
+        Ok(img) => img,
+        Err(_) => return vec![att.clone()],
+    };
+    let safe_mime = is_vision_safe_mime(&att.mime);
+    let (orig_w, orig_h) = image::GenericImageView::dimensions(&img);
+    let needs_processing = !safe_mime
+        || orig_w > MAX_VISION_IMAGE_EDGE
+        || orig_h > MAX_VISION_IMAGE_EDGE;
+    if !needs_processing {
+        return vec![att.clone()];
     }
+
+    let mut img = img;
+    let mut w = orig_w;
+    let mut h = orig_h;
+    // Scale width first when needed; keep aspect ratio. Tiling then happens
+    // on the tall image at readable width instead of shrinking it uniformly.
+    if w > MAX_VISION_IMAGE_EDGE {
+        let nw = MAX_VISION_IMAGE_EDGE;
+        let nh = ((h as f64) * (nw as f64) / (w as f64)).round().max(1.0) as u32;
+        img = img.resize_exact(nw, nh, image::imageops::FilterType::Lanczos3);
+        w = nw;
+        h = nh;
+    }
+
+    let is_tall = h > MAX_VISION_IMAGE_EDGE && h > w.saturating_mul(2);
+    if is_tall {
+        let step = MAX_VISION_IMAGE_EDGE - VISION_TILE_OVERLAP;
+        let tile_count = |height: u32| -> u32 {
+            if height <= MAX_VISION_IMAGE_EDGE {
+                1
+            } else {
+                ((height - VISION_TILE_OVERLAP + step - 1) / step).max(1)
+            }
+        };
+        let mut count = tile_count(h);
+        if count > MAX_VISION_TILES {
+            // Keep the number of vision parts bounded. This only affects
+            // absurdly tall images; ordinary long screenshots stay sharp.
+            let target_h = MAX_VISION_TILES * step + VISION_TILE_OVERLAP;
+            let nw = ((w as f64) * (target_h as f64) / (h as f64)).round().max(1.0) as u32;
+            img = img.resize_exact(nw, target_h, image::imageops::FilterType::Lanczos3);
+            w = nw;
+            h = target_h;
+            count = tile_count(h);
+        }
+        let base_name = att.name.clone().unwrap_or_else(|| "image".to_string());
+        let mut out = Vec::with_capacity(count as usize);
+        for i in 0..count {
+            let y = i.saturating_mul(step);
+            if y >= h {
+                break;
+            }
+            let tile_h = (h - y).min(MAX_VISION_IMAGE_EDGE);
+            let tile = img.crop_imm(0, y, w, tile_h);
+            let name = if count > 1 {
+                Some(format!("{base_name}#{}/{}", i + 1, count))
+            } else {
+                att.name.clone()
+            };
+            if let Some(tile_att) = make_image_attachment(&tile, "image/png", name) {
+                out.push(tile_att);
+            }
+        }
+        if !out.is_empty() {
+            return out;
+        }
+    } else if needs_processing {
+        let scaled = if w > MAX_VISION_IMAGE_EDGE || h > MAX_VISION_IMAGE_EDGE {
+            img.resize(
+                MAX_VISION_IMAGE_EDGE,
+                MAX_VISION_IMAGE_EDGE,
+                image::imageops::FilterType::Lanczos3,
+            )
+        } else {
+            img
+        };
+        if let Some(out) = make_image_attachment(&scaled, "image/png", att.name.clone()) {
+            return vec![out];
+        }
+    }
+
+    vec![att.clone()]
+}
+
+/// Normalize images destined for `chat_completion_vision` (tools such as
+/// `read_media_file`). Keeps the same size/tile limits as chat attachments.
+pub fn sanitize_image_parts_for_vision(images: &[ImagePart]) -> Vec<ImagePart> {
+    images
+        .iter()
+        .flat_map(|img| {
+            let att = ImageAttachment {
+                mime: img.mime.clone(),
+                base64: img.base64.clone(),
+                name: None,
+            };
+            sanitize_attachments_for_vision(&att)
+                .into_iter()
+                .map(|a| ImagePart {
+                    mime: a.mime,
+                    base64: a.base64,
+                })
+        })
+        .collect()
 }
 
 /// A tool call from the LLM
@@ -347,5 +477,61 @@ pub fn make_tool_definition(
             description: description.to_string(),
             parameters,
         },
+    }
+}
+
+#[cfg(test)]
+mod vision_image_tests {
+    use super::*;
+    use base64::Engine as _;
+    use image::{ImageFormat, Rgba, RgbaImage};
+
+    fn attachment(width: u32, height: u32) -> ImageAttachment {
+        let img = RgbaImage::from_pixel(width, height, Rgba([10, 20, 30, 255]));
+        let mut buf = std::io::Cursor::new(Vec::new());
+        image::DynamicImage::ImageRgba8(img)
+            .write_to(&mut buf, ImageFormat::Png)
+            .unwrap();
+        ImageAttachment {
+            mime: "image/png".to_string(),
+            base64: base64::engine::general_purpose::STANDARD.encode(buf.into_inner()),
+            name: Some("test.png".to_string()),
+        }
+    }
+
+    fn decode(att: &ImageAttachment) -> image::DynamicImage {
+        let bytes = base64::engine::general_purpose::STANDARD
+            .decode(&att.base64)
+            .unwrap();
+        image::load_from_memory(&bytes).unwrap()
+    }
+
+    #[test]
+    fn downscales_oversized_regular_image() {
+        let out = sanitize_attachments_for_vision(&attachment(3000, 1000));
+        assert_eq!(out.len(), 1);
+        let img = decode(&out[0]);
+        assert!(img.width().max(img.height()) <= MAX_VISION_IMAGE_EDGE);
+        assert_eq!(img.width(), MAX_VISION_IMAGE_EDGE);
+    }
+
+    #[test]
+    fn splits_tall_screenshot_into_readable_tiles() {
+        let out = sanitize_attachments_for_vision(&attachment(200, 5000));
+        assert!(out.len() > 1, "tall screenshot should be tiled");
+        assert!(out.len() <= MAX_VISION_TILES as usize);
+        for tile in &out {
+            let img = decode(tile);
+            assert!(img.width() <= MAX_VISION_IMAGE_EDGE);
+            assert!(img.height() <= MAX_VISION_IMAGE_EDGE);
+        }
+    }
+
+    #[test]
+    fn keeps_small_safe_image_unchanged() {
+        let att = attachment(100, 100);
+        let out = sanitize_attachments_for_vision(&att);
+        assert_eq!(out.len(), 1);
+        assert_eq!(out[0].base64, att.base64);
     }
 }

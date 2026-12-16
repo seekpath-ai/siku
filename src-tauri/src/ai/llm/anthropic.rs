@@ -75,14 +75,16 @@ impl AnthropicClient {
             if let Some(attachments_json) = &msg.attachments {
                 if let Ok(attachments) = serde_json::from_str::<Vec<crate::ai::llm::ImageAttachment>>(attachments_json) {
                     for att in attachments {
-                        content_blocks.push(serde_json::json!({
-                            "type": "image",
-                            "source": {
-                                "type": "base64",
-                                "media_type": att.mime,
-                                "data": att.base64,
-                            },
-                        }));
+                        for att in crate::ai::llm::sanitize_attachments_for_vision(&att) {
+                            content_blocks.push(serde_json::json!({
+                                "type": "image",
+                                "source": {
+                                    "type": "base64",
+                                    "media_type": att.mime,
+                                    "data": att.base64,
+                                },
+                            }));
+                        }
                     }
                 }
             }
@@ -249,7 +251,7 @@ impl LlmClient for AnthropicClient {
         if !user.is_empty() {
             blocks.push(serde_json::json!({"type": "text", "text": user}));
         }
-        for img in images {
+        for img in crate::ai::llm::sanitize_image_parts_for_vision(images) {
             blocks.push(serde_json::json!({
                 "type": "image",
                 "source": { "type": "base64", "media_type": img.mime, "data": img.base64 },

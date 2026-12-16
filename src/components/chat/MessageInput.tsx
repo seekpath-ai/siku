@@ -6,6 +6,7 @@ import { agentSendMessage, agentCancel, agentMemoryGet, agentGetSession, agentSe
 import { useActiveAgentName } from '@/hooks/useActiveAgentName';
 import { useDialog } from '@/hooks/useDialog';
 import { useImageAttachments } from '@/hooks/useImageAttachments';
+import { StagedImageChip } from '@/components/ui/StagedImageChip';
 import { useTextAttachments } from '@/hooks/useTextAttachments';
 import { useFileDrop } from '@/hooks/useFileDrop';
 import { ATTACH_FILTERS, dispatchAttachmentPaths } from '@/lib/attachments';
@@ -38,6 +39,7 @@ export function MessageInput({ disabled }: Props) {
   // unmounted when another app feature tab is activated, so component state
   // alone would lose whatever the user had typed.
   const draftKey = activeSessionId ? `siku.chat.draft.${activeSessionId}` : null;
+  const imageDraftKey = activeSessionId ? `siku.chat.images.${activeSessionId}` : null;
   useEffect(() => {
     setInput(draftKey ? (localStorage.getItem(draftKey) ?? '') : '');
   }, [draftKey]);
@@ -119,6 +121,7 @@ export function MessageInput({ disabled }: Props) {
     handlePaste,
   } = useImageAttachments({
     disabled,
+    draftKey: imageDraftKey,
     enableShortcut: true,
     onAttached: () => textareaRef.current?.focus(),
     onError: (msg, title) => alert(msg, { title: title ?? '图片附件', kind: 'error' }),
@@ -339,26 +342,13 @@ export function MessageInput({ disabled }: Props) {
                 </span>
               ))}
               {images.map((a) => (
-                <span
+                <StagedImageChip
                   key={a.id}
-                  className="inline-flex items-center gap-1 px-1.5 py-1 rounded-md bg-primary/10 text-primary text-[11px] max-w-[220px]"
-                  title={a.name}
-                >
-                  <img
-                    src={a.previewUrl}
-                    alt={a.name}
-                    className="w-6 h-6 object-cover rounded"
-                  />
-                  <span className="truncate">{a.name}</span>
-                  <button
-                    type="button"
-                    onClick={() => removeImage(a.id)}
-                    className="hover:text-red-400 shrink-0"
-                    aria-label="移除图片"
-                  >
-                    <X size={11} />
-                  </button>
-                </span>
+                  name={a.name}
+                  previewUrl={a.previewUrl}
+                  onRemove={() => removeImage(a.id)}
+                  className="max-w-[220px]"
+                />
               ))}
             </div>
           )}

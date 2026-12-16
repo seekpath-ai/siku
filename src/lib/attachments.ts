@@ -1,4 +1,5 @@
 import type { ChatAttachment } from '@/lib/types';
+import { MAX_IMAGE_PARTS, normalizeImageAttachment } from '@/lib/imageAttachmentNormalize';
 
 /** Parse the JSON-serialized ChatAttachment[] stored on a chat message. */
 export function parseAttachments(json: string | null): ChatAttachment[] {
@@ -49,9 +50,11 @@ export async function dispatchAttachmentPaths(
     imageExists: (name: string) => boolean;
     addImage: (image: StagedImage) => void;
     addTextPath: (path: string) => Promise<string | null>;
+    /** Per-source tile cap; the caller's staged-image max usually supplies it. */
+    maxTiles?: number;
   }
 ): Promise<string[]> {
-  const { readImageFile } = await import('@/lib/tauri');
+  const { readImageFileRaw } = await import('@/lib/tauri');
   const failures: string[] = [];
   for (const path of paths) {
     const name = path.split(/[\\/]/).pop() || path;
@@ -59,14 +62,18 @@ export async function dispatchAttachmentPaths(
     if (IMAGE_EXTS.has(ext)) {
       if (opts.imageExists(name)) continue;
       try {
-        const att = await readImageFile(path);
-        opts.addImage({
-          name: att.name || name,
-          mime: att.mime,
-          base64: att.base64,
-          previewUrl: `data:${att.mime};base64,${att.base64}`,
-          path,
-        });
+        const att = await readImageFileRaw(path);
+        const normalized = await normalizeImageAttachment(
+          {
+            name: att.name || name,
+            mime: att.mime,
+            base64: att.base64,
+          },
+          opts.maxTiles ?? MAX_IMAGE_PARTS,
+        );
+        for (const image of normalized) {
+          opts.addImage({ ...image, path });
+        }
       } catch (err) {
         failures.push(`${name}: ${err}`);
       }

@@ -15,7 +15,7 @@ use anyhow::{Context, Result};
 use base64::Engine;
 use serde::{Deserialize, Serialize};
 use sqlx::SqlitePool;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Arc;
 use tokio::sync::Mutex;
@@ -31,6 +31,16 @@ pub struct SyncStatus {
     /// Current transport: "p2p", "mailbox", or "none".
     #[serde(default = "default_transport")]
     pub transport: String,
+    /// Whether the account's initial mailbox page has been drained. This is
+    /// intentionally separate from `last_sync_at`: a non-empty page proves
+    /// progress, not that the archive is caught up.
+    #[serde(default)]
+    pub initial_sync_ready: bool,
+    /// True while the mailbox has delivered a non-empty page that has not yet
+    /// been followed by the empty "drained" page. Used by the UI to avoid
+    /// showing "synced" during a partially-applied large snapshot.
+    #[serde(default)]
+    pub mailbox_syncing: bool,
     /// Number of changesets waiting in the local outbox.
     #[serde(default)]
     pub outbox_pending: i64,
@@ -105,6 +115,19 @@ pub fn initial_sync_ready() -> bool {
 
 pub fn set_initial_sync_ready(ready: bool) {
     INITIAL_SYNC_READY.store(ready, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Whether a non-empty mailbox page is still being drained. The empty page is
+/// the relay's explicit "you are up to date" signal.
+static MAILBOX_SYNCING: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+pub fn mailbox_syncing() -> bool {
+    MAILBOX_SYNCING.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+pub fn set_mailbox_syncing(syncing: bool) {
+    MAILBOX_SYNCING.store(syncing, std::sync::atomic::Ordering::Relaxed);
 }
 
 /// 进程级最近一次「与云端/对端达成一致」的时间。engine 会话的
@@ -2069,8 +2092,15 @@ pub async fn handle_mailbox_batch(
     messages: Vec<crate::sync::types::MailboxMessage>,
 ) -> Result<()> {
     let mut ack_ids = Vec::with_capacity(messages.len());
+    let mut ack_seen = HashSet::with_capacity(messages.len());
     let mut applied_changes: i64 = 0;
     for mb_msg in messages {
+        // The relay may redeliver an account message until it observes the
+        // ACK. Never apply/ack the same id twice inside one batch; the relay
+        // makes repeated ACKs idempotent too, but this avoids wasted work.
+        if !ack_seen.insert(mb_msg.id.clone()) {
+            continue;
+        }
         ack_ids.push(mb_msg.id.clone());
         let envelope = match decrypt_mailbox_message(key, &mb_msg).await {
             Ok(e) => e,

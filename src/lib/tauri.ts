@@ -2738,6 +2738,10 @@ export interface SyncStatus {
   quota_exceeded?: boolean;
   /** 本设备的 discovery relay 连接是否存活（进程级，由 auto-sync proxy 维护）。 */
   relay_connected?: boolean;
+  /** 账号初始 mailbox 是否已经收到明确的空批次（排空信号）。 */
+  initial_sync_ready?: boolean;
+  /** 当前是否仍有非空 mailbox 批次未排空。 */
+  mailbox_syncing?: boolean;
 }
 
 /** Status of the sync session for `kind` (undefined = most recent session).

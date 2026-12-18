@@ -466,6 +466,7 @@ pub async fn spawn_auto_sync_proxy(
     // A new proxy generation means a fresh account/session: remote channels
     // must wait for this generation's first complete mailbox page again.
     crate::sync::engine::set_initial_sync_ready(false);
+    crate::sync::engine::set_mailbox_syncing(true);
     let stop = sync_state.auto_stop.clone();
     let generation = sync_state
         .auto_generation
@@ -561,6 +562,9 @@ pub async fn spawn_auto_sync_proxy(
             // 进程级 relay 连接状态：前端据此显示「已连接，同步中…/已同步」，
             // 与是否有 P2P engine 会话无关。
             crate::sync::engine::set_relay_connected(true);
+            // A reconnect starts another drain cycle; wait for the explicit
+            // empty batch before the UI may call the account synced again.
+            crate::sync::engine::set_mailbox_syncing(true);
             crate::sync::engine::set_sync_auth_error(None);
 
             // Register this connection so a logout/disconnect can shut it down
@@ -746,6 +750,9 @@ pub async fn spawn_auto_sync_proxy(
                                 // without a P2P session.
                                 let batch_is_empty = payload.messages.is_empty();
                                 let batch_len = payload.messages.len();
+                                if !batch_is_empty {
+                                    crate::sync::engine::set_mailbox_syncing(true);
+                                }
                                 if let Some(key) = &mailbox_key {
                                     let applied = crate::sync::engine::handle_mailbox_batch(
                                         &db, &app_data_dir, key, &relay, payload.messages,
@@ -764,6 +771,8 @@ pub async fn spawn_auto_sync_proxy(
                                             // much smaller than max_count, but more
                                             // pages can still remain.
                                             crate::sync::engine::set_initial_sync_ready(true);
+                                            crate::sync::engine::set_mailbox_syncing(false);
+                                            crate::sync::engine::note_synced_now();
                                             if !initial_mailbox_logged {
                                                 initial_mailbox_logged = true;
                                                 tracing::info!("auto-sync: initial mailbox sync complete");
@@ -788,14 +797,11 @@ pub async fn spawn_auto_sync_proxy(
                                             })
                                             .ok();
                                     }
-                                    // batch 应用完成（空 batch 亦然——它正是 relay
-                                    // 「没有新消息」的明确信号）：本机已获取云端当前
-                                    // 可见的全部变更，更新进程级最近同步时间。
-                                    crate::sync::engine::note_synced_now();
                                 } else if batch_is_empty {
                                     // 无 sync key 时无法解密应用非空 batch；但空 batch
                                     // 本身即「与云端一致」，与是否能解密无关。
                                     crate::sync::engine::set_initial_sync_ready(true);
+                                    crate::sync::engine::set_mailbox_syncing(false);
                                     crate::sync::engine::note_synced_now();
                                     if !initial_mailbox_logged {
                                         initial_mailbox_logged = true;
@@ -807,6 +813,7 @@ pub async fn spawn_auto_sync_proxy(
                             None => {
                                 info!("auto-sync discovery relay closed; reconnecting");
                                 crate::sync::engine::set_relay_connected(false);
+                                crate::sync::engine::set_mailbox_syncing(false);
                                 relay.shutdown_with_reason("auto-sync-relay-closed");
                                 if discovery_slot
                                     .lock()
@@ -1168,6 +1175,21 @@ pub async fn sync_once(
     };
     match mailbox_deliver_offline(&app_state).await {
         Ok(()) => {
+            // A pending account outbox row makes deliver_changes_mailbox return
+            // Ok without depositing anything. Do not report success in that
+            // case: the user needs to know that a previous batch is still
+            // awaiting confirmation.
+            let pending: i64 = sqlx::query_scalar(
+                "SELECT count(*) FROM sync_outbox WHERE to_device_id = ''",
+            )
+            .fetch_one(&app_state.db)
+            .await
+            .unwrap_or(0);
+            if pending > 0 {
+                return Err(format!(
+                    "本地仍有 {pending} 个待确认的邮箱投递批次，尚未上传完成"
+                ));
+            }
             if let Some(engine) = engine_by_kind(&state, kind.as_deref()).await {
                 engine.set_last_error(None).await;
             }
@@ -1528,6 +1550,8 @@ pub async fn get_sync_status(
     // relay 连接是进程级状态（auto-sync proxy 的 discovery 连接维护），与
     // engine 会话独立，始终并入：无 P2P 会话时纯邮箱路径也在同步。
     status.relay_connected = crate::sync::engine::relay_connected();
+    status.initial_sync_ready = crate::sync::engine::initial_sync_ready();
+    status.mailbox_syncing = crate::sync::engine::mailbox_syncing();
     // 同步认证失败（设备令牌被 relay 拒绝）同样是进程级状态——此时通常
     // 没有 engine 会话，last_error 为空，必须在这里并入，UI 才能显示
     // 「重新登录」引导而不是静默断同步。

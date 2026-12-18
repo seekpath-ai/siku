@@ -326,6 +326,20 @@ export function SyncSettings() {
         cls: syncErrorCls,
       };
     }
+    if (isCloudConnected && (syncStatus.mailbox_syncing || !syncStatus.initial_sync_ready)) {
+      return {
+        icon: <Loader2 size={14} className="animate-spin text-accent" />,
+        text: syncStatus.initial_sync_ready ? '正在同步…' : '已连接，正在同步…',
+        cls: 'text-accent',
+      };
+    }
+    if (isCloudConnected && outboxCount > 0) {
+      return {
+        icon: <Loader2 size={14} className="animate-spin text-accent" />,
+        text: `已连接，有 ${outboxCount} 个待投递批次`,
+        cls: 'text-accent',
+      };
+    }
     if (isCloudConnected && syncStatus.last_sync_at) {
       const counters: string[] = [];
       if (syncStatus.pushed) counters.push(`推 ${syncStatus.pushed}`);

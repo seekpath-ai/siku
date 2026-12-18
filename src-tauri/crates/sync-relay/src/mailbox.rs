@@ -46,12 +46,6 @@ const INCOMPLETE_SLOT_TTL_SECS: u64 = 30 * 24 * 3600; // 30 days
 /// message id (applied cursor / INSERT OR IGNORE).
 pub const REDELIVERY_WINDOW_SECS: u64 = 60;
 
-/// Cap on `seen` entries per account-level message. `seen` is only a dedupe
-/// hint for the shared archive; beyond this many devices we stop appending
-/// and the affected devices simply re-fetch the message (clients dedupe by
-/// message id anyway).
-const MAX_SEEN_ENTRIES: usize = 100;
-
 /// Empty `to_device_id` means "account-level archive" (any device of the
 /// account may poll it).
 pub const ACCOUNT_LEVEL_TARGET: &str = "";
@@ -89,6 +83,18 @@ CREATE TABLE IF NOT EXISTS mailbox_messages (
     dedup_key     TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_mailbox_room_to ON mailbox_messages(room_id, to_device_id);
+-- Device-readable account messages. This replaces the legacy comma-separated
+-- mailbox_messages.seen column: the old format appended duplicate device ids
+-- on every repeated ACK and, once its 100-entry cap was reached, made those
+-- messages permanently unreadable-pending and endlessly redelivered.
+CREATE TABLE IF NOT EXISTS mailbox_seen (
+    message_id TEXT NOT NULL,
+    device_id  TEXT NOT NULL,
+    seen_at    INTEGER NOT NULL,
+    PRIMARY KEY (message_id, device_id)
+);
+CREATE INDEX IF NOT EXISTS idx_mailbox_seen_device
+    ON mailbox_seen(device_id, message_id);
 CREATE TABLE IF NOT EXISTS dedup_keys (
     room_id    TEXT NOT NULL,
     dedup_key  TEXT NOT NULL,
@@ -189,6 +195,50 @@ fn ensure_schema(conn: &mut rusqlite::Connection) -> anyhow::Result<()> {
          CREATE INDEX IF NOT EXISTS idx_mailbox_room_from_slot
              ON mailbox_messages(room_id, from_device_id, to_device_id, slot_group, expires_at, payload_bytes);",
     )?;
+    migrate_legacy_seen(conn)?;
+    Ok(())
+}
+
+/// One-time/incremental migration from the legacy comma-separated `seen`
+/// column into `mailbox_seen`. New relays only write the normalized table;
+/// re-running this on every startup also picks up rows written by an older
+/// binary during a rolling deploy. Duplicate ids are collapsed.
+fn migrate_legacy_seen(conn: &mut rusqlite::Connection) -> anyhow::Result<()> {
+    let rows: Vec<(String, String)> = {
+        let mut stmt = conn.prepare("SELECT id, seen FROM mailbox_messages")?;
+        let mapped = stmt.query_map([], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+        })?;
+        mapped.collect::<Result<Vec<_>, _>>()?
+    };
+    let tx = conn.transaction()?;
+    {
+        let mut insert = tx.prepare(
+            "INSERT OR IGNORE INTO mailbox_seen (message_id, device_id, seen_at)
+             VALUES (?1, ?2, ?3)",
+        )?;
+        let mut update_seen = tx.prepare("UPDATE mailbox_messages SET seen = ?1 WHERE id = ?2")?;
+        let ts = now() as i64;
+        for (id, seen) in rows {
+            let mut unique = Vec::new();
+            let mut seen_ids = HashSet::new();
+            for device in seen.split(',').filter(|s| !s.is_empty()) {
+                if seen_ids.insert(device.to_string()) {
+                    insert.execute(rusqlite::params![&id, device, ts])?;
+                    unique.push(device.to_string());
+                }
+            }
+            let canonical = if unique.is_empty() {
+                String::new()
+            } else {
+                format!("{},", unique.join(","))
+            };
+            if canonical != seen {
+                update_seen.execute(rusqlite::params![canonical, &id])?;
+            }
+        }
+    }
+    tx.commit()?;
     Ok(())
 }
 
@@ -246,6 +296,13 @@ impl Mailbox {
             rusqlite::params![now],
         );
         let _ = conn.execute(
+            "DELETE FROM mailbox_seen
+             WHERE NOT EXISTS (
+                 SELECT 1 FROM mailbox_messages m WHERE m.id = mailbox_seen.message_id
+             )",
+            [],
+        );
+        let _ = conn.execute(
             "DELETE FROM dedup_keys WHERE expires_at <= ?1",
             rusqlite::params![now],
         );
@@ -272,25 +329,13 @@ impl Mailbox {
         Ok(())
     }
 
-    /// Append `device_id` to a message's comma-separated `seen` list, capped
-    /// at `MAX_SEEN_ENTRIES` — past the cap the list stops growing (devices
-    /// just re-fetch the message and dedupe by id).
-    fn append_seen(conn: &rusqlite::Connection, id: &str, device_id: &str) {
-        let seen: String = conn
-            .query_row(
-                "SELECT seen FROM mailbox_messages WHERE id = ?1",
-                rusqlite::params![id],
-                |r| r.get(0),
-            )
-            .unwrap_or_default();
-        let count = seen.split(',').filter(|s| !s.is_empty()).count();
-        if count >= MAX_SEEN_ENTRIES {
-            tracing::warn!(id = %id, device = %device_id, "mailbox seen list full; skipping mark");
-            return;
-        }
+    /// Mark `id` as seen by `device_id`. The normalized table makes repeated
+    /// ACKs idempotent (INSERT OR IGNORE) and has no fixed per-message cap.
+    fn mark_seen(conn: &rusqlite::Connection, id: &str, device_id: &str) {
         let _ = conn.execute(
-            "UPDATE mailbox_messages SET seen = seen || ?1 WHERE id = ?2",
-            rusqlite::params![format!("{device_id},"), id],
+            "INSERT OR IGNORE INTO mailbox_seen (message_id, device_id, seen_at)
+             VALUES (?1, ?2, ?3)",
+            rusqlite::params![id, device_id, now() as i64],
         );
     }
 
@@ -517,7 +562,7 @@ impl Mailbox {
 
             if to_device_id == ACCOUNT_LEVEL_TARGET {
                 // The depositor has already "seen" it (they created it).
-                Self::append_seen(&conn, &id, from_device_id);
+                Self::mark_seen(&conn, &id, from_device_id);
             } else {
                 Self::trim(&mut conn, room_id, to_device_id, MAX_MESSAGES_PER_DEVICE)?;
             }
@@ -677,7 +722,11 @@ impl Mailbox {
             let mut stmt = match conn.prepare(
                 "SELECT id, from_device_id, ciphertext, nonce FROM mailbox_messages
                  WHERE room_id = ?1 AND to_device_id = '' AND expires_at > ?2
-                   AND (',' || seen || ',') NOT LIKE ('%,' || ?3 || ',%')
+                   AND NOT EXISTS (
+                       SELECT 1 FROM mailbox_seen ms
+                       WHERE ms.message_id = mailbox_messages.id
+                         AND ms.device_id = ?3
+                   )
                  ORDER BY seq ASC LIMIT ?4",
             ) {
                 Ok(s) => s,
@@ -735,7 +784,7 @@ impl Mailbox {
                 )
                 .ok();
             match target.as_deref() {
-                Some(ACCOUNT_LEVEL_TARGET) => Self::append_seen(&conn, id, device_id),
+                Some(ACCOUNT_LEVEL_TARGET) => Self::mark_seen(&conn, id, device_id),
                 Some(t) if t == device_id => {
                     let _ = conn.execute(
                         "DELETE FROM mailbox_messages WHERE id = ?1",
@@ -1168,33 +1217,44 @@ mod tests {
         assert_eq!(mb.poll("room-a", "dev-b", None).len(), 2);
     }
 
-    /// The `seen` list stops growing at MAX_SEEN_ENTRIES; devices past the cap
-    /// still receive the message (and may re-fetch it — clients dedupe by id).
+    /// Repeated ACKs from the same device are idempotent, and the normalized
+    /// table scales beyond the old 100-entry comma-list cap.
     #[test]
-    fn seen_list_is_capped() {
-        let (_dir, mb) = temp_mailbox("seencap");
-        mb.deposit("room-a", "dev-a", ACCOUNT_LEVEL_TARGET, "c".into(), "n".into(), None, None, TEST_QUOTA, None, None)
+    fn seen_marks_are_idempotent_and_unbounded() {
+        let (_dir, mb) = temp_mailbox("seenidempotent");
+        let id = mb
+            .deposit("room-a", "dev-a", ACCOUNT_LEVEL_TARGET, "c".into(), "n".into(), None, None, TEST_QUOTA, None, None)
             .unwrap();
-
-        for i in 0..(MAX_SEEN_ENTRIES + 20) {
-            let dev = format!("dev-{i}");
-            mb.ensure_device("room-a", &dev);
-            let msgs = mb.poll("room-a", &dev, None);
-            assert_eq!(msgs.len(), 1, "every device still gets the message");
-            let ids: Vec<String> = msgs.iter().map(|m| m.id.clone()).collect();
-            mb.ack("room-a", &dev, &ids);
+        mb.ensure_device("room-a", "dev-b");
+        for _ in 0..300 {
+            mb.ack("room-a", "dev-b", std::slice::from_ref(&id));
         }
-        let seen: String = {
+        let count: i64 = {
             let conn = mb.conn.lock().unwrap();
             conn.query_row(
-                "SELECT seen FROM mailbox_messages WHERE to_device_id = '' LIMIT 1",
-                [],
+                "SELECT count(*) FROM mailbox_seen WHERE message_id = ?1 AND device_id = 'dev-b'",
+                rusqlite::params![&id],
                 |r| r.get(0),
             )
             .unwrap()
         };
-        let count = seen.split(',').filter(|s| !s.is_empty()).count();
-        assert_eq!(count, MAX_SEEN_ENTRIES, "seen list must stop growing at the cap");
+        assert_eq!(count, 1, "same-device ACKs must be idempotent");
+        assert!(mb.poll("room-a", "dev-b", None).is_empty());
+
+        // The old format stopped recording after 100 entries. The table must
+        // not have such a limit.
+        let (_dir2, mb2) = temp_mailbox("seenunbounded");
+        mb2.deposit("room-a", "dev-a", ACCOUNT_LEVEL_TARGET, "c".into(), "n".into(), None, None, TEST_QUOTA, None, None)
+            .unwrap();
+        for i in 0..150 {
+            let dev = format!("dev-{i}");
+            mb2.ensure_device("room-a", &dev);
+            let msgs = mb2.poll("room-a", &dev, None);
+            assert_eq!(msgs.len(), 1, "every device still gets the message");
+            let ids: Vec<String> = msgs.iter().map(|m| m.id.clone()).collect();
+            mb2.ack("room-a", &dev, &ids);
+            assert!(mb2.poll("room-a", &dev, None).is_empty(), "acked device must advance");
+        }
     }
 
     /// Poll must NOT mark account-level messages seen: if the batch is lost
@@ -1213,17 +1273,17 @@ mod tests {
         assert_eq!(second.len(), 1, "un-acked account message must be re-polled");
         assert_eq!(second[0].id, first[0].id);
 
-        // The `seen` column still only names the depositor.
-        let seen: String = {
+        // Polling must not create a seen mark for dev-b.
+        let marked: i64 = {
             let conn = mb.conn.lock().unwrap();
             conn.query_row(
-                "SELECT seen FROM mailbox_messages WHERE id = ?1",
+                "SELECT count(*) FROM mailbox_seen WHERE message_id = ?1 AND device_id = 'dev-b'",
                 rusqlite::params![&first[0].id],
                 |r| r.get(0),
             )
             .unwrap()
         };
-        assert!(!seen.contains("dev-b"), "poll must not append to seen");
+        assert_eq!(marked, 0, "poll must not mark an account message seen");
     }
 
     /// Ack on an account-level message marks it seen for the acking device
@@ -1638,6 +1698,66 @@ mod tests {
             .unwrap();
         let rows = account_rows(&mb, "room-a", "dev-a");
         assert_eq!(rows, vec![("state".to_string(), NEVER_EXPIRES)]);
+    }
+
+    /// Existing production databases may contain repeated ids in the legacy
+    /// comma-separated `seen` column. Migration must dedupe them and seed
+    /// `mailbox_seen` so the affected messages stop being redelivered.
+    #[test]
+    fn legacy_duplicate_seen_lists_migrate_idempotently() {
+        let dir = temp_dir("seen-migrate");
+        let path = dir.0.join("mailbox.sqlite");
+        {
+            let conn = rusqlite::Connection::open(&path).unwrap();
+            conn.execute_batch(
+                "CREATE TABLE mailbox_messages (
+                    seq           INTEGER PRIMARY KEY AUTOINCREMENT,
+                    id            TEXT NOT NULL UNIQUE,
+                    room_id       TEXT NOT NULL,
+                    to_device_id  TEXT NOT NULL DEFAULT '',
+                    from_device_id TEXT NOT NULL,
+                    ciphertext    TEXT NOT NULL,
+                    nonce         TEXT NOT NULL,
+                    expires_at    INTEGER NOT NULL,
+                    created_at    INTEGER NOT NULL,
+                    delivered_at  INTEGER,
+                    seen          TEXT NOT NULL DEFAULT ''
+                );",
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO mailbox_messages
+                    (id, room_id, to_device_id, from_device_id, ciphertext, nonce,
+                     expires_at, created_at, seen)
+                 VALUES ('legacy-seen', 'room-a', '', 'dev-a', 'c', 'n', ?1, 0,
+                         'dev-a,dev-b,dev-b,dev-b,')",
+                rusqlite::params![NEVER_EXPIRES],
+            )
+            .unwrap();
+        }
+        let mb = Mailbox::open(&path).unwrap();
+        mb.ensure_device("room-a", "dev-b");
+        assert!(
+            mb.poll("room-a", "dev-b", None).is_empty(),
+            "legacy seen marks must be migrated"
+        );
+        let conn = mb.conn.lock().unwrap();
+        let count: i64 = conn
+            .query_row(
+                "SELECT count(*) FROM mailbox_seen WHERE message_id = 'legacy-seen'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        let canonical: String = conn
+            .query_row(
+                "SELECT seen FROM mailbox_messages WHERE id = 'legacy-seen'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(count, 2, "two distinct devices after migration");
+        assert_eq!(canonical, "dev-a,dev-b,", "legacy seen column must be canonicalized");
     }
 
     /// A poll must respect the byte budget: a page of multi-MB messages must

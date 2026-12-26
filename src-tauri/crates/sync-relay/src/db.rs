@@ -41,6 +41,10 @@ pub struct Device {
     /// existed will have None and must re-login to obtain one.
     #[serde(default)]
     pub refresh_token: Option<String>,
+    /// Version string reported by the client at its most recent login.
+    /// Missing for old clients and for device rows created before this field.
+    #[serde(default)]
+    pub client_version: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -210,6 +214,21 @@ impl Db {
         Ok(())
     }
 
+    /// Drop the relay-held legacy account key once E2EE is active. The empty
+    /// value is never handed out for an E2EE account; keeping it in memory
+    /// would make the "server never sees keys" promise false after cutover.
+    pub fn clear_user_sync_key(&self, id: &str) -> anyhow::Result<()> {
+        let mut snap = self.inner.lock().unwrap();
+        let Some(user) = snap.users.get_mut(id) else {
+            anyhow::bail!("user not found");
+        };
+        if !user.sync_key.is_empty() {
+            user.sync_key.clear();
+            self.persist(&snap);
+        }
+        Ok(())
+    }
+
     /// Lazily assign a sync key to a user (legacy accounts registered before
     /// the sync_key column existed).
     pub fn set_user_sync_key(&self, id: &str, sync_key: &str) -> anyhow::Result<()> {
@@ -265,6 +284,7 @@ impl Db {
                         last_seen_at: Some(crate::now_iso()),
                         created_at: crate::now_iso(),
                         refresh_token: None,
+                        client_version: None,
                     },
                 );
                 self.persist(&snap);
@@ -373,6 +393,34 @@ impl Db {
         dev.name = name.to_string();
         self.persist(&snap);
         true
+    }
+
+    /// Record the client version reported at login. Best effort: unknown
+    /// devices are ignored; the version gate reads this row on every API/WS
+    /// request so old clients can be blocked after rollout without invalidating
+    /// every token at once.
+    pub fn set_device_client_version(&self, device_id: &str, version: &str) -> anyhow::Result<()> {
+        let mut snap = self.inner.lock().unwrap();
+        let Some(dev) = snap.devices.get_mut(device_id) else {
+            return Ok(());
+        };
+        if dev.client_version.as_deref() != Some(version) {
+            dev.client_version = Some(version.to_string());
+            self.persist(&snap);
+        }
+        Ok(())
+    }
+
+    pub fn clear_device_client_version(&self, device_id: &str) -> anyhow::Result<()> {
+        let mut snap = self.inner.lock().unwrap();
+        let Some(dev) = snap.devices.get_mut(device_id) else {
+            return Ok(());
+        };
+        if dev.client_version.is_some() {
+            dev.client_version = None;
+            self.persist(&snap);
+        }
+        Ok(())
     }
 
     pub fn touch_device(&self, device_id: &str) {

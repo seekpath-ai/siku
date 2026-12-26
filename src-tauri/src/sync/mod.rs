@@ -1,6 +1,9 @@
 pub mod attachments;
 pub mod crdt;
 pub mod crypto;
+pub mod control_channel;
+#[allow(unused_imports)]
+pub use siku_e2ee as e2ee;
 pub mod engine;
 pub mod lan_discovery;
 pub mod local_signaling;
@@ -19,6 +22,12 @@ pub use webrtc_peer::{start_sync_session, SyncSession};
 /// the local database. Payload is the number of applied rows/statements. The
 /// frontend listens, debounces, and reloads the affected views.
 pub const REMOTE_APPLIED_EVENT: &str = "sync:remote_applied";
+/// Emitted when this device adopts a newer E2EE key version after another
+/// device performed an all-device root rotation. The frontend can then prompt
+/// the user to restore the latest encrypted snapshot.
+pub const E2EE_KEY_VERSION_ADOPTED_EVENT: &str = "e2ee:key_version_adopted";
+/// Progress for a full encrypted snapshot build/upload (database + blobs).
+pub const E2EE_SNAPSHOT_PROGRESS_EVENT: &str = "e2ee:snapshot_progress";
 
 /// App handle used to emit sync events. Sync code runs in detached tasks with
 /// no access to a handle, so it is registered once at app startup.
@@ -32,5 +41,29 @@ pub(crate) fn emit_remote_applied(count: i64) {
     if let Some(h) = APP_HANDLE.get() {
         use tauri::Emitter as _;
         let _ = h.emit(REMOTE_APPLIED_EVENT, count);
+    }
+}
+
+pub(crate) fn emit_e2ee_key_version_adopted(key_version: u32) {
+    if let Some(h) = APP_HANDLE.get() {
+        use tauri::Emitter as _;
+        let _ = h.emit(
+            E2EE_KEY_VERSION_ADOPTED_EVENT,
+            serde_json::json!({ "key_version": key_version }),
+        );
+    }
+}
+
+pub(crate) fn emit_e2ee_snapshot_progress(phase: &str, done_bytes: u64, total_bytes: u64) {
+    if let Some(h) = APP_HANDLE.get() {
+        use tauri::Emitter as _;
+        let _ = h.emit(
+            E2EE_SNAPSHOT_PROGRESS_EVENT,
+            serde_json::json!({
+                "phase": phase,
+                "done_bytes": done_bytes,
+                "total_bytes": total_bytes,
+            }),
+        );
     }
 }

@@ -582,6 +582,7 @@ mod tests {
                 payload: crate::sync::types::JoinPayload {
                     room_id: "room-1".to_string(),
                     device_id: Some("device-1".to_string()),
+                    role: None,
                 },
             })
             .ok();
@@ -628,6 +629,7 @@ mod tests {
                         message_id: None,
                         dedup_key: None,
                         slot: None,
+                    object_refs: None,
                     },
                     Duration::from_secs(2),
                 )
@@ -662,6 +664,7 @@ mod tests {
                         message_id: None,
                         dedup_key: None,
                         slot: None,
+                    object_refs: None,
                     },
                     Duration::from_secs(2),
                 )
@@ -684,6 +687,7 @@ mod tests {
                         message_id: None,
                         dedup_key: None,
                         slot: None,
+                    object_refs: None,
                     },
                     Duration::from_millis(150),
                 )
@@ -735,6 +739,7 @@ mod tests {
                     message_id: None,
                     dedup_key: None,
                     slot: None,
+                    object_refs: None,
                 },
                 Duration::from_secs(3),
             )
@@ -804,6 +809,7 @@ mod tests {
             payload: crate::sync::types::JoinPayload {
                 room_id: "room-1".to_string(),
                 device_id: Some("device-1".to_string()),
+                role: None,
             },
         })?;
 
@@ -818,6 +824,7 @@ mod tests {
                     message_id: None,
                     dedup_key: None,
                     slot: None,
+                    object_refs: None,
                 },
                 Duration::from_millis(150),
             )
@@ -870,6 +877,7 @@ mod tests {
             payload: crate::sync::types::JoinPayload {
                 room_id: "room-1".to_string(),
                 device_id: Some("device-1".to_string()),
+                role: None,
             },
         })?;
         tokio::time::sleep(Duration::from_millis(400)).await;

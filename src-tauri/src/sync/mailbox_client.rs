@@ -3,13 +3,11 @@
 
 use crate::sync::relay_client::RelayClient;
 use crate::sync::types::{
-    JoinPayload, MailboxAckPayload, MailboxBatchPayload, MailboxDepositPayload,
+    JoinPayload, MailboxAckPayload, MailboxBatchPayload,
     MailboxMessage, RelayClientMsg, RelayServerMsg,
 };
 use anyhow::{Context, Result};
 use tracing::info;
-
-const DEFAULT_TTL_SECONDS: u64 = 7 * 24 * 3600;
 
 pub struct MailboxClient {
     relay: RelayClient,
@@ -30,6 +28,7 @@ impl MailboxClient {
             payload: JoinPayload {
                 room_id: room_id.to_string(),
                 device_id: Some(device_id.to_string()),
+                role: Some("data".to_string()),
             },
         })?;
         info!(
@@ -86,77 +85,6 @@ impl MailboxClient {
         }
     }
 
-    /// Test-only constructor wrapping a supplied relay (typically a
-    /// [`RelayClient::new_for_test`] driven by a fake relay).
-    #[cfg(test)]
-    pub fn new_for_test(relay: RelayClient) -> Self {
-        Self {
-            relay,
-            tasks: std::sync::Mutex::new(Vec::new()),
-        }
-    }
-
-    /// Encrypt `plaintext` with the account sync key and deposit it for
-    /// `to_device_id`. `dedup_key` (blob payloads only) lets the relay skip
-    /// storing a second copy of content another device already deposited.
-    #[allow(dead_code)]
-    pub async fn deposit_encrypted(
-        &self,
-        to_device_id: &str,
-        ciphertext: Vec<u8>,
-        nonce: [u8; crate::sync::crypto::NONCE_LEN],
-        ttl_seconds: Option<u64>,
-        dedup_key: Option<String>,
-    ) -> Result<()> {
-        use base64::Engine;
-        self.relay
-            .send(RelayClientMsg::MailboxDeposit {
-                payload: MailboxDepositPayload {
-                    to_device_id: to_device_id.to_string(),
-                    ciphertext: base64::engine::general_purpose::STANDARD.encode(ciphertext),
-                    nonce: base64::engine::general_purpose::STANDARD.encode(nonce),
-                    ttl_seconds: ttl_seconds.or(Some(DEFAULT_TTL_SECONDS)),
-                    message_id: None,
-                    dedup_key,
-                    slot: None,
-                },
-            })
-            .context("send mailbox deposit")
-    }
-
-    /// Like [`Self::deposit_encrypted`] but waits for the relay's
-    /// `MailboxDepositAck`: returns Ok only when the message is durably
-    /// stored. Used by the sync engine to advance its cursor only after a
-    /// confirmed deposit (see `sync::engine::sync_over_mailbox`). Pass a
-    /// fixed `message_id` when the deposit may be retried (outbox), so the
-    /// relay dedupes the retransmits; `None` generates a fresh one.
-    pub async fn deposit_encrypted_await_ack(
-        &self,
-        to_device_id: &str,
-        ciphertext: Vec<u8>,
-        nonce: [u8; crate::sync::crypto::NONCE_LEN],
-        ttl_seconds: Option<u64>,
-        message_id: Option<String>,
-        timeout: std::time::Duration,
-    ) -> std::result::Result<(), crate::sync::relay_client::AckError> {
-        use base64::Engine;
-        self.relay
-            .deposit_await_ack(
-                MailboxDepositPayload {
-                    to_device_id: to_device_id.to_string(),
-                    ciphertext: base64::engine::general_purpose::STANDARD.encode(ciphertext),
-                    nonce: base64::engine::general_purpose::STANDARD.encode(nonce),
-                    ttl_seconds: ttl_seconds.or(Some(DEFAULT_TTL_SECONDS)),
-                    message_id,
-                    dedup_key: None,
-                    slot: None,
-                },
-                timeout,
-            )
-            .await
-    }
-
-    /// Acknowledge processed message ids so the relay can drop them.
     pub async fn ack(&self, message_ids: Vec<String>) -> Result<()> {
         self.relay
             .send(RelayClientMsg::MailboxAck {
@@ -194,6 +122,18 @@ impl MailboxClient {
 /// the synced `settings` table — the key must not leave the device via sync).
 /// Returns None when no account/pairing has happened yet.
 pub async fn load_sync_key(db: &sqlx::SqlitePool) -> Option<[u8; crate::sync::crypto::SYNC_KEY_LEN]> {
+    // E2EE accounts use the client-generated account root key for mailbox
+    // payloads. The relay still never sees it; it only stores ciphertext.
+    if crate::commands::e2ee::rotation_in_progress(db).await {
+        return None;
+    }
+    let e2ee_state = crate::commands::e2ee::local_e2ee_state(db).await;
+    if e2ee_state == "none" && crate::commands::e2ee::client_requires_e2ee() {
+        return None;
+    }
+    if e2ee_state != "none" && !e2ee_state.is_empty() {
+        return crate::commands::e2ee::load_e2ee_sync_key(db).await;
+    }
     use base64::Engine;
     let raw = crate::core::settings_service::get_device_setting(
         db,
@@ -206,4 +146,55 @@ pub async fn load_sync_key(db: &sqlx::SqlitePool) -> Option<[u8; crate::sync::cr
         .decode(raw)
         .ok()?;
     bytes.try_into().ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::core::db::{tests::connect_with_crsqlite, SCHEMA_INIT_SQL};
+    use crate::core::settings_service;
+
+    #[tokio::test]
+    async fn forced_e2ee_client_never_loads_legacy_sync_key() -> anyhow::Result<()> {
+        let dir = std::env::temp_dir().join(format!(
+            "siku-mailbox-key-test-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir)?;
+        let db = connect_with_crsqlite(&dir.join("test.db")).await?;
+        sqlx::query(SCHEMA_INIT_SQL).execute(&db).await?;
+        settings_service::set_device_setting(
+            &db,
+            crate::commands::e2ee::E2EE_STATE_SETTING,
+            "none",
+        )
+        .await
+        .map_err(anyhow::Error::msg)?;
+        settings_service::set_device_setting(
+            &db,
+            crate::sync::onboarding::ACCOUNT_SYNC_KEY_SETTING,
+            "legacy-key-placeholder",
+        )
+        .await
+        .map_err(anyhow::Error::msg)?;
+
+        assert!(
+            crate::commands::e2ee::client_requires_e2ee(),
+            "this client line must retire server-key sync"
+        );
+        assert!(
+            load_sync_key(&db).await.is_none(),
+            "forced E2EE clients must not use the server-issued legacy key"
+        );
+
+        sqlx::query("SELECT crsql_finalize()").execute(&db).await?;
+        db.close().await;
+        let _ = std::fs::remove_dir_all(dir);
+        Ok(())
+    }
 }

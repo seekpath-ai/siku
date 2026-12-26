@@ -1,0 +1,19 @@
+[package]
+name = "siku-e2ee"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.78"
+description = "Strict E2EE key wrapping and recovery primitives for Siku"
+license = "MIT"
+
+[dependencies]
+aes-gcm = "0.10"
+base64 = "0.22"
+data-encoding = "2"
+hex = "0.4"
+hkdf = "0.12"
+rand = "0.8"
+serde = { version = "1.0", features = ["derive"] }
+sha2 = "0.10"
+x25519-dalek = { version = "2", features = ["static_secrets"] }
+zeroize = { version = "1", features = ["derive"] }

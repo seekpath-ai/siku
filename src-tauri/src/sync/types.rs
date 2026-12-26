@@ -75,6 +75,10 @@ pub struct JoinPayload {
     /// Removed in the account phase (each device gets its own token).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub device_id: Option<String>,
+    /// `control` for presence/signaling/ephemeral control, `data` for
+    /// durable mailbox traffic. `None` keeps the legacy combined behavior.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub role: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -143,6 +147,11 @@ pub struct MailboxDepositPayload {
     /// v3 ignore the field and treat the deposit as a legacy TTL'd message.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub slot: Option<SlotMeta>,
+    /// Object ids referenced by an encrypted ObjectRef envelope, visible to
+    /// the relay for GC bookkeeping. `Some(vec![])` marks a message as fully
+    /// indexed; `None` is the legacy/unindexed path.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub object_refs: Option<Vec<String>>,
 }
 
 /// One slice of a checkpoint group; see `MailboxDepositPayload::slot`.

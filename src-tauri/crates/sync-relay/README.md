@@ -2,7 +2,7 @@
 
 Siku 多端同步的官方中继服务。职责三块：**WebRTC 信令转发**（设备发现 + SDP/ICE）、**账户服务**（注册/登录/设备管理）、**加密邮箱**（离线投递，SQLite 持久化）。服务只接触密文与账户元数据，**不接触用户明文数据**。
 
-> ⚠️ 已知限制：账号级同步密钥（`sync_key`）目前由服务器在注册时生成、登录时下发，即服务器持有密钥——并非严格 E2E。改造方案（客户端持钥 + 设备配对）见 `docs/sync-hardening-plan.md` #1。
+> ⚠️ 迁移说明：旧账号的 `sync_key` 仍在迁移期存在；新客户端启用 E2EE 后会生成客户端 Root Key、上传加密对象快照并调用 `POST /api/e2ee/activate`，服务器随即删除 `sync_key` 和旧 mailbox 数据。relay 默认要求 E2EE，启动时即删除未迁移账号的明文 `sync_key`；灰度期可设置 `RELAY_REQUIRE_E2EE=0` 暂缓。完成客户端发布验证后设置 `RELAY_E2EE_CUTOVER_CONFIRM=1` 才会物理清理未迁移账号的旧 mailbox 密文（清理前必须备份并确认用户本地数据已同步）。
 
 > 📌 版本要求：本服务实现协议 v4（`ServerHello` + `mailbox_deposit_ack` + 状态槽 + `mailbox_deposit_status`）。客户端与 relay 必须同批升级——旧 relay 不回 ack，新客户端会在 ACK 超时后走 outbox 兜底重投（数据不丢）；只有显式声明 protocol < 2 的 `ServerHello` 才会触发「relay 过旧」快速失败。
 
@@ -356,10 +356,16 @@ websocat "ws://127.0.0.1:8080/v1/signaling" -H "Authorization: Bearer $TOKEN"
 连接后发送 join（room 必须与 token 的 `sub` 一致，否则被拒）：
 
 ```json
-{"type":"join","payload":{"room_id":"<token 里的 sub>"}}
+{"type":"join","payload":{"room_id":"<token 里的 sub>","role":"control"}}
 ```
 
-join 成功后服务端先回发 `server_hello`（`protocol: 2`），随后推送邮箱存量（`mailbox_batch`）与在线状态。再开另一个终端用 `device-b` 登录并加入同一 room，双方会收到 `peer_online`。
+新客户端使用显式连接角色：
+
+- `control`：接收在线状态、WebRTC 信令和短暂控制消息，不接收 mailbox；
+- `data`：接收 `server_hello` 和 mailbox，不接收在线状态/信令；
+- 省略 `role` 表示 legacy，兼容旧客户端的合并连接行为。
+
+`join` 成功后服务端先回发 `server_hello`（`protocol: 2`）。控制连接随后收到在线状态（`presence`），数据连接收到邮箱存量（`mailbox_batch`）。再开另一个终端用 `device-b` 登录并加入同一 room，双方的控制连接会收到 `peer_online`。
 
 ### 协议消息一览
 
@@ -377,10 +383,117 @@ join 成功后服务端先回发 `server_hello`（`protocol: 2`），随后推�
 
 > relay 与客户端必须同批升级：protocol v2 的客户端连旧 relay 时，缺失/延迟的 `ServerHello` 不再被固定超时直接判定为过旧；只有 relay 显式声明 protocol < 2 才会快速失败。旧 relay 不回 ack 时由 ACK 超时和 outbox 兜底，不丢数据。
 
+## 新客户端强制 E2EE
+
+当前客户端版本已停止使用旧的服务端 `sync_key` 同步路径：客户端登录时会发送 `client_requires_e2ee: true`，relay 随即按 `required` 返回并拒绝下发旧 `sync_key`。relay 默认也要求 E2EE；灰度期可用 `RELAY_REQUIRE_E2EE=0` 暂时允许旧客户端。
+
+## E2EE 强制切换前检查
+
+切换前使用管理员令牌查询：
+
+```bash
+curl -H "Authorization: Bearer $RELAY_ADMIN_TOKEN" \
+  https://relay.example.com/api/admin/e2ee/rollout
+```
+
+响应包含 `e2ee_active`、`e2ee_pending`、`legacy_accounts`、`legacy_sync_keys`、`unapproved_e2ee_devices`、`min_client_version`、`stale_client_devices` 和 `ready_for_cutover`。
+
+可设置 `RELAY_MIN_CLIENT_VERSION`（例如新发布版本）作为强制升级门槛：
+
+- 登录和 API/WebSocket 认证都会检查设备最近上报的 `client_version`；
+- 低于最低版本或未上报版本的设备返回 HTTP 426，需安装新客户端后重新登录；
+- 旧客户端令牌也会被版本门槛拦截；
+- rollout 报告会列出 `stale_clients`，并将其纳入 `ready_for_cutover` 判断。
+
+`ready_for_cutover=true` 要求没有旧账号、没有 pending 账号、没有残留旧 sync_key、没有未批准的 E2EE 设备，且（配置了最低版本时）没有 stale client。
+
+默认强制 E2EE 的 relay 会在启动时删除未迁移账号的旧 `sync_key`；`RELAY_E2EE_CUTOVER_CONFIRM=1` 会进一步删除未迁移账号的旧 mailbox 数据，且不可恢复。未设置确认时，relay 仍阻断旧同步并保留 mailbox 密文。切换前必须同时备份主数据库、`.e2ee.sqlite`、对象目录和 mailbox 数据库；需要回滚时只能回滚到备份。
+
+## E2EE Root Key 轮换 R1
+
+R1 只保留发起设备，其他设备的 E2EE wrap 在 commit 时删除：
+
+```text
+POST /api/e2ee/rotation/begin   # current_device_only 或 all_devices
+PUT  /api/e2ee/objects/:id?key_version=2&rotation_id=...
+POST /api/e2ee/manifests        # 带 rotation_id
+POST /api/e2ee/rotation/commit
+POST /api/e2ee/rotation/abort
+GET  /api/e2ee/rotation/status
+```
+
+rotation 期间普通对象/manifest/mailbox 写入进入屏障；commit 原子更新 key version、latest manifest 和 wrap，并清理旧 mailbox。R1（current_device_only）已有客户端命令/UI；R2（all_devices）服务端支持多设备 wrap，客户端已有 R2 入口和其他设备自动采纳新密钥流程；R2 默认要求所有目标设备存在在线 control 连接。全设备 flush/ready 预检屏障已启用：各设备先 flush，预检封口后，发起设备才可开始全设备轮换。
+
+## S3/MinIO 对象存储
+
+本地对象存储仍是默认后端。切到 S3 兼容后端时设置：
+
+```bash
+RELAY_OBJECT_STORE=s3              # 也接受 minio；oss 走同一 S3 兼容接口
+RELAY_S3_ENDPOINT=http://127.0.0.1:9000
+RELAY_S3_BUCKET=siku-e2ee
+RELAY_S3_REGION=us-east-1
+RELAY_S3_PREFIX=siku-e2ee/v1
+RELAY_S3_ACCESS_KEY=...
+RELAY_S3_SECRET_KEY=...
+RELAY_S3_FORCE_PATH_STYLE=1
+```
+
+MinIO 使用静态凭证。未设置静态凭证时，relay 会按 ECS → WebIdentity → IMDSv2 的顺序获取临时凭证；AWS S3 通常需要设置 `RELAY_S3_FORCE_PATH_STYLE=0` 并使用对应 region。
+
+已有本地对象时，先停 relay，再执行一次性离线迁移：
+
+```bash
+RELAY_DB_PATH=/var/lib/siku-relay/state.json \
+RELAY_S3_ENDPOINT=... RELAY_S3_BUCKET=... \
+RELAY_S3_ACCESS_KEY=... RELAY_S3_SECRET_KEY=... \
+siku-sync-relay --migrate-objects-to-s3
+```
+
+迁移逐对象复制到 S3 并下载校验；失败时保留本地副本。迁移完成后以 `RELAY_OBJECT_STORE=s3` 启动。
+
+也可以在线迁移：先以 `RELAY_OBJECT_STORE=s3` 启动（旧 local 对象仍可从本地回退读取），再调用：
+
+```bash
+curl -X POST -H "Authorization: Bearer $RELAY_ADMIN_TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{"dry_run":true,"limit":1000}' \
+  "$RELAY_PUBLIC_BASE/api/admin/e2ee/objects/migrate"
+```
+
+确认后改用 `"dry_run":false`。对象元数据记录 backend 和密文 SHA-256；运行时按 metadata.backend 读取对象，未迁移的本地对象在 S3 主后端下仍可读。离线迁移会回写 s3 backend/digest。在线迁移可先在 S3 主后端下启动服务器，再通过管理员接口逐对象切换，无需先停服。凭证链支持环境变量、ECS 容器凭证、EC2 IMDSv2 实例角色和 WebIdentity/STS 临时凭证；OSS 的原生兼容差异仍需单独验证。
+
+## 认证设备名册
+
+`GET/PUT /api/e2ee/roster` 保存客户端加密的设备名册；relay 不能读取或伪造，只做 opaque 存储。名册使用当前 Root Key 加密，包含设备公钥和 key version，作为 R2 全设备轮换的包装依据。
+
+客户端在 bootstrap、设备批准、恢复和 R1 commit 后维护名册；R2 客户端、全设备在线检查和 flush/ready 预检屏障已实现。
+
+## E2EE 对象/manifest GC
+
+管理员可以触发一次 GC；默认只做 dry-run：
+
+```bash
+curl -X POST -H "Authorization: Bearer $RELAY_ADMIN_TOKEN" \
+  -H 'content-type: application/json' \
+  -d '{"dry_run":true}' \
+  https://relay.example.com/api/admin/e2ee/gc
+```
+
+GC 规则：
+
+- 只处理 active 的 E2EE 账号；
+- 旧 manifest 至少保留 `RELAY_E2EE_GC_MANIFEST_RETENTION_DAYS` 天（默认 7 天）；
+- 无引用对象至少保留 `RELAY_E2EE_GC_OBJECT_GRACE_HOURS` 小时（默认 24 小时）；
+- 被当前/保留 manifest 引用、被 mailbox 消息引用、或被未索引旧消息保护的对象不删；
+- 新客户端在 mailbox deposit 中上报 `object_refs`；没有该字段的旧消息会被保守保留；
+- outbox 重试目前只保存密文、无法恢复对象 ID，因此按未索引消息保守处理；
+- 后台周期 GC 暂不启用，先人工 dry-run/触发验证。
+
 ## 数据与安全模型
 
 - **明文不落盘**：邮箱只存加密后的密文（`ciphertext` + `nonce`），SQLite 持久化，重启不丢。
-- **密钥现状（非严格 E2E）**：`sync_key` 由服务器在注册时生成、随 `/api/login` 响应下发到各设备——**服务器当前持有密钥**，可解密邮箱载荷。真 E2E（客户端持钥 + 设备配对 + 服务器只存指纹）在 `docs/sync-hardening-plan.md` #1，实施前自托管者需信任自己的 relay 主机。
+- **密钥现状**：E2EE 账号的账号根密钥由客户端生成并持有；relay 只保存 recovery/device wrap、密文对象和密文 manifest。旧的服务器 `sync_key` 路径默认已退场，灰度期可用 `RELAY_REQUIRE_E2EE=0` 暂时允许旧客户端。
 - **账户凭据**：密码以迭代 SHA-256（10 万轮 + 随机盐，PBKDF2 风格）存储，见 `auth.rs`。
 - **设备移除**：`/api/devices/:id` DELETE 直接删除设备记录，其 refresh token 同步失效，后续 WS 连接在握手阶段即被拒绝；重新登录会注册为全新设备。
 - **生产注意事项**：

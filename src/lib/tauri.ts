@@ -2778,6 +2778,7 @@ export interface AuthInfo {
   user_id: string;
   email: string;
   device_id: string;
+  e2ee_state: string;
 }
 
 export interface AccountDeviceRow {
@@ -2822,6 +2823,162 @@ export async function authLogout(): Promise<void> {
 
 export async function authStatus(): Promise<AuthInfo> {
   return invoke<AuthInfo>('auth_status');
+}
+
+// ============================================================
+// End-to-end encryption (account root key / device approval)
+// ============================================================
+
+export interface E2eeClientStatus {
+  state: string;
+  key_version: number | null;
+  fingerprint: string | null;
+  has_device_wrap: boolean;
+  local_ready: boolean;
+  snapshot_ready: boolean;
+  local_device_public_key: string | null;
+  pending_recovery_code: string | null;
+  secret_storage: string;
+  secret_storage_available: boolean;
+  rotation_pending: boolean;
+  rotation_key_version: number | null;
+  rotation_mode: 'current_device_only' | 'all_devices' | null;
+}
+
+export interface E2eeBootstrapResult {
+  recovery_code: string;
+  state: string;
+  key_version: number;
+  fingerprint: string;
+}
+
+export interface E2eePublishSnapshotResult {
+  manifest_id: string;
+  state: string;
+  object_count: number;
+  blob_count: number;
+  compressed_db_bytes: number;
+  encrypted_manifest_bytes: number;
+}
+
+export interface E2eeRestoreResult {
+  manifest_id: string;
+  applied_statements: number;
+  applied_rows: number;
+  blob_count: number;
+  object_downloads: number;
+}
+
+export interface E2eeRecoveryResult {
+  state: string;
+  key_version: number;
+  fingerprint: string;
+}
+
+export interface E2eeRecoveryCodePreview {
+  recovery_code: string;
+}
+
+export interface E2eeRootRotationBeginResult {
+  rotation_id: string;
+  key_version: number;
+  fingerprint: string;
+  manifest_id: string;
+  recovery_code: string;
+}
+
+export interface E2eeRootRotationCommitResult {
+  state: string;
+  key_version: number;
+  fingerprint: string;
+}
+
+export interface E2eeSasCandidate {
+  device_id: string;
+  sas: string;
+}
+
+export interface E2eeEnrollmentBeginResult {
+  request_id: string;
+  nonce: string;
+  device_public_key: string;
+  expires_at: number;
+  sas_candidates: E2eeSasCandidate[];
+}
+
+export interface E2eePendingEnrollment {
+  request_id: string;
+  device_id: string;
+  device_public_key: string;
+  nonce: string;
+  sas: string;
+  created_at: number;
+  expires_at: number;
+}
+
+export interface E2eeEnrollmentStatus {
+  status: string;
+  local_ready: boolean;
+}
+
+export async function e2eeStatus(): Promise<E2eeClientStatus> {
+  return invoke<E2eeClientStatus>('e2ee_status');
+}
+
+export async function e2eeBootstrap(): Promise<E2eeBootstrapResult> {
+  return invoke<E2eeBootstrapResult>('e2ee_bootstrap');
+}
+
+export async function e2eeRecoverWithCode(recoveryCode: string): Promise<E2eeRecoveryResult> {
+  return invoke<E2eeRecoveryResult>('e2ee_recover_with_code', { recoveryCode });
+}
+
+export async function e2eePrepareRecoveryCode(): Promise<E2eeRecoveryCodePreview> {
+  return invoke<E2eeRecoveryCodePreview>('e2ee_prepare_recovery_code');
+}
+
+export async function e2eeCommitRecoveryCode(confirmed: boolean): Promise<void> {
+  return invoke<void>('e2ee_commit_recovery_code', { confirmed });
+}
+
+export async function e2eePublishInitialSnapshot(recoverySaved: boolean): Promise<E2eePublishSnapshotResult> {
+  return invoke<E2eePublishSnapshotResult>('e2ee_publish_initial_snapshot', { recoverySaved });
+}
+
+export async function e2eeBeginRootRotation(
+  mode: 'current_device_only' | 'all_devices' = 'current_device_only',
+): Promise<E2eeRootRotationBeginResult> {
+  return invoke<E2eeRootRotationBeginResult>('e2ee_begin_root_rotation', { mode });
+}
+
+export async function e2eeCommitRootRotation(
+  recoverySaved: boolean,
+): Promise<E2eeRootRotationCommitResult> {
+  return invoke<E2eeRootRotationCommitResult>('e2ee_commit_root_rotation', { recoverySaved });
+}
+
+export async function e2eeAbortRootRotation(): Promise<void> {
+  return invoke<void>('e2ee_abort_root_rotation');
+}
+
+export async function e2eeRestoreLatestSnapshot(force: boolean): Promise<E2eeRestoreResult> {
+  return invoke<E2eeRestoreResult>('e2ee_restore_latest_snapshot', { force });
+}
+
+export async function e2eeBeginEnrollment(): Promise<E2eeEnrollmentBeginResult> {
+  return invoke<E2eeEnrollmentBeginResult>('e2ee_begin_enrollment');
+}
+
+export async function e2eePendingEnrollments(): Promise<E2eePendingEnrollment[]> {
+  return invoke<E2eePendingEnrollment[]>('e2ee_pending_enrollments');
+}
+
+export async function e2eeApproveEnrollment(requestId: string): Promise<void> {
+  return invoke<void>('e2ee_approve_enrollment', { requestId });
+}
+
+export async function e2eeEnrollmentStatus(requestId: string): Promise<E2eeEnrollmentStatus> {
+  return invoke<E2eeEnrollmentStatus>('e2ee_enrollment_status', { requestId });
 }
 
 export async function suggestDeviceName(): Promise<string> {

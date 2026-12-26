@@ -74,10 +74,12 @@ pub struct SyncState {
     /// invalidates any older proxies so repeated spawns (backend login +
     /// frontend startAutoSync) leave exactly one live loop.
     pub auto_generation: Arc<std::sync::atomic::AtomicU64>,
-    /// The auto-sync proxy's live discovery WebSocket, kept here so a logout /
+    /// The auto-sync proxy's live control WebSocket, kept here so a logout /
     /// disconnect can close it *directly* instead of waiting for the proxy's
     /// own stop-check loop to notice the flag.
     pub discovery_relay: Arc<Mutex<Option<crate::sync::relay_client::RelayClient>>>,
+    /// Dedicated mailbox-data WebSocket. Control/signaling never uses it.
+    pub data_relay: Arc<Mutex<Option<crate::sync::relay_client::RelayClient>>>,
 }
 
 impl Default for SyncState {
@@ -94,6 +96,7 @@ impl Default for SyncState {
             auto_stop: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             auto_generation: Arc::new(std::sync::atomic::AtomicU64::new(0)),
             discovery_relay: Arc::new(Mutex::new(None)),
+            data_relay: Arc::new(Mutex::new(None)),
         }
     }
 }
@@ -358,6 +361,8 @@ async fn spawn_engine_session(
     relay_url: &str,
     token: &str,
     room_id: &str,
+    self_id: &str,
+    control_relay: &crate::sync::relay_client::RelayClient,
     stop: &Arc<std::sync::atomic::AtomicBool>,
 ) {
     let peer_key = peer_device_id.clone().unwrap_or_else(|| "cloud".to_string());
@@ -367,6 +372,7 @@ async fn spawn_engine_session(
         .with_peer_key(&peer_key)
         .with_peer_progress(sent, snapshot_sent);
     engine = attach_mailbox(engine, &db, relay_url, token, room_id).await;
+    engine = engine.with_control(control_relay.clone(), self_id);
     let engine = Arc::new(engine);
     engine.clone().start();
     {
@@ -418,6 +424,37 @@ pub async fn spawn_auto_sync_proxy(
     relay_url: &str,
     token: &str,
 ) {
+    // E2EE accounts must not use the legacy server-key transport. The new
+    // encrypted object/control sync path starts only after the root key is
+    // unlocked; until then the account is intentionally offline.
+    let e2ee_state = crate::commands::e2ee::local_e2ee_state(&app_state.db).await;
+    if crate::commands::e2ee::rotation_in_progress(&app_state.db).await {
+        tracing::info!("auto-sync: root-key rotation pending; waiting for confirmation");
+        return;
+    }
+    if e2ee_state == "none"
+        && crate::commands::e2ee::client_requires_e2ee()
+    {
+        tracing::info!("auto-sync: legacy sync disabled by client; waiting for E2EE setup");
+        return;
+    }
+    if e2ee_state != "none" && !e2ee_state.is_empty() {
+        if let Err(error) =
+            crate::commands::e2ee::adopt_current_key_if_needed(&app_state.db).await
+        {
+            tracing::warn!(%error, "auto-sync: could not check a newer E2EE key version");
+        }
+        if e2ee_state != "active"
+            || !crate::commands::e2ee::e2ee_local_ready(&app_state.db).await
+            || !crate::commands::e2ee::e2ee_snapshot_ready(&app_state.db).await
+        {
+            tracing::info!(e2ee_state = %e2ee_state, "auto-sync: waiting for E2EE key/snapshot");
+            return;
+        }
+        // Active E2EE accounts use the client-generated root key for mailbox
+        // payloads via load_sync_key; the legacy server-hosted key is gone.
+    }
+    let e2ee_active = e2ee_state == "active";
     let relay_url = normalize_ws_url(relay_url);
     // Security: refuse plaintext (`ws://`) relays unless the user explicitly
     // allowed them. Tokens and (until true E2E lands) sync keys would cross
@@ -453,6 +490,7 @@ pub async fn spawn_auto_sync_proxy(
     let engine_slot = sync_state.engines.clone();
     let current_kind = sync_state.current_kind.clone();
     let discovery_slot = sync_state.discovery_relay.clone();
+    let data_slot = sync_state.data_relay.clone();
 
     // Account sync key for encrypted offline (mailbox) delivery. Without it
     // (not logged in / no key yet) the proxy still does discovery + P2P, just
@@ -468,11 +506,14 @@ pub async fn spawn_auto_sync_proxy(
     crate::sync::engine::set_initial_sync_ready(false);
     crate::sync::engine::set_mailbox_syncing(true);
     let stop = sync_state.auto_stop.clone();
+    let stop_for_key_check = stop.clone();
     let generation = sync_state
         .auto_generation
         .fetch_add(1, std::sync::atomic::Ordering::Relaxed)
         + 1;
     let gen_flag = sync_state.auto_generation.clone();
+    let gen_flag_for_key_check = gen_flag.clone();
+    let db_for_key_check = db.clone();
     let tried_peers = std::sync::Arc::new(std::sync::Mutex::new(
         std::collections::HashSet::<String>::new(),
     ));
@@ -547,6 +588,7 @@ pub async fn spawn_auto_sync_proxy(
                     payload: crate::sync::types::JoinPayload {
                         room_id: room_id.clone(),
                         device_id: Some(self_id.clone()),
+                        role: Some("control".to_string()),
                     },
                 })
                 .is_err()
@@ -572,6 +614,44 @@ pub async fn spawn_auto_sync_proxy(
             // device looking online).
             *discovery_slot.lock().await = Some(relay.clone());
 
+            // The mailbox data plane uses a separate WebSocket with the
+            // `data` role. Control frames (signaling, presence, ephemeral
+            // control) never arrive here and this connection never receives
+            // PeerOnline/Signal frames from a role-aware relay.
+            let data_relay = match crate::sync::relay_client::RelayClient::connect_with_role(
+                &relay_url,
+                &token,
+                "auto-sync-data",
+            )
+            .await
+            {
+                Ok(r) => r,
+                Err(e) => {
+                    tracing::warn!(error = %e, "auto-sync: mailbox data relay connect failed; retrying");
+                    relay.shutdown_with_reason("auto-sync-data-connect-failed");
+                    *discovery_slot.lock().await = None;
+                    tokio::time::sleep(std::time::Duration::from_secs(3)).await;
+                    continue;
+                }
+            };
+            if data_relay
+                .send(crate::sync::types::RelayClientMsg::Join {
+                    payload: crate::sync::types::JoinPayload {
+                        room_id: room_id.clone(),
+                        device_id: Some(self_id.clone()),
+                        role: Some("data".to_string()),
+                    },
+                })
+                .is_err()
+            {
+                data_relay.shutdown_with_reason("auto-sync-data-join-send-failed");
+                relay.shutdown_with_reason("auto-sync-data-join-send-failed");
+                *discovery_slot.lock().await = None;
+                tokio::time::sleep(std::time::Duration::from_secs(3)).await;
+                continue;
+            }
+            *data_slot.lock().await = Some(data_relay.clone());
+
             // Offline delivery cadence: periodically deposit local changes
             // into the ACCOUNT-LEVEL archive (empty to_device_id). Every
             // device of the account — already registered, currently offline,
@@ -590,14 +670,15 @@ pub async fn spawn_auto_sync_proxy(
             // re-deposited on change or every ~3 days.
             if let Some(key) = &mailbox_key {
                 if let Err(e) =
-                    crate::sync::engine::deliver_full_snapshot_mailbox(&db, &relay, key).await
+                    crate::sync::engine::deliver_full_snapshot_mailbox(&db, &data_relay, key).await
                 {
                     tracing::warn!(error = %e, "auto-sync: initial mailbox snapshot failed");
                 }
                 // Self-heal on (re)connect: blobs whose earlier request or
                 // response was lost (TTL expiry, pre-blob-support clients) are
                 // otherwise only re-requested when the peer happens to send a
-                // new changeset. Ask every other device of the account once.
+                // new changeset. The request itself is control-plane traffic;
+                // payloads come back through the data mailbox.
                 if let Err(e) = crate::sync::engine::rescan_missing_blobs_at_startup(
                     &db, &app_data_dir, key, &relay, &relay_url, &token, &self_id,
                 )
@@ -614,6 +695,16 @@ pub async fn spawn_auto_sync_proxy(
                     info!("auto-sync proxy stopped");
                     crate::sync::engine::set_relay_connected(false);
                     relay.shutdown_with_reason("auto-sync-stopped");
+                    data_relay.shutdown_with_reason("auto-sync-stopped");
+                    if data_slot
+                        .lock()
+                        .await
+                        .as_ref()
+                        .map(|r| r.is_same_connection(&data_relay))
+                        .unwrap_or(false)
+                    {
+                        *data_slot.lock().await = None;
+                    }
                     if discovery_slot
                         .lock()
                         .await
@@ -629,6 +720,16 @@ pub async fn spawn_auto_sync_proxy(
                     info!("auto-sync proxy superseded; dropping connection");
                     crate::sync::engine::set_relay_connected(false);
                     relay.shutdown_with_reason("auto-sync-superseded");
+                    data_relay.shutdown_with_reason("auto-sync-superseded");
+                    if data_slot
+                        .lock()
+                        .await
+                        .as_ref()
+                        .map(|r| r.is_same_connection(&data_relay))
+                        .unwrap_or(false)
+                    {
+                        *data_slot.lock().await = None;
+                    }
                     if discovery_slot
                         .lock()
                         .await
@@ -659,6 +760,7 @@ pub async fn spawn_auto_sync_proxy(
                                     &token,
                                     &room_id,
                                     &self_id,
+                                    &relay,
                                     &db,
                                     &app_data_dir,
                                     &engine_slot,
@@ -681,6 +783,7 @@ pub async fn spawn_auto_sync_proxy(
                                             &token,
                                             &room_id,
                                             &self_id,
+                                            &relay,
                                             &db,
                                             &app_data_dir,
                                             &engine_slot,
@@ -704,6 +807,8 @@ pub async fn spawn_auto_sync_proxy(
                                         let slot = engine_slot.clone();
                                         let ck = current_kind.clone();
                                         let stop = stop.clone();
+                                        let sid = self_id.clone();
+                                        let control = relay.clone();
                                         tokio::spawn(async move {
                                             if stop.load(std::sync::atomic::Ordering::Relaxed) {
                                                 return;
@@ -718,7 +823,18 @@ pub async fn spawn_auto_sync_proxy(
                                                         return;
                                                     }
                                                     spawn_engine_session(
-                                                        session, Some(peer), db, dir, &slot, &ck, &url, &tok, &room, &stop,
+                                                        session,
+                                                        Some(peer),
+                                                        db,
+                                                        dir,
+                                                        &slot,
+                                                        &ck,
+                                                        &url,
+                                                        &tok,
+                                                        &room,
+                                                        &sid,
+                                                        &control,
+                                                        &stop,
                                                     )
                                                     .await;
                                                 }
@@ -743,11 +859,69 @@ pub async fn spawn_auto_sync_proxy(
                             Some(crate::sync::types::RelayServerMsg::Error { payload }) => {
                                 tracing::warn!(code = %payload.code, message = %payload.message, "auto-sync relay error");
                             }
+                            Some(crate::sync::types::RelayServerMsg::Relay { payload }) => {
+                                // Ephemeral encrypted control frame (Pull or
+                                // blob request). Data replies go to the mailbox
+                                // over the separate data connection.
+                                if let Some(key) = &mailbox_key {
+                                    if let Err(e) = crate::sync::engine::handle_control_payload(
+                                        &db,
+                                        &app_data_dir,
+                                        key,
+                                        &data_relay,
+                                        &self_id,
+                                        &payload,
+                                    )
+                                    .await
+                                    {
+                                        tracing::warn!(error = %e, "auto-sync: control message failed");
+                                    }
+                                } else {
+                                    tracing::warn!("auto-sync: control message received without sync key");
+                                }
+                            }
+                            Some(crate::sync::types::RelayServerMsg::MailboxBatch { .. }) => {
+                                // A role-aware relay never sends mailbox data on
+                                // this control connection. Ignore cross-plane
+                                // traffic rather than mixing planes client-side.
+                                tracing::warn!("auto-sync: mailbox batch received on control connection; ignoring");
+                            }
+                            Some(_) => continue,
+                            None => {
+                                info!("auto-sync control relay closed; reconnecting");
+                                crate::sync::engine::set_relay_connected(false);
+                                crate::sync::engine::set_mailbox_syncing(false);
+                                relay.shutdown_with_reason("auto-sync-relay-closed");
+                                data_relay.shutdown_with_reason("auto-sync-control-relay-closed");
+                                if data_slot
+                                    .lock()
+                                    .await
+                                    .as_ref()
+                                    .map(|r| r.is_same_connection(&data_relay))
+                                    .unwrap_or(false)
+                                {
+                                    *data_slot.lock().await = None;
+                                }
+                                if discovery_slot
+                                    .lock()
+                                    .await
+                                    .as_ref()
+                                    .map(|r| r.is_same_connection(&relay))
+                                    .unwrap_or(false)
+                                {
+                                    *discovery_slot.lock().await = None;
+                                }
+                                break;
+                            }
+                        }
+                    }
+                    msg = data_relay.recv() => {
+                        match msg {
                             Some(crate::sync::types::RelayServerMsg::MailboxBatch { payload }) => {
                                 // A peer deposited changes while we were
                                 // offline (per-device or account archive); the
-                                // relay delivers them on join. Apply them even
-                                // without a P2P session.
+                                // relay delivers them on the data connection.
+                                // Apply them even without a P2P session.
                                 let batch_is_empty = payload.messages.is_empty();
                                 let batch_len = payload.messages.len();
                                 if !batch_is_empty {
@@ -755,7 +929,13 @@ pub async fn spawn_auto_sync_proxy(
                                 }
                                 if let Some(key) = &mailbox_key {
                                     let applied = crate::sync::engine::handle_mailbox_batch(
-                                        &db, &app_data_dir, key, &relay, payload.messages,
+                                        &db,
+                                        &app_data_dir,
+                                        key,
+                                        &data_relay,
+                                        &relay,
+                                        &self_id,
+                                        payload.messages,
                                     )
                                     .await;
                                     let applied_ok = applied.is_ok();
@@ -781,15 +961,12 @@ pub async fn spawn_auto_sync_proxy(
                                             tracing::debug!(messages = batch_len, "auto-sync: mailbox batch applied");
                                         }
                                     }
-                                    // The relay pages by bytes (8MB budget), not
-                                    // only by max_count, so a non-empty batch no
-                                    // longer means "likely last page". Keep
-                                    // polling until the relay returns an empty
-                                    // batch; otherwise a small byte-capped page
-                                    // would silently leave the rest of the
-                                    // archive for the 5s periodic tick.
+                                    // The relay pages by bytes, not only by
+                                    // max_count, so a non-empty batch does not
+                                    // mean "likely last page". Keep polling
+                                    // until the relay returns an empty batch.
                                     if !batch_is_empty && applied_ok {
-                                        relay
+                                        data_relay
                                             .send(crate::sync::types::RelayClientMsg::MailboxPoll {
                                                 payload: crate::sync::types::MailboxPollPayload {
                                                     max_count: Some(100),
@@ -809,12 +986,17 @@ pub async fn spawn_auto_sync_proxy(
                                     }
                                 }
                             }
+                            Some(crate::sync::types::RelayServerMsg::Error { payload }) => {
+                                tracing::warn!(code = %payload.code, message = %payload.message, "auto-sync data relay error");
+                            }
+                            Some(crate::sync::types::RelayServerMsg::Ping) => continue,
                             Some(_) => continue,
                             None => {
-                                info!("auto-sync discovery relay closed; reconnecting");
+                                info!("auto-sync data relay closed; reconnecting both planes");
                                 crate::sync::engine::set_relay_connected(false);
                                 crate::sync::engine::set_mailbox_syncing(false);
-                                relay.shutdown_with_reason("auto-sync-relay-closed");
+                                data_relay.shutdown_with_reason("auto-sync-data-relay-closed");
+                                relay.shutdown_with_reason("auto-sync-control-relay-closed");
                                 if discovery_slot
                                     .lock()
                                     .await
@@ -824,14 +1006,33 @@ pub async fn spawn_auto_sync_proxy(
                                 {
                                     *discovery_slot.lock().await = None;
                                 }
+                                if data_slot
+                                    .lock()
+                                    .await
+                                    .as_ref()
+                                    .map(|r| r.is_same_connection(&data_relay))
+                                    .unwrap_or(false)
+                                {
+                                    *data_slot.lock().await = None;
+                                }
                                 break;
                             }
                         }
                     }
                     _ = watch_stop_flag(&stop) => {
-                        info!("auto-sync proxy stop requested; closing discovery connection");
+                        info!("auto-sync proxy stop requested; closing control/data connections");
                         crate::sync::engine::set_relay_connected(false);
                         relay.shutdown_with_reason("auto-sync-watch-stop");
+                        data_relay.shutdown_with_reason("auto-sync-watch-stop");
+                        if data_slot
+                            .lock()
+                            .await
+                            .as_ref()
+                            .map(|r| r.is_same_connection(&data_relay))
+                            .unwrap_or(false)
+                        {
+                            *data_slot.lock().await = None;
+                        }
                         if discovery_slot
                             .lock()
                             .await
@@ -852,7 +1053,7 @@ pub async fn spawn_auto_sync_proxy(
                         // archive until some device pulls it.
                         if let Some(key) = &mailbox_key {
                             if let Err(e) = crate::sync::engine::deliver_changes_mailbox(
-                                &db, &relay, key, "", "account",
+                                &db, &data_relay, key, "", "account",
                             )
                             .await
                             {
@@ -863,7 +1064,7 @@ pub async fn spawn_auto_sync_proxy(
                             // only retried by the P2P engine loop (which pure
                             // mailbox users never run) or a manual command.
                             // Failures are retried on the next tick.
-                            if let Err(e) = flush_outbox_with(&db, &relay).await {
+                            if let Err(e) = flush_outbox_with(&db, &data_relay).await {
                                 tracing::warn!(error = %e, "auto-sync: outbox flush failed");
                             }
                             // Push locally written blobs (≤10MB, marked at write
@@ -874,7 +1075,7 @@ pub async fn spawn_auto_sync_proxy(
                                 &db,
                                 &app_data_dir,
                                 key,
-                                &relay,
+                                &data_relay,
                             )
                             .await
                             {
@@ -893,7 +1094,7 @@ pub async fn spawn_auto_sync_proxy(
                         // poll makes the mailbox a real bidirectional offline
                         // channel. The relay responses are handled above in the
                         // `MailboxBatch` arm of this select.
-                        relay
+                        data_relay
                             .send(crate::sync::types::RelayClientMsg::MailboxPoll {
                                 payload: crate::sync::types::MailboxPollPayload {
                                     max_count: Some(100),
@@ -907,7 +1108,7 @@ pub async fn spawn_auto_sync_proxy(
                         if snapshot_ticks % 720 == 0 {
                             if let Some(key) = &mailbox_key {
                                 if let Err(e) =
-                                    crate::sync::engine::deliver_full_snapshot_mailbox(&db, &relay, key).await
+                                    crate::sync::engine::deliver_full_snapshot_mailbox(&db, &data_relay, key).await
                                 {
                                     tracing::warn!(error = %e, "auto-sync: periodic mailbox snapshot failed");
                                 }
@@ -918,6 +1119,53 @@ pub async fn spawn_auto_sync_proxy(
             }
         }
     });
+
+    if e2ee_active {
+        // Other devices do not receive a push when a R2 rotation commits.
+        // Poll the relay's key version in the background, adopt the new
+        // wrapped root key, then stop this proxy so no old-key writes continue
+        // while the user restores the new snapshot. A restore calls
+        // resume_auto_sync and creates the next generation.
+        tokio::spawn(async move {
+            let mut ticks: u64 = 0;
+            loop {
+                if stop_for_key_check.load(std::sync::atomic::Ordering::Relaxed) {
+                    break;
+                }
+                if gen_flag_for_key_check.load(std::sync::atomic::Ordering::Relaxed) != generation {
+                    break;
+                }
+                tokio::time::sleep(std::time::Duration::from_secs(3)).await;
+                // R2 preflight: ack only after all local changes have been
+                // exported and acknowledged into the account mailbox.
+                match crate::commands::e2ee::e2ee_preflight_ready_if_needed(&db_for_key_check).await {
+                    Ok(_) => {}
+                    Err(error) => {
+                        tracing::warn!(%error, "auto-sync: E2EE rotation preflight check failed");
+                    }
+                }
+                ticks += 1;
+                if ticks % 10 != 0 {
+                    continue;
+                }
+                match crate::commands::e2ee::adopt_current_key_if_needed(&db_for_key_check).await {
+                    Ok(true) => {
+                        tracing::warn!(
+                            "auto-sync: adopted a newer E2EE key version; waiting for snapshot restore"
+                        );
+                        crate::sync::engine::set_initial_sync_ready(false);
+                        stop_for_key_check
+                            .store(true, std::sync::atomic::Ordering::Relaxed);
+                        break;
+                    }
+                    Ok(false) => {}
+                    Err(error) => {
+                        tracing::warn!(%error, "auto-sync: E2EE key version check failed");
+                    }
+                }
+            }
+        });
+    }
 }
 
 /// Poll a stop flag with short sleeps; used inside `tokio::select!` so a
@@ -938,6 +1186,7 @@ fn maybe_offer_to_peer(
     token: &str,
     room_id: &str,
     self_id: &str,
+    control_relay: &crate::sync::relay_client::RelayClient,
     db: &sqlx::SqlitePool,
     app_data_dir: &std::path::PathBuf,
     engine_slot: &Arc<Mutex<HashMap<String, Arc<SyncEngine>>>>,
@@ -965,6 +1214,7 @@ fn maybe_offer_to_peer(
     let slot = engine_slot.clone();
     let ck = current_kind.clone();
     let stop = stop.clone();
+    let control = control_relay.clone();
     tokio::spawn(async move {
         // A logout/disconnect may have happened while we waited; do not
         // resurrect a session for it.
@@ -976,7 +1226,7 @@ fn maybe_offer_to_peer(
             tok.clone(),
             room.clone(),
             peer_id.clone(),
-            Some(me),
+            Some(me.clone()),
         )
         .await
         {
@@ -994,6 +1244,8 @@ fn maybe_offer_to_peer(
                     &url,
                     &tok,
                     &room,
+                    &me,
+                    &control,
                     &stop,
                 )
                 .await;
@@ -1323,6 +1575,9 @@ async fn restart_auto_sync_proxy(sync_state: &SyncState, app_state: &AppState) {
     if let Some(relay) = sync_state.discovery_relay.lock().await.take() {
         relay.shutdown_with_reason("auto-sync-restart");
     }
+    if let Some(relay) = sync_state.data_relay.lock().await.take() {
+        relay.shutdown_with_reason("auto-sync-restart");
+    }
     let db = &app_state.db;
     let relay_url = settings_service::get_device_setting(
         db,
@@ -1598,10 +1853,16 @@ pub async fn stop_all_sync(sync_state: &SyncState) {
     // Close the discovery WebSocket directly — never rely on the proxy loop
     // noticing the stop flag (it may be mid-`recv()`/reconnect).
     if let Some(relay) = sync_state.discovery_relay.lock().await.take() {
-        tracing::info!("stop_all_sync: shutting down discovery relay connection");
+        tracing::info!("stop_all_sync: shutting down control relay connection");
         relay.shutdown_with_reason("stop-all-sync");
     } else {
-        tracing::info!("stop_all_sync: no discovery relay connection to close");
+        tracing::info!("stop_all_sync: no control relay connection to close");
+    }
+    if let Some(relay) = sync_state.data_relay.lock().await.take() {
+        tracing::info!("stop_all_sync: shutting down mailbox data relay connection");
+        relay.shutdown_with_reason("stop-all-sync");
+    } else {
+        tracing::info!("stop_all_sync: no mailbox data relay connection to close");
     }
     stop_all_engines(sync_state).await;
 }

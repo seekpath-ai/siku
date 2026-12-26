@@ -20,7 +20,11 @@ use webrtc::peer_connection::RTCPeerConnection;
 pub struct SyncSession {
     #[allow(dead_code)]
     pub pc: Arc<RTCPeerConnection>,
+    /// Application data plane.
     pub dc: Arc<RTCDataChannel>,
+    /// Dedicated control data channel used by LAN sessions. Cloud sessions
+    /// carry sync control on their control WebSocket and leave this as None.
+    pub dc_control: Option<Arc<RTCDataChannel>>,
 }
 
 /// Join the relay room and wait until `peer_device_id` is reported online
@@ -88,6 +92,7 @@ pub async fn start_sync_session(
         payload: JoinPayload {
             room_id,
             device_id: guest_device_id,
+            role: Some("control".to_string()),
         },
     })?;
 
@@ -165,7 +170,7 @@ pub async fn start_sync_session(
     // Success: the relay now lives in the background ICE task; disarm the
     // shutdown guard so the socket stays open for the session's lifetime.
     std::mem::forget(guard);
-    Ok(SyncSession { pc, dc })
+    Ok(SyncSession { pc, dc, dc_control: None })
 }
 
 /// Accept an already-received offer (account auto-sync): join the relay room
@@ -185,6 +190,7 @@ pub async fn accept_offer(
         payload: JoinPayload {
             room_id,
             device_id: None, // our own token identity
+            role: Some("control".to_string()),
         },
     })?;
 
@@ -233,7 +239,7 @@ pub async fn accept_offer(
 
     // Success: disarm the shutdown guard (relay now lives in the ICE task).
     std::mem::forget(guard);
-    Ok(SyncSession { pc, dc })
+    Ok(SyncSession { pc, dc, dc_control: None })
 }
 
 async fn create_peer_connection() -> Result<Arc<RTCPeerConnection>> {
@@ -375,15 +381,32 @@ async fn process_incoming_ice(pc: Arc<RTCPeerConnection>, relay: RelayClient) {
 }
 
 impl SyncSession {
+    pub fn has_control_channel(&self) -> bool {
+        self.dc_control.is_some()
+    }
+
     pub async fn send_text(&self, text: String) -> Result<()> {
         self.dc.send_text(text).await?;
         Ok(())
     }
 
-    /// Tear down the peer connection (also closes the data channel and fires
+    /// Send on the dedicated control data channel. Used by LAN sessions;
+    /// cloud sessions use the relay control WebSocket instead.
+    pub async fn send_control_text(&self, text: String) -> Result<()> {
+        let Some(control) = &self.dc_control else {
+            anyhow::bail!("control data channel unavailable");
+        };
+        control.send_text(text).await?;
+        Ok(())
+    }
+
+    /// Tear down the peer connection (also closes the data channels and fires
     /// `on_close`). Safe to call twice — errors are ignored.
     pub async fn close(&self) {
         let _ = self.dc.close().await;
+        if let Some(control) = &self.dc_control {
+            let _ = control.close().await;
+        }
         let _ = self.pc.close().await;
     }
 
@@ -398,13 +421,36 @@ impl SyncSession {
         }));
     }
 
+    pub fn on_control_message<F>(&self, f: F)
+    where
+        F: Fn(String) + Send + Sync + 'static,
+    {
+        let Some(control) = &self.dc_control else {
+            return;
+        };
+        control.on_message(Box::new(move |msg: DataChannelMessage| {
+            let text = String::from_utf8_lossy(&msg.data).to_string();
+            f(text);
+            Box::pin(async {})
+        }));
+    }
+
     pub fn on_close<F>(&self, f: F)
     where
         F: Fn() + Send + Sync + 'static,
     {
+        let f = std::sync::Arc::new(f);
+        let data_f = f.clone();
         self.dc.on_close(Box::new(move || {
-            f();
+            data_f();
             Box::pin(async {})
         }));
+        if let Some(control) = &self.dc_control {
+            let control_f = f;
+            control.on_close(Box::new(move || {
+                control_f();
+                Box::pin(async {})
+            }));
+        }
     }
 }

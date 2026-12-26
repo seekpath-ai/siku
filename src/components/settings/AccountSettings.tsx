@@ -40,6 +40,7 @@ import { useDialog } from '@/hooks/useDialog';
 import { Modal } from '@/components/ui/Modal';
 import { ErrorNotice } from '@/components/ui/ErrorNotice';
 import { parseApiError, type ApiErrorInfo } from '@/lib/syncErrors';
+import { E2eeSettings } from './E2eeSettings';
 
 /** 用量字节数转人类可读单位（GB/MB/KB）。 */
 function formatBytes(bytes: number): string {
@@ -666,6 +667,8 @@ export function AccountSettings({ onLoggedIn }: Props) {
               onDismiss={() => setActionError(null)}
             />
           )}
+
+          <E2eeSettings auth={auth} />
 
           <div className="text-xs font-medium text-text-secondary">设备列表</div>
           {devicesError && (

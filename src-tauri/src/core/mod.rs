@@ -40,6 +40,7 @@ pub mod review_gen;
 pub mod review_sources;
 pub mod review_store;
 pub mod search_service;
+pub mod secret_store;
 pub mod settings_service;
 pub mod storage_service;
 pub mod skill_review;

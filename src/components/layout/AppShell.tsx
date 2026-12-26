@@ -181,6 +181,21 @@ export function AppShell({ children }: AppShellProps) {
     return () => unlisten?.();
   }, []);
 
+  // Another device rotated the account root key. This device adopts the new
+  // wrapped key in the background, but the local database must be restored
+  // from the new snapshot before sync can resume; tell the user where to do it.
+  useEffect(() => {
+    let unlisten: (() => void) | undefined;
+    listen<{ key_version: number }>('e2ee:key_version_adopted', (event) => {
+      notify(
+        `端到端加密密钥已更新到版本 ${event.payload.key_version}，请前往 设置 → 端到端加密 恢复最新加密快照后才能继续同步。`,
+      );
+    }).then((u) => {
+      unlisten = u;
+    });
+    return () => unlisten?.();
+  }, []);
+
   // Research auto-discovery: toast + bump the topic's unread badge when a
   // background scan finds new sources.
   useEffect(() => {

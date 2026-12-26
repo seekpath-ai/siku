@@ -3,7 +3,7 @@ name = "siku"
 version = "2.2.0"
 description = "思库 - AI-Native 智能体平台，让灵感涌动"
 edition = "2021"
-rust-version = "1.78"
+rust-version = "1.88"
 
 [lib]
 name = "siku_lib"
@@ -66,6 +66,7 @@ encoding_rs = "0.8"
 fastembed = { version = "4.0", optional = true }
 walkdir = "2.5"
 aes-gcm = "0.10"
+siku-e2ee = { path = "crates/e2ee" }
 rand = "0.8"
 tempfile = "3"
 notify = "7.0"
@@ -88,6 +89,13 @@ chromiumoxide = "0.9.1"
 [target.'cfg(target_os = "macos")'.dependencies]
 tauri = { version = "2.1", features = ["macos-private-api"] }
 
+[target.'cfg(any(target_os = "macos", target_os = "linux"))'.dependencies]
+# Platform credential store: macOS Keychain / Linux Secret Service.
+keyring = { version = "4.2", default-features = false, features = ["v1"] }
+
+[target.'cfg(target_os = "windows")'.dependencies]
+windows = { version = "0.61", features = ["Win32_Foundation", "Win32_Security_Cryptography"] }
+
 [features]
 default = []
 onnx = ["fastembed"]
@@ -102,3 +110,7 @@ strip = true
 
 [profile.dev]
 opt-level = 1
+
+[workspace]
+members = ["crates/e2ee"]
+exclude = ["crates/sync-relay"]

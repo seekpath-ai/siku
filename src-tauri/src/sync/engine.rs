@@ -214,6 +214,11 @@ pub enum SyncMessage {
         total: u32,
         data: String, // base64 slice
     },
+    /// Encrypted content-addressed objects represent the real payload. The
+    /// mailbox copy stays small so a control-channel poll cannot be blocked
+    /// by multi-megabyte rows. Only E2EE clients create this variant.
+    #[serde(rename = "object_ref")]
+    ObjectRef { key_version: u32, objects: Vec<String> },
 }
 
 impl SyncMessage {
@@ -230,6 +235,7 @@ impl SyncMessage {
             SyncMessage::AttachmentPayload { .. } => "attachment_payload",
             SyncMessage::AttachmentChunkRequest { .. } => "attachment_chunk_request",
             SyncMessage::AttachmentChunk { .. } => "attachment_chunk",
+            SyncMessage::ObjectRef { .. } => "object_ref",
         }
     }
 }
@@ -409,6 +415,10 @@ pub struct SyncEngine {
     last_applied_db_version: Mutex<i64>,
     status: Mutex<SyncStatus>,
     mailbox: Option<MailboxClient>,
+    /// Control-role relay connection used exclusively for ephemeral sync
+    /// control messages. Data messages never travel here.
+    control: Option<crate::sync::relay_client::RelayClient>,
+    self_device_id: Option<String>,
     sync_key: Option<[u8; crate::sync::crypto::SYNC_KEY_LEN]>,
     full_snapshot_sent: Mutex<bool>,
     assembler: std::sync::Mutex<ChunkAssembler>,
@@ -443,6 +453,8 @@ impl SyncEngine {
                 ..Default::default()
             }),
             mailbox: None,
+            control: None,
+            self_device_id: None,
             sync_key: None,
             full_snapshot_sent: Mutex::new(false),
             assembler: std::sync::Mutex::new(ChunkAssembler::new()),
@@ -491,6 +503,12 @@ impl SyncEngine {
     /// Send a message, splitting it into chunks when it exceeds the SCTP
     /// datagram limit.
     async fn send_message(&self, msg: &SyncMessage) -> Result<()> {
+        if crate::sync::control_channel::is_control_message(msg) {
+            anyhow::bail!(
+                "control message {} must use the control channel, not the data channel",
+                msg.kind_name()
+            );
+        }
         let json = serde_json::to_string(msg).context("serialize sync message")?;
         if json.len() <= MAX_WIRE_MSG {
             info!(bytes = json.len(), "sending sync message");
@@ -522,6 +540,82 @@ impl SyncEngine {
     pub fn with_mailbox(mut self, mailbox: MailboxClient) -> Self {
         self.mailbox = Some(mailbox);
         self
+    }
+
+    /// Attach the control-role relay connection. Control messages use this
+    /// connection exclusively; the mailbox and WebRTC data channel carry data.
+    pub fn with_control(
+        mut self,
+        relay: crate::sync::relay_client::RelayClient,
+        self_device_id: &str,
+    ) -> Self {
+        self.control = Some(relay);
+        self.self_device_id = Some(self_device_id.to_string());
+        self
+    }
+
+    /// Send control over the relay control WebSocket, or over the LAN
+    /// dedicated control data channel. When neither exists (legacy peer or
+    /// old tests), callers may explicitly use the legacy data-channel path.
+    async fn send_control_over_transport(&self, msg: &SyncMessage) -> Result<()> {
+        if self.control.is_some() {
+            return self.send_control_message(msg).await;
+        }
+        if self.session.has_control_channel() {
+            let json = serde_json::to_string(msg).context("serialize control message")?;
+            return self
+                .session
+                .send_control_text(json)
+                .await
+                .context("send control data channel");
+        }
+        anyhow::bail!("control transport unavailable");
+    }
+
+    /// Send a control message over the control channel. Returns an error when
+    /// no control transport is attached; callers may fall back to the legacy
+    /// LAN data-channel control path only when no control transport exists.
+    async fn send_control_message(&self, msg: &SyncMessage) -> Result<()> {
+        let Some(relay) = &self.control else {
+            anyhow::bail!("control transport unavailable");
+        };
+        let Some(self_id) = &self.self_device_id else {
+            anyhow::bail!("self device id unavailable");
+        };
+        let Some(key) = &self.sync_key else {
+            anyhow::bail!("sync key unavailable");
+        };
+        let peer = self
+            .status
+            .lock()
+            .await
+            .peer_device_id
+            .clone()
+            .ok_or_else(|| anyhow::anyhow!("peer device id unavailable"))?;
+        crate::sync::control_channel::send_control(relay, key, self_id, &peer, msg)
+    }
+
+    /// Send a control message to an explicit peer. Used when the data path
+    /// (mailbox) identified the peer separately from the active P2P status.
+    async fn send_control_message_to(&self, peer_device_id: &str, msg: &SyncMessage) -> Result<()> {
+        let Some(relay) = &self.control else {
+            if self.session.has_control_channel() {
+                let json = serde_json::to_string(msg).context("serialize control message")?;
+                return self
+                    .session
+                    .send_control_text(json)
+                    .await
+                    .context("send control data channel");
+            }
+            anyhow::bail!("control transport unavailable");
+        };
+        let Some(self_id) = &self.self_device_id else {
+            anyhow::bail!("self device id unavailable");
+        };
+        let Some(key) = &self.sync_key else {
+            anyhow::bail!("sync key unavailable");
+        };
+        crate::sync::control_channel::send_control(relay, key, self_id, peer_device_id, msg)
     }
 
     /// Set the account sync key used to encrypt mailbox payloads.
@@ -634,38 +728,11 @@ impl SyncEngine {
         note_blob_request_sent(&peer_key);
         info!(count = msgs.len(), "requesting missing blobs");
         for msg in &msgs {
-            if let Err(e) = self.send_message(msg).await {
-                if let Some(peer) = self.status.lock().await.peer_device_id.clone() {
-                    if self.mailbox.is_some() {
-                        self.deposit_message_to(&peer, msg, None).await.with_context(|| {
-                            format!("data channel failed ({e}) and mailbox deposit failed")
-                        })?;
-                        info!(to = %peer, "deposited attachment request to mailbox");
-                        continue;
-                    }
-                }
-                return Err(e).context("send attachment request");
-            }
+            self.send_control_over_transport(msg)
+                .await
+                .context("send control attachment request")?;
         }
         Ok(())
-    }
-
-    /// Encrypt and deposit a sync message for a specific peer device.
-    /// `dedup_key` (blob payloads/chunks only) lets the relay skip storing a
-    /// second copy of content another device of the account already deposited.
-    async fn deposit_message_to(
-        &self,
-        to_device_id: &str,
-        msg: &SyncMessage,
-        dedup_key: Option<String>,
-    ) -> Result<()> {
-        let Some(mailbox) = &self.mailbox else {
-            anyhow::bail!("mailbox transport not available");
-        };
-        let Some(key) = &self.sync_key else {
-            anyhow::bail!("sync key not available");
-        };
-        deposit_sync_message_to(mailbox.relay(), key, to_device_id, msg, dedup_key).await
     }
 
     /// Receive and apply a changeset from the peer.
@@ -686,7 +753,24 @@ impl SyncEngine {
     }
 
     /// Handle an attachment-related message from the peer.
-    pub async fn handle_attachment_message(&self, msg: SyncMessage) -> Result<()> {
+    pub async fn handle_attachment_message(
+        &self,
+        msg: SyncMessage,
+        allow_control: bool,
+    ) -> Result<()> {
+        if !allow_control
+            && matches!(
+                msg,
+                SyncMessage::AttachmentRequest { .. }
+                    | SyncMessage::AttachmentChunkRequest { .. }
+            )
+        {
+            warn!(
+                kind = msg.kind_name(),
+                "ignoring attachment request received over WebRTC data channel; requests must use the control channel"
+            );
+            return Ok(());
+        }
         match msg {
             SyncMessage::AttachmentRequest { hashes } => {
                 info!(count = hashes.len(), "received blob request");
@@ -715,6 +799,7 @@ impl SyncEngine {
                                     (Some(mailbox), Some(key), Some(peer)) => {
                                         warn!(error = %e, hash = %hash, "data channel failed; serving blob over mailbox");
                                         serve_blob_over_mailbox(
+                                            &self.db,
                                             &self.app_data_dir,
                                             key,
                                             mailbox.relay(),
@@ -750,6 +835,7 @@ impl SyncEngine {
                 match (&self.mailbox, &self.sync_key, peer) {
                     (Some(mailbox), Some(key), Some(peer)) => {
                         serve_blob_over_mailbox(
+                            &self.db,
                             &self.app_data_dir,
                             key,
                             mailbox.relay(),
@@ -821,84 +907,15 @@ impl SyncEngine {
             }
         }
         self.push().await?;
-        // Request peer changes by sending a lightweight pull request.
+        // Request peer changes by sending a lightweight pull request. Cloud
+        // sessions must use the control channel; only LAN sessions without a
+        // control transport retain the old DataChannel fallback.
         let msg = SyncMessage::Pull;
-        self.send_message(&msg).await.context("send pull request")?;
+        self.send_control_over_transport(&msg)
+            .await
+            .context("send control pull request")?;
         self.mark_synced().await;
         info!("sync_once done");
-        Ok(())
-    }
-
-    // ── Encrypted mailbox fallback ─────────────────────────────────────────
-
-    /// Export local changes, encrypt them with the account sync key, and
-    /// deposit them into the peer's mailbox. When the deposit fails (relay
-    /// unreachable) the message is written to the local outbox for retry.
-    pub async fn sync_over_mailbox(&self, to_device_id: &str) -> Result<()> {
-        let Some(mailbox) = &self.mailbox else {
-            anyhow::bail!("mailbox transport disabled (no session mailbox)");
-        };
-        let Some(key) = &self.sync_key else {
-            anyhow::bail!("no sync key configured; mailbox sync unavailable");
-        };
-
-        let since = *self.last_sent_db_version.lock().await;
-        // Own-site only: incremental mailbox delivery must not echo back
-        // changes we just applied from the peer.
-        let msg = export_own_changes_since(&self.db, since).await?;
-        if msg.changes.is_empty() {
-            return Ok(());
-        }
-        let sent = msg.changes.len() as i64;
-        let summary = summarize_changeset(&msg);
-        let envelope = SyncMessage::Changeset(msg);
-        let json = serde_json::to_string(&envelope).context("serialize changeset")?;
-        let (ciphertext, nonce) =
-            crate::sync::crypto::encrypt_bytes(key, json.as_bytes()).map_err(anyhow::Error::msg)?;
-
-        // The message_id is fixed BEFORE the first deposit attempt so an
-        // outbox retry reuses it (relay-side dedupe makes the retry
-        // idempotent even when the original deposit was stored but its ack
-        // was lost).
-        let message_id = uuid::Uuid::new_v4().to_string();
-        match mailbox
-            .deposit_encrypted_await_ack(to_device_id, ciphertext.clone(), nonce, None, Some(message_id.clone()), MAILBOX_ACK_TIMEOUT)
-            .await
-        {
-            Ok(()) => {
-                let v = envelope.to_db_version().unwrap_or(since);
-                *self.last_sent_db_version.lock().await = v;
-                self.persist_sent_cursor().await;
-                self.status.lock().await.pushed += sent;
-                self.mark_synced().await;
-                info!(to = %to_device_id, to_db_version = v, "changeset deposited to mailbox (acked)");
-                self.set_transport("mailbox").await;
-                // deposit 被确认存储，说明配额已恢复（扩容或用量回落）。
-                set_quota_exceeded(false);
-            }
-            Err(e) => {
-                // Unconfirmed deposit: do NOT advance the cursor — queue the
-                // changeset so it is retried instead of lost.
-                if e.is_quota_exceeded() {
-                    // 云端存储已满：写入同步状态供前端提示（错误文本含
-                    // quota_exceeded 关键字）；消息已入 outbox，扩容后的
-                    // flush 会自动恢复。
-                    set_quota_exceeded(true);
-                    self.set_last_error(Some(e.to_string())).await;
-                }
-                warn!(error = %e, "mailbox deposit unacknowledged; writing to outbox");
-                self.write_outbox(
-                    to_device_id,
-                    &ciphertext,
-                    &nonce,
-                    &message_id,
-                    Some(&summary),
-                    Some(&e.to_string()),
-                )
-                .await?;
-                self.refresh_outbox_count().await;
-            }
-        }
         Ok(())
     }
 
@@ -921,6 +938,7 @@ impl SyncEngine {
         let plaintext = crate::sync::crypto::decrypt_bytes(key, &nonce, &ciphertext)
             .map_err(anyhow::Error::msg)?;
         let envelope: SyncMessage = serde_json::from_slice(&plaintext).context("parse changeset")?;
+        let envelope = expand_object_ref(&self.db, key, envelope).await?;
         match envelope {
             SyncMessage::Changeset(cs) => {
                 self.handle_changeset(cs).await?;
@@ -934,11 +952,10 @@ impl SyncEngine {
                 }
             }
             SyncMessage::Pull => {
-                // Peer asked for our changes over the mailbox; reply by
-                // depositing our changeset back.
-                if let Err(e) = self.sync_over_mailbox(&mb_msg.from_device_id).await {
-                    warn!(error = %e, "mailbox pull reply failed");
-                }
+                warn!(
+                    from = %mb_msg.from_device_id,
+                    "ignoring control pull received through mailbox; control messages must use the control channel"
+                );
             }
             SyncMessage::FullSnapshot { statements } => {
                 // A peer shipped its whole database through the mailbox so
@@ -965,13 +982,17 @@ impl SyncEngine {
                     Err(e) => warn!(error = %e, "apply mailbox full snapshot failed"),
                 }
             }
-            attachment_msg @ (SyncMessage::AttachmentRequest { .. }
-            | SyncMessage::AttachmentPayload { .. }
-            | SyncMessage::AttachmentChunkRequest { .. }
+            attachment_msg @ (SyncMessage::AttachmentPayload { .. }
             | SyncMessage::AttachmentChunk { .. }) => {
-                if let Err(e) = self.handle_attachment_message_for(&mb_msg.from_device_id, attachment_msg).await {
-                    warn!(error = %e, from = %mb_msg.from_device_id, "mailbox attachment message failed");
+                if let Err(e) = self.handle_attachment_data_message(attachment_msg).await {
+                    warn!(error = %e, from = %mb_msg.from_device_id, "mailbox attachment data failed");
                 }
+            }
+            SyncMessage::AttachmentRequest { .. } | SyncMessage::AttachmentChunkRequest { .. } => {
+                warn!(
+                    from = %mb_msg.from_device_id,
+                    "ignoring attachment request received through mailbox; requests must use the control channel"
+                );
             }
             other => warn!(kind = other.kind_name(), "ignoring unsupported mailbox message"),
         }
@@ -996,59 +1017,20 @@ impl SyncEngine {
             return Ok(());
         }
         note_blob_request_sent(peer_device_id);
-        info!(count = msgs.len(), to = %peer_device_id, "requesting missing blobs over mailbox");
+        info!(count = msgs.len(), to = %peer_device_id, "requesting missing blobs over control channel");
         for msg in &msgs {
-            self.deposit_message_to(peer_device_id, msg, None).await?;
+            // The peer id for this data-connection path is the sender of the
+            // mailbox message. The engine's control transport routes to the
+            // active peer, so use the explicit destination form here.
+            self.send_control_message_to(peer_device_id, msg).await?;
         }
         Ok(())
     }
 
-    /// Handle an attachment message that arrived over mailbox: answer requests
-    /// by depositing payloads (or chunks, for large blobs) back to the sender,
-    /// and write received payloads / stage received chunks.
-    async fn handle_attachment_message_for(
-        &self,
-        from_device_id: &str,
-        msg: SyncMessage,
-    ) -> Result<()> {
+    /// Handle attachment payload data that arrived through the mailbox. Only
+    /// data variants are accepted; requests are control and are rejected here.
+    async fn handle_attachment_data_message(&self, msg: SyncMessage) -> Result<()> {
         match msg {
-            SyncMessage::AttachmentRequest { hashes } => {
-                info!(count = hashes.len(), from = %from_device_id, "received mailbox blob request");
-                let (Some(mailbox), Some(key)) = (&self.mailbox, &self.sync_key) else {
-                    return Ok(());
-                };
-                for (hash, ext) in hashes {
-                    serve_blob_over_mailbox(
-                        &self.app_data_dir,
-                        key,
-                        mailbox.relay(),
-                        from_device_id,
-                        &hash,
-                        &ext,
-                        None,
-                    )
-                    .await;
-                }
-            }
-            SyncMessage::AttachmentChunkRequest {
-                hash,
-                ext,
-                missing_indices,
-            } => {
-                let (Some(mailbox), Some(key)) = (&self.mailbox, &self.sync_key) else {
-                    return Ok(());
-                };
-                serve_blob_over_mailbox(
-                    &self.app_data_dir,
-                    key,
-                    mailbox.relay(),
-                    from_device_id,
-                    &hash,
-                    &ext,
-                    Some(missing_indices),
-                )
-                .await;
-            }
             SyncMessage::AttachmentPayload { hash, ext, data } => {
                 write_blob_from_base64(&self.app_data_dir, &hash, &ext, &data)?;
             }
@@ -1061,7 +1043,9 @@ impl SyncEngine {
             } => {
                 receive_blob_chunk(&self.app_data_dir, &hash, &ext, index, total, &data);
             }
-            _ => {}
+            other => {
+                anyhow::bail!("non-data attachment message in mailbox: {}", other.kind_name());
+            }
         }
         Ok(())
     }
@@ -1076,36 +1060,6 @@ impl SyncEngine {
             return Ok(());
         };
         flush_outbox_with(&self.db, mailbox.relay()).await
-    }
-
-    async fn write_outbox(
-        &self,
-        to_device_id: &str,
-        ciphertext: &[u8],
-        nonce: &[u8],
-        message_id: &str,
-        summary: Option<&str>,
-        last_error: Option<&str>,
-    ) -> Result<()> {
-        write_outbox_row(
-            &self.db,
-            to_device_id,
-            ciphertext,
-            nonce,
-            message_id,
-            summary,
-            last_error,
-        )
-        .await
-    }
-
-    async fn refresh_outbox_count(&self) {
-        let count: Result<i64, _> = sqlx::query_scalar("SELECT count(*) FROM sync_outbox")
-            .fetch_one(&self.db)
-            .await;
-        if let Ok(n) = count {
-            self.status.lock().await.outbox_pending = n;
-        }
     }
 
     async fn set_transport(&self, transport: &str) {
@@ -1126,6 +1080,7 @@ impl SyncEngine {
                 });
             }
         });
+        let control_engine = engine.clone();
         self.session.on_message(move |text| {
             let engine = engine.clone();
             tokio::spawn(async move {
@@ -1134,9 +1089,7 @@ impl SyncEngine {
                 }
                 match serde_json::from_str::<SyncMessage>(&text) {
                     Ok(SyncMessage::Pull) => {
-                        if let Err(e) = engine.push().await {
-                            warn!(error = %e, "push failed in response to pull");
-                        }
+                        warn!("ignoring control pull received over WebRTC data channel");
                     }
                     Ok(SyncMessage::Chunk {
                         id,
@@ -1177,9 +1130,7 @@ impl SyncEngine {
                                     }
                                 }
                                 Ok(SyncMessage::Pull) => {
-                                    if let Err(e) = engine.push().await {
-                                        warn!(error = %e, "push failed for chunked pull");
-                                    }
+                                    warn!("ignoring chunked control pull received over WebRTC data channel");
                                 }
                                 Ok(
                                     msg @ (SyncMessage::AttachmentRequest { .. }
@@ -1187,7 +1138,7 @@ impl SyncEngine {
                                     | SyncMessage::AttachmentChunkRequest { .. }
                                     | SyncMessage::AttachmentChunk { .. }),
                                 ) => {
-                                    if let Err(e) = engine.handle_attachment_message(msg).await {
+                                    if let Err(e) = engine.handle_attachment_message(msg, false).await {
                                         warn!(error = %e, "handle chunked attachment message failed");
                                     }
                                 }
@@ -1239,13 +1190,48 @@ impl SyncEngine {
                         | SyncMessage::AttachmentChunkRequest { .. }
                         | SyncMessage::AttachmentChunk { .. }),
                     ) => {
-                        if let Err(e) = engine.handle_attachment_message(msg).await {
+                        if let Err(e) = engine.handle_attachment_message(msg, false).await {
                             warn!(error = %e, "handle attachment message failed");
                         }
+                    }
+                    Ok(SyncMessage::ObjectRef { key_version, .. }) => {
+                        warn!(key_version, "unexpected object_ref over P2P transport");
                     }
                     Err(e) => warn!(error = %e, text_len = text.len(), text_prefix = %wire_prefix(&text), "failed to parse sync message"),
                 }
             });
+        });
+
+        // LAN sessions use a dedicated WebRTC control data channel. Only
+        // control variants are accepted there; data variants are ignored.
+        self.session.on_control_message({
+            let engine = control_engine.clone();
+            move |text| {
+                let engine = engine.clone();
+                tokio::spawn(async move {
+                    if engine.stopped.load(std::sync::atomic::Ordering::Relaxed) {
+                        return;
+                    }
+                    match serde_json::from_str::<SyncMessage>(&text) {
+                        Ok(SyncMessage::Pull) => {
+                            if let Err(e) = engine.push().await {
+                                warn!(error = %e, "push failed for control pull");
+                            }
+                        }
+                        Ok(msg @ (SyncMessage::AttachmentRequest { .. }
+                        | SyncMessage::AttachmentChunkRequest { .. })) => {
+                            if let Err(e) = engine.handle_attachment_message(msg, true).await {
+                                warn!(error = %e, "handle control attachment request failed");
+                            }
+                        }
+                        Ok(other) => warn!(
+                            kind = other.kind_name(),
+                            "ignoring non-control message on control data channel"
+                        ),
+                        Err(e) => warn!(error = %e, "failed to parse control data channel message"),
+                    }
+                });
+            }
         });
 
         let engine = self.clone();
@@ -1311,7 +1297,8 @@ impl SyncEngine {
                         // the guest shows connected again). A `Pull` request is
                         // tiny and always hits the wire.
                         let probe = SyncMessage::Pull;
-                        if let Err(e) = engine.send_message(&probe).await {
+                        let probe_result = engine.send_control_over_transport(&probe).await;
+                        if let Err(e) = probe_result {
                             warn!(error = %e, "push probe failed; still disconnected");
                             continue;
                         }
@@ -1561,6 +1548,10 @@ pub async fn flush_outbox_with(
                     message_id: Some(message_id.clone()),
                     dedup_key: None,
                     slot: None,
+                    // Outbox rows store only ciphertext; a retry cannot recover
+                    // object ids from the encrypted envelope. Keeping it
+                    // unindexed is the conservative path.
+                    object_refs: None,
                 },
                 MAILBOX_ACK_TIMEOUT,
             )
@@ -1682,8 +1673,10 @@ pub async fn deliver_changes_mailbox(
         let slice_rows = slice.changes.len();
         let cursor_target = if i + 1 == n_slices { final_to } else { slice_to };
         let summary = summarize_changeset(&slice);
-        let json = serde_json::to_string(&SyncMessage::Changeset(slice)).context("serialize")?;
-        if json.len() > MAX_MAILBOX_JSON_BYTES {
+        let message = SyncMessage::Changeset(slice);
+        let json = serde_json::to_string(&message).context("serialize")?;
+        let e2ee_active = crate::commands::e2ee::local_e2ee_state(db).await == "active";
+        if !e2ee_active && json.len() > MAX_MAILBOX_JSON_BYTES {
             // Only reachable when a SINGLE row exceeds the whole budget (e.g.
             // a chat message with megabytes of inline base64). No frame can
             // ever carry it — the relay kills oversized frames on sight.
@@ -1704,8 +1697,8 @@ pub async fn deliver_changes_mailbox(
             cursor = cursor_target;
             continue;
         }
-        let (ciphertext, nonce) =
-            crate::sync::crypto::encrypt_bytes(key, json.as_bytes()).map_err(anyhow::Error::msg)?;
+        let sealed = seal_mailbox_payload(db, key, &message).await?;
+        let (ciphertext, nonce) = (sealed.ciphertext, sealed.nonce);
         // The message_id is fixed BEFORE the deposit so an outbox retry reuses it
         // (relay-side dedupe makes the retry idempotent even when the original
         // deposit was stored but its ack was lost).
@@ -1722,6 +1715,7 @@ pub async fn deliver_changes_mailbox(
             message_id: Some(message_id.clone()),
             dedup_key: None,
             slot: None,
+            object_refs: Some(sealed.object_refs),
         };
         // Advance the cursor ONLY after the relay acknowledges the deposit is
         // durably stored. A rejected deposit (e.g. per-device target not in room)
@@ -1862,6 +1856,12 @@ pub async fn deliver_full_snapshot_mailbox(
     key: &[u8; crate::sync::crypto::SYNC_KEY_LEN],
 ) -> Result<()> {
     use base64::Engine as _;
+    // E2EE accounts bootstrap from the encrypted object snapshot/manifest;
+    // never push a full history changeset through the legacy mailbox path.
+    let e2ee_state = crate::commands::e2ee::local_e2ee_state(db).await;
+    if e2ee_state != "none" && !e2ee_state.is_empty() {
+        return Ok(());
+    }
 
     let state_slots = match relay.protocol_version() {
         // ServerHello has not arrived yet (fresh connection): capability is
@@ -1970,6 +1970,7 @@ pub async fn deliver_full_snapshot_mailbox(
             } else {
                 None
             },
+            object_refs: Some(Vec::new()),
         };
         // Record the skip-watermark only when every slice is durably stored;
         // an unacknowledged deposit retries on the next tick instead of
@@ -2026,6 +2027,100 @@ pub async fn decrypt_mailbox_message(
     inflate_envelope(envelope)
 }
 
+/// Threshold above which an E2EE mailbox payload is offloaded to encrypted
+/// object storage and replaced by a tiny object reference.
+const E2EE_OBJECT_OFFLOAD_THRESHOLD: usize = 256 * 1024;
+const E2EE_OBJECT_CHUNK_BYTES: usize = 1024 * 1024;
+
+/// Serialize one wire message and encrypt it for the mailbox. For an active
+/// E2EE account, large payloads are split into encrypted objects; only a
+/// small `ObjectRef` travels through the mailbox. Non-E2EE accounts keep the
+/// legacy inline path.
+struct SealedMailboxPayload {
+    ciphertext: Vec<u8>,
+    nonce: [u8; crate::sync::crypto::NONCE_LEN],
+    object_refs: Vec<String>,
+}
+
+async fn seal_mailbox_payload(
+    db: &SqlitePool,
+    key: &[u8; crate::sync::crypto::SYNC_KEY_LEN],
+    msg: &SyncMessage,
+) -> Result<SealedMailboxPayload> {
+    if crate::sync::control_channel::is_control_message(msg) {
+        anyhow::bail!(
+            "control message {} must use the control channel, not the mailbox",
+            msg.kind_name()
+        );
+    }
+    let json = serde_json::to_string(msg).context("serialize mailbox sync message")?;
+    if json.len() > E2EE_OBJECT_OFFLOAD_THRESHOLD {
+        if let Some(key_version) = crate::commands::e2ee::active_key_version(db).await {
+            if crate::commands::e2ee::local_e2ee_state(db).await == "active" {
+                let root = crate::sync::e2ee::AccountRootKey::from_bytes(*key);
+                let objects = crate::commands::e2ee::upload_chunked(
+                    db,
+                    key_version,
+                    &root,
+                    json.as_bytes(),
+                    E2EE_OBJECT_CHUNK_BYTES,
+                    None,
+                    None,
+                )
+                .await
+                .map_err(|e| anyhow::anyhow!(e.message))?;
+                let reference = SyncMessage::ObjectRef {
+                    key_version,
+                    objects: objects.clone(),
+                };
+                let ref_json = serde_json::to_vec(&reference).context("serialize object ref")?;
+                let (ciphertext, nonce) =
+                    crate::sync::crypto::encrypt_bytes(key, &ref_json)
+                        .map_err(anyhow::Error::msg)?;
+                return Ok(SealedMailboxPayload {
+                    ciphertext,
+                    nonce,
+                    object_refs: objects,
+                });
+            }
+        }
+    }
+    let (ciphertext, nonce) =
+        crate::sync::crypto::encrypt_bytes(key, json.as_bytes()).map_err(anyhow::Error::msg)?;
+    Ok(SealedMailboxPayload {
+        ciphertext,
+        nonce,
+        object_refs: Vec::new(),
+    })
+}
+
+/// Decrypt an object-reference envelope into the real message. Object refs
+/// carry the client-side encrypted chunks; the relay never has the key.
+async fn expand_object_ref(
+    db: &SqlitePool,
+    key: &[u8; crate::sync::crypto::SYNC_KEY_LEN],
+    mut envelope: SyncMessage,
+) -> Result<SyncMessage> {
+    for _ in 0..4 {
+        match envelope {
+            SyncMessage::ObjectRef { key_version, objects } => {
+                let root = crate::sync::e2ee::AccountRootKey::from_bytes(*key);
+                let (bytes, _) = crate::commands::e2ee::download_chunks(
+                    db,
+                    key_version,
+                    &root,
+                    &objects,
+                )
+                .await
+                .map_err(|e| anyhow::anyhow!(e.message))?;
+                envelope = serde_json::from_slice(&bytes).context("parse object-ref payload")?;
+            }
+            other => return Ok(other),
+        }
+    }
+    anyhow::bail!("too many nested object references")
+}
+
 /// Decrypt one mailbox message and apply its changeset locally. Returns the
 /// parsed envelope so callers can react to `Pull` requests.
 #[cfg(test)]
@@ -2052,6 +2147,7 @@ pub fn account_applied_cursor_key(from_device_id: &str) -> String {
 /// `dedup_key` (blob payloads/chunks only) lets the relay skip storing a
 /// second copy of content another device of the account already deposited.
 async fn deposit_sync_message_to(
+    db: &SqlitePool,
     relay: &crate::sync::relay_client::RelayClient,
     key: &[u8; crate::sync::crypto::SYNC_KEY_LEN],
     to_device_id: &str,
@@ -2059,9 +2155,8 @@ async fn deposit_sync_message_to(
     dedup_key: Option<String>,
 ) -> Result<()> {
     use base64::Engine as _;
-    let json = serde_json::to_string(msg).context("serialize mailbox sync message")?;
-    let (ciphertext, nonce) =
-        crate::sync::crypto::encrypt_bytes(key, json.as_bytes()).map_err(anyhow::Error::msg)?;
+    let sealed = seal_mailbox_payload(db, key, msg).await?;
+    let (ciphertext, nonce) = (sealed.ciphertext, sealed.nonce);
     relay
         .send(crate::sync::types::RelayClientMsg::MailboxDeposit {
             payload: crate::sync::types::MailboxDepositPayload {
@@ -2072,6 +2167,7 @@ async fn deposit_sync_message_to(
                 message_id: Some(uuid::Uuid::new_v4().to_string()),
                 dedup_key,
                 slot: None,
+                object_refs: Some(sealed.object_refs),
             },
         })
         .context("deposit sync message to mailbox")
@@ -2089,6 +2185,8 @@ pub async fn handle_mailbox_batch(
     app_data_dir: &std::path::Path,
     key: &[u8; crate::sync::crypto::SYNC_KEY_LEN],
     relay: &crate::sync::relay_client::RelayClient,
+    control_relay: &crate::sync::relay_client::RelayClient,
+    self_device_id: &str,
     messages: Vec<crate::sync::types::MailboxMessage>,
 ) -> Result<()> {
     let mut ack_ids = Vec::with_capacity(messages.len());
@@ -2106,6 +2204,15 @@ pub async fn handle_mailbox_batch(
             Ok(e) => e,
             Err(e) => {
                 warn!(error = %e, from = %mb_msg.from_device_id, "mailbox message decrypt failed");
+                continue;
+            }
+        };
+        // Object references are resolved before ACKing, so a failed download
+        // leaves the relay row pending and it will be retried.
+        let envelope = match expand_object_ref(db, key, envelope).await {
+            Ok(e) => e,
+            Err(e) => {
+                warn!(error = %e, from = %mb_msg.from_device_id, "mailbox object-ref resolution failed");
                 continue;
             }
         };
@@ -2143,7 +2250,8 @@ pub async fn handle_mailbox_batch(
                     db,
                     app_data_dir,
                     key,
-                    relay,
+                    control_relay,
+                    self_device_id,
                     &mb_msg.from_device_id,
                 )
                 .await
@@ -2152,14 +2260,10 @@ pub async fn handle_mailbox_batch(
                 }
             }
             SyncMessage::Pull => {
-                // Peer asked for our changes over the mailbox; reply by
-                // depositing our changeset back (per-device to the requester).
-                if let Err(e) =
-                    deliver_changes_mailbox(db, relay, key, &mb_msg.from_device_id, &mb_msg.from_device_id)
-                        .await
-                {
-                    warn!(error = %e, "mailbox pull reply failed");
-                }
+                warn!(
+                    from = %mb_msg.from_device_id,
+                    "ignoring control pull received through account mailbox"
+                );
             }
             SyncMessage::FullSnapshot { statements } => {
                 // Full-snapshot delivery through the account archive: covers
@@ -2179,7 +2283,8 @@ pub async fn handle_mailbox_batch(
                             db,
                             app_data_dir,
                             key,
-                            relay,
+                            control_relay,
+                            self_device_id,
                             &mb_msg.from_device_id,
                         )
                         .await
@@ -2190,14 +2295,16 @@ pub async fn handle_mailbox_batch(
                     Err(e) => warn!(error = %e, "apply account-level full snapshot failed"),
                 }
             }
-            attachment_msg @ (SyncMessage::AttachmentRequest { .. }
-            | SyncMessage::AttachmentPayload { .. }
-            | SyncMessage::AttachmentChunkRequest { .. }
+            SyncMessage::AttachmentRequest { .. } | SyncMessage::AttachmentChunkRequest { .. } => {
+                warn!(
+                    from = %mb_msg.from_device_id,
+                    "ignoring attachment request received through account mailbox"
+                );
+            }
+            attachment_msg @ (SyncMessage::AttachmentPayload { .. }
             | SyncMessage::AttachmentChunk { .. }) => {
                 if let Err(e) = handle_mailbox_attachment_message(
                     app_data_dir,
-                    key,
-                    relay,
                     &mb_msg.from_device_id,
                     attachment_msg,
                 )
@@ -2224,11 +2331,82 @@ pub async fn handle_mailbox_batch(
 }
 
 /// Request blobs referenced by synced rows from a specific peer via mailbox.
+/// Handle one encrypted control frame received on the control WebSocket.
+/// Data replies (changesets and blob payloads) are deposited to the peer's
+/// mailbox; the control channel itself never carries them.
+pub async fn handle_control_payload(
+    db: &SqlitePool,
+    app_data_dir: &std::path::Path,
+    key: &[u8; crate::sync::crypto::SYNC_KEY_LEN],
+    data_relay: &crate::sync::relay_client::RelayClient,
+    self_device_id: &str,
+    payload: &serde_json::Value,
+) -> Result<()> {
+    let from = payload
+        .get("from_device_id")
+        .and_then(|v| v.as_str())
+        .ok_or_else(|| anyhow::anyhow!("control frame missing from_device_id"))?;
+    let to = payload
+        .get("to_device_id")
+        .and_then(|v| v.as_str())
+        .ok_or_else(|| anyhow::anyhow!("control frame missing to_device_id"))?;
+    let wire = payload
+        .get("ciphertext")
+        .and_then(|v| v.as_str())
+        .ok_or_else(|| anyhow::anyhow!("control frame missing ciphertext"))?;
+    let msg = crate::sync::control_channel::decrypt_control(key, self_device_id, from, to, wire)
+        .map_err(|e| anyhow::anyhow!(e.to_string()))?;
+    info!(from = %from, kind = msg.kind_name(), "handling sync control message");
+    match msg {
+        SyncMessage::Pull => {
+            deliver_changes_mailbox(db, data_relay, key, from, from).await?;
+        }
+        SyncMessage::AttachmentRequest { hashes } => {
+            for (hash, ext) in hashes {
+                serve_blob_over_mailbox(
+                    db,
+                    app_data_dir,
+                    key,
+                    data_relay,
+                    from,
+                    &hash,
+                    &ext,
+                    None,
+                )
+                .await;
+            }
+        }
+        SyncMessage::AttachmentChunkRequest {
+            hash,
+            ext,
+            missing_indices,
+        } => {
+            serve_blob_over_mailbox(
+                db,
+                app_data_dir,
+                key,
+                data_relay,
+                from,
+                &hash,
+                &ext,
+                Some(missing_indices),
+            )
+            .await;
+        }
+        other => anyhow::bail!(
+            "control frame contained non-control message {}",
+            other.kind_name()
+        ),
+    }
+    Ok(())
+}
+
 async fn request_missing_blobs_over_relay(
     db: &SqlitePool,
     app_data_dir: &std::path::Path,
     key: &[u8; crate::sync::crypto::SYNC_KEY_LEN],
-    relay: &crate::sync::relay_client::RelayClient,
+    control_relay: &crate::sync::relay_client::RelayClient,
+    self_device_id: &str,
     peer_device_id: &str,
 ) -> Result<()> {
     // Throttle before scanning: a batch of N changesets from the same sender
@@ -2247,9 +2425,16 @@ async fn request_missing_blobs_over_relay(
     if msgs.is_empty() {
         return Ok(());
     }
-    info!(count = msgs.len(), to = %peer_device_id, "requesting missing blobs over mailbox");
+    info!(count = msgs.len(), to = %peer_device_id, "requesting missing blobs over control channel");
     for msg in &msgs {
-        deposit_sync_message_to(relay, key, peer_device_id, msg, None).await?;
+        crate::sync::control_channel::send_control(
+            control_relay,
+            key,
+            self_device_id,
+            peer_device_id,
+            msg,
+        )
+        .map_err(|e| anyhow::anyhow!(e.to_string()))?;
     }
     Ok(())
 }
@@ -2287,7 +2472,8 @@ pub async fn rescan_missing_blobs_at_startup(
     let mut asked = 0usize;
     for peer in peers.iter().filter(|p| p.as_str() != self_device_id) {
         if let Err(e) =
-            request_missing_blobs_over_relay(db, app_data_dir, key, relay, peer).await
+            request_missing_blobs_over_relay(db, app_data_dir, key, relay, self_device_id, peer)
+                .await
         {
             warn!(error = %e, to = %peer, "startup blob rescan: request failed");
         } else {
@@ -2327,34 +2513,15 @@ async fn list_account_device_ids(relay_url: &str, token: &str) -> Result<Vec<Str
 /// path (auto-sync proxy, no live engine).
 async fn handle_mailbox_attachment_message(
     app_data_dir: &std::path::Path,
-    key: &[u8; crate::sync::crypto::SYNC_KEY_LEN],
-    relay: &crate::sync::relay_client::RelayClient,
     from_device_id: &str,
     msg: SyncMessage,
 ) -> Result<()> {
     match msg {
-        SyncMessage::AttachmentRequest { hashes } => {
-            info!(count = hashes.len(), from = %from_device_id, "received mailbox blob request");
-            for (hash, ext) in hashes {
-                serve_blob_over_mailbox(app_data_dir, key, relay, from_device_id, &hash, &ext, None)
-                    .await;
-            }
-        }
-        SyncMessage::AttachmentChunkRequest {
-            hash,
-            ext,
-            missing_indices,
-        } => {
-            serve_blob_over_mailbox(
-                app_data_dir,
-                key,
-                relay,
-                from_device_id,
-                &hash,
-                &ext,
-                Some(missing_indices),
-            )
-            .await;
+        SyncMessage::AttachmentRequest { .. } | SyncMessage::AttachmentChunkRequest { .. } => {
+            warn!(
+                from = %from_device_id,
+                "ignoring attachment request received through mailbox"
+            );
         }
         SyncMessage::AttachmentPayload { hash, ext, data } => {
             write_blob_from_base64(app_data_dir, &hash, &ext, &data)?;
@@ -2403,6 +2570,7 @@ fn receive_blob_chunk(
 /// `MAX_CHUNKED_BLOB_BYTES` are P2P-only. Answer throttling applies per hash
 /// (whole payload) or per `hash:index` (chunks).
 async fn serve_blob_over_mailbox(
+    db: &SqlitePool,
     app_data_dir: &std::path::Path,
     key: &[u8; crate::sync::crypto::SYNC_KEY_LEN],
     relay: &crate::sync::relay_client::RelayClient,
@@ -2430,7 +2598,7 @@ async fn serve_blob_over_mailbox(
                     data,
                 };
                 let dedup = Some(blob_dedup_key(key, hash));
-                match deposit_sync_message_to(relay, key, to_device_id, &payload, dedup).await {
+                match deposit_sync_message_to(db, relay, key, to_device_id, &payload, dedup).await {
                     Ok(()) => {
                         note_blob_answered(hash);
                         info!(to = %to_device_id, hash = %hash, "deposited blob payload to mailbox");
@@ -2470,7 +2638,7 @@ async fn serve_blob_over_mailbox(
                     data,
                 };
                 let dedup = Some(blob_dedup_key(key, &cooldown_key));
-                match deposit_sync_message_to(relay, key, to_device_id, &chunk, dedup).await {
+                match deposit_sync_message_to(db, relay, key, to_device_id, &chunk, dedup).await {
                     Ok(()) => note_blob_answered(&cooldown_key),
                     Err(e) => {
                         warn!(error = %e, hash = %hash, index, "failed to deposit blob chunk")
@@ -2577,16 +2745,15 @@ pub async fn flush_pending_blob_pushes(
                         break;
                     }
                 };
-                let json = serde_json::to_string(&SyncMessage::AttachmentChunk {
+                let message = SyncMessage::AttachmentChunk {
                     hash: hash.clone(),
                     ext: ext.clone(),
                     index,
                     total,
                     data,
-                })
-                .context("serialize blob push chunk")?;
-                let (ciphertext, nonce) = crate::sync::crypto::encrypt_bytes(key, json.as_bytes())
-                    .map_err(anyhow::Error::msg)?;
+                };
+                let sealed = seal_mailbox_payload(db, key, &message).await?;
+                let (ciphertext, nonce) = (sealed.ciphertext, sealed.nonce);
                 let payload = crate::sync::types::MailboxDepositPayload {
                     to_device_id: String::new(), // account-level archive
                     ciphertext: base64::engine::general_purpose::STANDARD.encode(&ciphertext),
@@ -2595,6 +2762,7 @@ pub async fn flush_pending_blob_pushes(
                     message_id: None,
                     dedup_key: Some(blob_dedup_key(key, &format!("{hash}:{index}"))),
                     slot: None,
+                    object_refs: Some(sealed.object_refs),
                 };
                 match relay.deposit_await_ack(payload, MAILBOX_ACK_TIMEOUT).await {
                     Ok(()) => {
@@ -2632,14 +2800,13 @@ pub async fn flush_pending_blob_pushes(
                 continue;
             }
         };
-        let json = serde_json::to_string(&SyncMessage::AttachmentPayload {
+        let message = SyncMessage::AttachmentPayload {
             hash: hash.clone(),
             ext: ext.clone(),
             data,
-        })
-        .context("serialize blob push payload")?;
-        let (ciphertext, nonce) = crate::sync::crypto::encrypt_bytes(key, json.as_bytes())
-            .map_err(anyhow::Error::msg)?;
+        };
+        let sealed = seal_mailbox_payload(db, key, &message).await?;
+        let (ciphertext, nonce) = (sealed.ciphertext, sealed.nonce);
         let payload = crate::sync::types::MailboxDepositPayload {
             to_device_id: String::new(), // account-level archive
             ciphertext: base64::engine::general_purpose::STANDARD.encode(&ciphertext),
@@ -2648,6 +2815,7 @@ pub async fn flush_pending_blob_pushes(
             message_id: None,
             dedup_key: Some(blob_dedup_key(key, &hash)),
             slot: None,
+            object_refs: Some(sealed.object_refs),
         };
         match relay.deposit_await_ack(payload, MAILBOX_ACK_TIMEOUT).await {
             Ok(()) => {
@@ -2800,6 +2968,147 @@ mod tests {
         Ok((db, dir))
     }
 
+    async fn start_mock_object_server(
+    ) -> (String, Arc<std::sync::Mutex<HashMap<String, Vec<u8>>>>) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let store: Arc<std::sync::Mutex<HashMap<String, Vec<u8>>>> =
+            Arc::new(std::sync::Mutex::new(HashMap::new()));
+        let store2 = store.clone();
+        tokio::spawn(async move {
+            loop {
+                let Ok((mut socket, _)) = listener.accept().await else {
+                    break;
+                };
+                let store = store2.clone();
+                tokio::spawn(async move {
+                    let mut buf = Vec::new();
+                    let mut tmp = [0u8; 8192];
+                    let header_end = loop {
+                        let n = match socket.read(&mut tmp).await {
+                            Ok(0) | Err(_) => return,
+                            Ok(n) => n,
+                        };
+                        buf.extend_from_slice(&tmp[..n]);
+                        if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                            break pos + 4;
+                        }
+                    };
+                    let header = String::from_utf8_lossy(&buf[..header_end]).to_string();
+                    let content_length = header
+                        .lines()
+                        .find_map(|line| {
+                            let lower = line.to_ascii_lowercase();
+                            lower
+                                .strip_prefix("content-length:")
+                                .and_then(|v| v.trim().parse::<usize>().ok())
+                        })
+                        .unwrap_or(0);
+                    let total = header_end + content_length;
+                    while buf.len() < total {
+                        let n = match socket.read(&mut tmp).await {
+                            Ok(0) | Err(_) => return,
+                            Ok(n) => n,
+                        };
+                        buf.extend_from_slice(&tmp[..n]);
+                    }
+                    let first = header.lines().next().unwrap_or("");
+                    let mut parts = first.split_whitespace();
+                    let method = parts.next().unwrap_or("");
+                    let path = parts.next().unwrap_or("").split('?').next().unwrap_or("");
+                    let (status, body) = if method == "PUT" {
+                        store
+                            .lock()
+                            .unwrap()
+                            .insert(path.to_string(), buf[header_end..total].to_vec());
+                        ("200 OK", Vec::new())
+                    } else if method == "GET" {
+                        match store.lock().unwrap().get(path).cloned() {
+                            Some(v) => ("200 OK", v),
+                            None => ("404 Not Found", Vec::new()),
+                        }
+                    } else {
+                        ("405 Method Not Allowed", Vec::new())
+                    };
+                    let head = format!(
+                        "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        body.len()
+                    );
+                    let _ = socket.write_all(head.as_bytes()).await;
+                    let _ = socket.write_all(&body).await;
+                });
+            }
+        });
+        (format!("http://{addr}"), store)
+    }
+
+    #[tokio::test]
+    async fn e2ee_large_mailbox_message_roundtrips_through_object_refs() -> anyhow::Result<()> {
+        let (db, dir) = create_test_db().await?;
+        let (base, store) = start_mock_object_server().await;
+        let settings = &db;
+        crate::core::settings_service::set_device_setting(
+            settings,
+            "account.relay_url",
+            &base,
+        )
+        .await
+        .map_err(anyhow::Error::msg)?;
+        crate::core::settings_service::set_device_setting(
+            settings,
+            "account.token",
+            "test-token",
+        )
+        .await
+        .map_err(anyhow::Error::msg)?;
+        crate::core::settings_service::set_device_setting(
+            settings,
+            "account.e2ee.state",
+            "active",
+        )
+        .await
+        .map_err(anyhow::Error::msg)?;
+        crate::core::settings_service::set_device_setting(
+            settings,
+            "account.e2ee.key_version",
+            "1",
+        )
+        .await
+        .map_err(anyhow::Error::msg)?;
+
+        let root = crate::sync::e2ee::AccountRootKey::generate();
+        let root_bytes = root.to_bytes();
+        let payload = "A".repeat(300 * 1024);
+        let message = SyncMessage::AttachmentPayload {
+            hash: "h".repeat(64),
+            ext: "bin".to_string(),
+            data: payload.clone(),
+        };
+        let sealed = seal_mailbox_payload(&db, &root_bytes, &message).await?;
+        let (ciphertext, nonce) = (sealed.ciphertext, sealed.nonce);
+        let plaintext = crate::sync::crypto::decrypt_bytes(&root_bytes, &nonce, &ciphertext)
+            .map_err(anyhow::Error::msg)?;
+        let outer: SyncMessage = serde_json::from_slice(&plaintext)?;
+        let SyncMessage::ObjectRef { key_version, objects } = outer.clone() else {
+            anyhow::bail!("large payload was not offloaded: {:?}", outer.kind_name());
+        };
+        assert_eq!(key_version, 1);
+        assert!(!objects.is_empty());
+        assert_eq!(objects, sealed.object_refs);
+        assert!(!store.lock().unwrap().is_empty());
+
+        let expanded = expand_object_ref(&db, &root_bytes, outer).await?;
+        match expanded {
+            SyncMessage::AttachmentPayload { data, .. } => {
+                assert_eq!(data, payload);
+            }
+            other => anyhow::bail!("unexpected expanded message {}", other.kind_name()),
+        }
+        let _ = std::fs::remove_dir_all(dir);
+        Ok(())
+    }
+
     async fn create_peer_connection() -> anyhow::Result<Arc<RTCPeerConnection>> {
         let mut m = MediaEngine::default();
         m.register_default_codecs()?;
@@ -2831,11 +3140,22 @@ mod tests {
             .create_data_channel("siku-sync", None)
             .await
             .context("create data channel")?;
+        let dc_a_control = pc_a
+            .create_data_channel("siku-sync-control", None)
+            .await
+            .context("create control data channel")?;
 
         let (dc_b_tx, mut dc_b_rx) =
             mpsc::unbounded_channel::<Arc<webrtc::data_channel::RTCDataChannel>>();
+        let (control_b_tx, mut control_b_rx) =
+            mpsc::unbounded_channel::<Arc<webrtc::data_channel::RTCDataChannel>>();
         pc_b.on_data_channel(Box::new(move |d| {
-            let tx = dc_b_tx.clone();
+            let is_control = d.label() == "siku-sync-control";
+            let tx = if is_control {
+                control_b_tx.clone()
+            } else {
+                dc_b_tx.clone()
+            };
             Box::pin(async move {
                 let _ = tx.send(d);
             })
@@ -2888,10 +3208,16 @@ mod tests {
             }
         });
 
-        // Wait for data channel to open on A and be received on B.
+        // Wait for both data and control channels to open on A and be
+        // received on B.
         let (open_tx, mut open_rx) = mpsc::channel::<()>(1);
         dc_a.on_open(Box::new(move || {
             let _ = open_tx.try_send(());
+            Box::pin(async {})
+        }));
+        let (control_open_tx, mut control_open_rx) = mpsc::channel::<()>(1);
+        dc_a_control.on_open(Box::new(move || {
+            let _ = control_open_tx.try_send(());
             Box::pin(async {})
         }));
 
@@ -2899,15 +3225,23 @@ mod tests {
             .await
             .context("data channel open timeout")?
             .context("open channel closed")?;
+        timeout(Duration::from_secs(30), control_open_rx.recv())
+            .await
+            .context("control data channel open timeout")?
+            .context("control channel closed")?;
 
         let dc_b = timeout(Duration::from_secs(5), dc_b_rx.recv())
             .await
             .context("wait for data channel on B")?
             .context("dc channel closed")?;
+        let dc_b_control = timeout(Duration::from_secs(5), control_b_rx.recv())
+            .await
+            .context("wait for control data channel on B")?
+            .context("control channel closed")?;
 
         Ok((
-            SyncSession { pc: pc_a, dc: dc_a },
-            SyncSession { pc: pc_b, dc: dc_b },
+            SyncSession { pc: pc_a, dc: dc_a, dc_control: Some(dc_a_control) },
+            SyncSession { pc: pc_b, dc: dc_b, dc_control: Some(dc_b_control) },
         ))
     }
 
@@ -3337,10 +3671,20 @@ mod tests {
             account_level: false,
         };
 
-        // B applies the changeset and should deposit an AttachmentRequest back to A.
+        // B applies the changeset and should request the missing blob over
+        // the control channel (never the mailbox).
         let (b_to_a_tx, mut b_to_a_rx) = mpsc::unbounded_channel::<crate::sync::types::RelayClientMsg>();
         let relay_b = crate::sync::relay_client::RelayClient::new_for_test(b_to_a_tx);
-        handle_mailbox_batch(&db_b, &dir_b, &key, &relay_b, vec![msg_to_b]).await?;
+        handle_mailbox_batch(
+            &db_b,
+            &dir_b,
+            &key,
+            &relay_b,
+            &relay_b,
+            "device-b",
+            vec![msg_to_b],
+        )
+        .await?;
 
         let paper_count: (i64,) =
             sqlx::query_as("SELECT count(*) FROM papers WHERE id = 'p1'")
@@ -3348,46 +3692,45 @@ mod tests {
                 .await?;
         assert_eq!(paper_count.0, 1, "paper metadata must be synced to B");
 
-        let deposit = b_to_a_rx
+        let control_msg = b_to_a_rx
             .recv()
             .await
-            .context("B did not send attachment request")?;
-        let crate::sync::types::RelayClientMsg::MailboxDeposit { payload: req_payload } = deposit else {
-            anyhow::bail!("expected mailbox deposit from B, got {:?}", deposit);
+            .context("B did not send control attachment request")?;
+        let crate::sync::types::RelayClientMsg::Relay { payload: control_payload } = control_msg else {
+            anyhow::bail!("expected control frame from B, got {:?}", control_msg);
         };
-        let req_ct = req_payload.ciphertext.clone();
-        let req_nonce = req_payload.nonce.clone();
-        let req_envelope = decrypt_mailbox_message(
+        let wire = control_payload
+            .get("ciphertext")
+            .and_then(|v| v.as_str())
+            .ok_or_else(|| anyhow::anyhow!("control frame missing ciphertext"))?
+            .to_string();
+        let req_envelope = crate::sync::control_channel::decrypt_control(
             &key,
-            &crate::sync::types::MailboxMessage {
-                id: "req".to_string(),
-                from_device_id: "device-b".to_string(),
-                ciphertext: req_payload.ciphertext,
-                nonce: req_payload.nonce,
-                account_level: false,
-            },
-        )
-        .await?;
+            "device-a",
+            "device-b",
+            "device-a",
+            &wire,
+        )?;
         let SyncMessage::AttachmentRequest { hashes } = req_envelope else {
             anyhow::bail!("expected attachment request, got {:?}", req_envelope);
         };
         assert_eq!(hashes, vec![(hash.clone(), "pdf".to_string())]);
 
-        // A receives the request and deposits the blob payload back to B.
+        // A receives the request on its control channel and deposits the blob
+        // payload into B's mailbox.
         let (a_to_b_tx, mut a_to_b_rx) = mpsc::unbounded_channel::<crate::sync::types::RelayClientMsg>();
         let relay_a = crate::sync::relay_client::RelayClient::new_for_test(a_to_b_tx);
-        handle_mailbox_batch(
+        handle_control_payload(
             &db_a,
             &dir_a,
             &key,
             &relay_a,
-            vec![crate::sync::types::MailboxMessage {
-                id: "req".to_string(),
-                from_device_id: "device-b".to_string(),
-                ciphertext: req_ct,
-                nonce: req_nonce,
-                account_level: false,
-            }],
+            "device-a",
+            &serde_json::json!({
+                "from_device_id": "device-b",
+                "to_device_id": "device-a",
+                "ciphertext": wire,
+            }),
         )
         .await?;
 
@@ -3405,6 +3748,8 @@ mod tests {
             &dir_b,
             &key,
             &relay_b,
+            &relay_b,
+            "test-self",
             vec![crate::sync::types::MailboxMessage {
                 id: "payload".to_string(),
                 from_device_id: "device-a".to_string(),
@@ -3563,7 +3908,7 @@ mod tests {
         let (b_tx, mut b_rx) =
             tokio::sync::mpsc::unbounded_channel::<crate::sync::types::RelayClientMsg>();
         let relay_b = crate::sync::relay_client::RelayClient::new_for_test(b_tx);
-        handle_mailbox_batch(&db_b, &dir, &key, &relay_b, vec![msg.clone()]).await?;
+        handle_mailbox_batch(&db_b, &dir, &key, &relay_b, &relay_b, "test-self", vec![msg.clone()]).await?;
 
         for (table, id_col, id) in [
             ("papers", "id", "p1"),
@@ -3585,7 +3930,7 @@ mod tests {
         // B acknowledges; the relay keeps account-level messages. Re-delivering
         // the same archive message must be a no-op (applied cursor), not a
         // duplicate.
-        handle_mailbox_batch(&db_b, &dir, &key, &relay_b, vec![msg]).await?;
+        handle_mailbox_batch(&db_b, &dir, &key, &relay_b, &relay_b, "test-self", vec![msg]).await?;
         for table in [
             "papers",
             "annotations",
@@ -3707,6 +4052,8 @@ mod tests {
             &dir,
             &key,
             &relay_b,
+            &relay_b,
+            "test-self",
             vec![crate::sync::types::MailboxMessage {
                 id: "snap-1".to_string(),
                 from_device_id: "device-a".to_string(),
@@ -4625,6 +4972,36 @@ mod tests {
         }
     }
 
+    async fn control_payload_for(
+        key: &[u8; crate::sync::crypto::SYNC_KEY_LEN],
+        from_device_id: &str,
+        to_device_id: &str,
+        msg: &SyncMessage,
+    ) -> anyhow::Result<serde_json::Value> {
+        let (tx, mut rx) =
+            mpsc::unbounded_channel::<crate::sync::types::RelayClientMsg>();
+        let relay = crate::sync::relay_client::RelayClient::new_for_test(tx);
+        crate::sync::control_channel::send_control(
+            &relay,
+            key,
+            from_device_id,
+            to_device_id,
+            msg,
+        )?;
+        let msg = rx.recv().await.context("control frame must be emitted")?;
+        let crate::sync::types::RelayClientMsg::Relay { payload } = msg else {
+            anyhow::bail!("expected relay control frame, got {msg:?}");
+        };
+        Ok(serde_json::json!({
+            "from_device_id": from_device_id,
+            "to_device_id": to_device_id,
+            "ciphertext": payload
+                .get("ciphertext")
+                .and_then(|v| v.as_str())
+                .ok_or_else(|| anyhow::anyhow!("control frame missing ciphertext"))?,
+        }))
+    }
+
     /// A blob too large for a single mailbox message arrives as
     /// `AttachmentChunk` slices: the receiver stages them under
     /// `blobs/.incoming/` and assembles the file once every slice is present
@@ -4672,7 +5049,7 @@ mod tests {
         }
         let (tx, _rx) = mpsc::unbounded_channel::<crate::sync::types::RelayClientMsg>();
         let relay = crate::sync::relay_client::RelayClient::new_for_test(tx);
-        handle_mailbox_batch(&db, &dir, &key, &relay, msgs).await?;
+        handle_mailbox_batch(&db, &dir, &key, &relay, &relay, "test-self", msgs).await?;
 
         assert!(
             crate::file_store::has_blob(&dir, &hash),
@@ -4724,13 +5101,23 @@ mod tests {
         let key = crate::sync::crypto::generate_sync_key();
         let (tx, mut rx) = mpsc::unbounded_channel::<crate::sync::types::RelayClientMsg>();
         let relay = crate::sync::relay_client::RelayClient::new_for_test(tx);
-        request_missing_blobs_over_relay(&db, &dir, &key, &relay, "dev-resume-peer").await?;
+        request_missing_blobs_over_relay(&db, &dir, &key, &relay, "test-self", "dev-resume-peer").await?;
 
-        let deposit = rx.recv().await.context("resume request must be deposited")?;
-        let crate::sync::types::RelayClientMsg::MailboxDeposit { payload } = deposit else {
-            anyhow::bail!("expected mailbox deposit, got {deposit:?}");
+        let control = rx.recv().await.context("resume request must be sent")?;
+        let crate::sync::types::RelayClientMsg::Relay { payload } = control else {
+            anyhow::bail!("expected control frame, got {control:?}");
         };
-        let envelope = decrypt_deposit(&key, &payload).await?;
+        let wire = payload
+            .get("ciphertext")
+            .and_then(|v| v.as_str())
+            .ok_or_else(|| anyhow::anyhow!("control frame missing ciphertext"))?;
+        let envelope = crate::sync::control_channel::decrypt_control(
+            &key,
+            "dev-resume-peer",
+            "test-self",
+            "dev-resume-peer",
+            wire,
+        )?;
         let SyncMessage::AttachmentChunkRequest {
             hash: h,
             ext,
@@ -4763,16 +5150,18 @@ mod tests {
         let (tx, mut rx) = mpsc::unbounded_channel::<crate::sync::types::RelayClientMsg>();
         let relay = crate::sync::relay_client::RelayClient::new_for_test(tx);
 
-        // 1) Whole-blob request → one AttachmentPayload with dedup_key = HMAC(key, hash).
-        let req = to_mailbox_msg(
+        // 1) Whole-blob request (control plane) → one AttachmentPayload with
+        // dedup_key = HMAC(key, hash) on the data plane.
+        let control = control_payload_for(
             &key,
+            "device-b",
+            "test-self",
             &SyncMessage::AttachmentRequest {
                 hashes: vec![(hash.clone(), ext.clone())],
             },
-            "r1",
-            "device-b",
-        )?;
-        handle_mailbox_batch(&db, &dir, &key, &relay, vec![req]).await?;
+        )
+        .await?;
+        handle_control_payload(&db, &dir, &key, &relay, "test-self", &control).await?;
         let payload = recv_deposit(&mut rx).await?;
         assert_eq!(
             payload.dedup_key.as_deref(),
@@ -4785,18 +5174,20 @@ mod tests {
             "small blob must be served whole, got {envelope:?}"
         );
 
-        // 2) Chunk resume request → one AttachmentChunk with dedup_key = HMAC(key, "hash:0").
-        let req = to_mailbox_msg(
+        // 2) Chunk resume request (control plane) → one AttachmentChunk with
+        // dedup_key = HMAC(key, "hash:0").
+        let control = control_payload_for(
             &key,
+            "device-b",
+            "test-self",
             &SyncMessage::AttachmentChunkRequest {
                 hash: hash.clone(),
                 ext: ext.clone(),
                 missing_indices: vec![0],
             },
-            "r2",
-            "device-b",
-        )?;
-        handle_mailbox_batch(&db, &dir, &key, &relay, vec![req]).await?;
+        )
+        .await?;
+        handle_control_payload(&db, &dir, &key, &relay, "test-self", &control).await?;
         let payload = recv_deposit(&mut rx).await?;
         assert_eq!(
             payload.dedup_key.as_deref(),

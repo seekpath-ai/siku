@@ -80,7 +80,11 @@ CREATE TABLE IF NOT EXISTS mailbox_messages (
     slot_group    TEXT,
     slot_index    INTEGER,
     slot_total    INTEGER,
-    dedup_key     TEXT
+    dedup_key     TEXT,
+    -- 1 when the depositor included object_refs metadata (including an
+    -- explicit empty list). Legacy deposits stay 0 and conservatively protect
+    -- objects older than the newest unindexed message.
+    object_refs_indexed INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS idx_mailbox_room_to ON mailbox_messages(room_id, to_device_id);
 -- Device-readable account messages. This replaces the legacy comma-separated
@@ -101,6 +105,24 @@ CREATE TABLE IF NOT EXISTS dedup_keys (
     expires_at INTEGER NOT NULL,
     PRIMARY KEY (room_id, dedup_key)
 );
+-- Server-visible object references for E2EE mailbox messages. Object bytes and
+-- message plaintext stay encrypted; only the already-visible object ids are
+-- recorded so GC can keep objects referenced by a live message. The trigger
+-- removes references when the message row is deleted by ack pruning, TTL or a
+-- checkpoint commit.
+CREATE TABLE IF NOT EXISTS mailbox_object_refs (
+    message_id TEXT NOT NULL,
+    room_id    TEXT NOT NULL,
+    object_id  TEXT NOT NULL,
+    PRIMARY KEY (message_id, object_id)
+);
+CREATE INDEX IF NOT EXISTS idx_mailbox_object_refs_room
+    ON mailbox_object_refs(room_id, object_id);
+CREATE TRIGGER IF NOT EXISTS mailbox_object_refs_cleanup
+AFTER DELETE ON mailbox_messages
+BEGIN
+    DELETE FROM mailbox_object_refs WHERE message_id = OLD.id;
+END;
 ";
 
 /// Fresh mailbox db from this feature's dev iterations may carry the older
@@ -183,6 +205,17 @@ fn ensure_schema(conn: &mut rusqlite::Connection) -> anyhow::Result<()> {
                 "ALTER TABLE mailbox_messages ADD COLUMN {col} {decl}"
             ))?;
         }
+    }
+    let has_object_refs_indexed: i64 = conn
+        .prepare("SELECT count(*) FROM pragma_table_info('mailbox_messages') WHERE name = 'object_refs_indexed'")?
+        .query_map([], |r| r.get(0))?
+        .next()
+        .transpose()?
+        .unwrap_or(0);
+    if has_object_refs_indexed == 0 {
+        conn.execute_batch(
+            "ALTER TABLE mailbox_messages ADD COLUMN object_refs_indexed INTEGER NOT NULL DEFAULT 0",
+        )?;
     }
     // The slot index references the migrated columns, so it can only be
     // created AFTER the ALTERs above (an existing production db lacks them).
@@ -290,6 +323,38 @@ impl Mailbox {
         })
     }
 
+    /// Delete all legacy encrypted messages, seen marks and dedup entries for
+    /// one account. Used only after the account's E2EE manifest is committed;
+    /// object data lives in the separate object store and is never touched.
+    pub fn purge_room(&self, room_id: &str) -> Result<usize, String> {
+        let mut conn = self.conn.lock().map_err(|e| e.to_string())?;
+        let tx = conn.transaction().map_err(|e| e.to_string())?;
+        let deleted = tx
+            .execute(
+                "DELETE FROM mailbox_messages WHERE room_id = ?1",
+                rusqlite::params![room_id],
+            )
+            .map_err(|e| e.to_string())?;
+        tx.execute(
+            "DELETE FROM mailbox_seen
+             WHERE NOT EXISTS (
+                 SELECT 1 FROM mailbox_messages m WHERE m.id = mailbox_seen.message_id
+             )",
+            [],
+        )
+        .map_err(|e| e.to_string())?;
+        tx.execute(
+            "DELETE FROM dedup_keys WHERE room_id = ?1",
+            rusqlite::params![room_id],
+        )
+        .map_err(|e| e.to_string())?;
+        tx.commit().map_err(|e| e.to_string())?;
+        drop(conn);
+        let mut registered = self.registered.lock().unwrap();
+        registered.retain(|(room, _)| room != room_id);
+        Ok(deleted)
+    }
+
     fn prune(conn: &mut rusqlite::Connection, now: u64) {
         let _ = conn.execute(
             "DELETE FROM mailbox_messages WHERE expires_at <= ?1",
@@ -342,6 +407,35 @@ impl Mailbox {
     /// Total stored bytes for a room: summed `LENGTH(ciphertext) +
     /// LENGTH(nonce)` across the account archive AND every per-device queue.
     /// This is the quota accounting unit reported by `GET /api/storage`.
+    /// Object ids referenced by live mailbox messages in this account room.
+    pub fn object_refs(&self, room_id: &str) -> Vec<String> {
+        let conn = self.conn.lock().unwrap();
+        let Ok(mut stmt) = conn.prepare(
+            "SELECT DISTINCT object_id FROM mailbox_object_refs WHERE room_id = ?1 ORDER BY object_id",
+        ) else {
+            return Vec::new();
+        };
+        stmt.query_map(rusqlite::params![room_id], |r| r.get::<_, String>(0))
+            .map(|rows| rows.filter_map(|r| r.ok()).collect())
+            .unwrap_or_default()
+    }
+
+    /// Newest unindexed (legacy) message in the room. Objects created at or
+    /// before this timestamp may be referenced by a message whose object refs
+    /// the server never learned, so GC must retain them.
+    pub fn unindexed_object_ref_cutoff(&self, room_id: &str) -> Option<u64> {
+        let conn = self.conn.lock().unwrap();
+        conn.query_row(
+            "SELECT MAX(created_at) FROM mailbox_messages
+             WHERE room_id = ?1 AND object_refs_indexed = 0",
+            rusqlite::params![room_id],
+            |r| r.get::<_, Option<i64>>(0),
+        )
+        .ok()
+        .flatten()
+        .map(|value| value.max(0) as u64)
+    }
+
     pub fn usage_bytes(&self, room_id: &str) -> i64 {
         let conn = self.conn.lock().unwrap();
         conn.query_row(
@@ -428,6 +522,56 @@ impl Mailbox {
         dedup_key: Option<String>,
         slot: Option<SlotMeta>,
     ) -> Result<String, String> {
+        self.deposit_with_object_refs(
+            room_id,
+            from_device_id,
+            to_device_id,
+            ciphertext,
+            nonce,
+            ttl_seconds,
+            message_id,
+            quota_bytes,
+            dedup_key,
+            slot,
+            None,
+        )
+    }
+
+    /// Deposit a message plus the server-visible object references from its
+    /// encrypted `ObjectRef` envelope. `Some(vec![])` marks a message as
+    /// fully indexed; `None` is the legacy path and blocks GC of objects older
+    /// than the message.
+    pub fn deposit_with_object_refs(
+        &self,
+        room_id: &str,
+        from_device_id: &str,
+        to_device_id: &str,
+        ciphertext: String,
+        nonce: String,
+        ttl_seconds: Option<u64>,
+        message_id: Option<String>,
+        quota_bytes: i64,
+        dedup_key: Option<String>,
+        slot: Option<SlotMeta>,
+        object_refs: Option<Vec<String>>,
+    ) -> Result<String, String> {
+        let object_refs = match object_refs {
+            Some(refs) => {
+                if refs.len() > 4096 {
+                    return Err("too many object refs".to_string());
+                }
+                let mut seen = HashSet::new();
+                let mut unique = Vec::new();
+                for object_id in refs {
+                    crate::e2ee::validate_object_id(&object_id)?;
+                    if seen.insert(object_id.clone()) {
+                        unique.push(object_id);
+                    }
+                }
+                Some(unique)
+            }
+            None => None,
+        };
         let id = message_id
             .filter(|s| !s.is_empty())
             .unwrap_or_else(|| Uuid::new_v4().to_string());
@@ -566,6 +710,25 @@ impl Mailbox {
             } else {
                 Self::trim(&mut conn, room_id, to_device_id, MAX_MESSAGES_PER_DEVICE)?;
             }
+        }
+
+        if let Some(object_refs) = object_refs.as_ref() {
+            // Insert references after the message row exists and before a slot
+            // commit may delete/replace rows. A failure leaves the row
+            // unindexed (safe: objects remain protected).
+            for object_id in object_refs {
+                conn.execute(
+                    "INSERT OR IGNORE INTO mailbox_object_refs (message_id, room_id, object_id)
+                     VALUES (?1, ?2, ?3)",
+                    rusqlite::params![id, room_id, object_id],
+                )
+                .map_err(|e| e.to_string())?;
+            }
+            conn.execute(
+                "UPDATE mailbox_messages SET object_refs_indexed = 1 WHERE id = ?1",
+                rusqlite::params![id],
+            )
+            .map_err(|e| e.to_string())?;
         }
 
         if let Some(s) = &slot {
@@ -1860,4 +2023,51 @@ mod tests {
             .unwrap_err();
         assert_eq!(err, "quota_exceeded");
     }
+
+    #[test]
+    fn object_refs_follow_message_lifecycle() {
+        let (_dir, mb) = temp_mailbox("object-refs");
+        let object_id = "ab".repeat(32);
+        assert!(mb.object_refs("room-a").is_empty());
+
+        let _ = mb
+            .deposit_with_object_refs(
+                "room-a",
+                "dev-a",
+                ACCOUNT_LEVEL_TARGET,
+                "cipher".into(),
+                "nonce".into(),
+                None,
+                None,
+                TEST_QUOTA,
+                None,
+                None,
+                Some(vec![object_id.clone()]),
+            )
+            .unwrap();
+        assert_eq!(mb.object_refs("room-a"), vec![object_id.clone()]);
+        assert_eq!(mb.unindexed_object_ref_cutoff("room-a"), None);
+
+        let _ = mb
+            .deposit(
+                "room-a",
+                "dev-a",
+                ACCOUNT_LEVEL_TARGET,
+                "legacy".into(),
+                "nonce".into(),
+                None,
+                None,
+                TEST_QUOTA,
+                None,
+                None,
+            )
+            .unwrap();
+        assert!(mb.unindexed_object_ref_cutoff("room-a").is_some());
+        assert_eq!(mb.object_refs("room-a"), vec![object_id]);
+
+        mb.purge_room("room-a").unwrap();
+        assert!(mb.object_refs("room-a").is_empty());
+        assert_eq!(mb.unindexed_object_ref_cutoff("room-a"), None);
+    }
+
 }

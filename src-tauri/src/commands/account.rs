@@ -23,6 +23,11 @@ pub struct AuthInfo {
     pub user_id: String,
     pub email: String,
     pub device_id: String,
+    /// "none" while the account still uses the legacy relay sync key,
+    /// "pending" after E2EE bootstrap, "active" after the encrypted snapshot
+    /// is committed and the server key is removed.
+    #[serde(default)]
+    pub e2ee_state: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -227,6 +232,9 @@ pub async fn auth_login(
             "code": code,
             "device_id": device_id,
             "device_name": device_name,
+            // This client line has retired the legacy server-key sync path.
+            "client_requires_e2ee": true,
+            "client_version": env!("CARGO_PKG_VERSION"),
             "transfer_device": transfer_device,
         }),
         None,
@@ -247,6 +255,16 @@ pub async fn auth_login(
         .and_then(|v| v.as_str())
         .ok_or("login response missing user_id")?
         .to_string();
+    let server_e2ee_state = resp
+        .get("e2ee_state")
+        .and_then(|v| v.as_str())
+        .unwrap_or("none")
+        .to_string();
+    // Upgraded clients retire the legacy server-key transport even before the
+    // relay's global cutover switch is flipped. The server still serves old
+    // clients; this client presents the account as `required` and clears the
+    // server-issued key so no legacy mailbox sync can start.
+    let e2ee_state = crate::commands::e2ee::effective_client_e2ee_state(&server_e2ee_state);
 
     // Persist account state in DEVICE-LOCAL settings: the `settings` table is
     // a syncable CRR, so storing the token / sync key there would replicate
@@ -259,25 +277,54 @@ pub async fn auth_login(
     settings_service::set_device_setting(db, ACCOUNT_USER_ID_KEY, &user_id).await?;
     settings_service::set_device_setting(db, ACCOUNT_EMAIL_KEY, &email).await?;
     settings_service::set_device_setting(db, ACCOUNT_DEVICE_NAME_KEY, &device_name).await?;
+    // E2EE local material is bound to the account id. If this login switches
+    // accounts, drop the previous account's device key before storing the new
+    // account state.
+    let stored_e2ee_user = settings_service::get_device_setting(db, "account.e2ee.user_id")
+        .await
+        .ok()
+        .flatten();
+    if stored_e2ee_user.as_deref().is_some_and(|u| u != user_id) {
+        crate::commands::e2ee::clear_local_e2ee_secrets(db).await;
+    }
+    settings_service::set_device_setting(
+        db,
+        crate::commands::e2ee::E2EE_STATE_SETTING,
+        &e2ee_state,
+    )
+    .await?;
     // Account-level sync key issued by the server: same for every device,
     // lets this device decrypt mailbox messages without pairing. Stored
     // device-locally; distribution happens through login / pairing, never
     // through the synced settings table.
-    if let Some(key) = resp.get("sync_key").and_then(|v| v.as_str()) {
-        if !key.is_empty() {
-            let _ = settings_service::set_device_setting(
-                db,
-                crate::sync::onboarding::ACCOUNT_SYNC_KEY_SETTING,
-                key,
-            )
-            .await;
+    if e2ee_state == "none" {
+        if let Some(key) = resp.get("sync_key").and_then(|v| v.as_str()) {
+            if !key.is_empty() {
+                let _ = settings_service::set_device_setting(
+                    db,
+                    crate::sync::onboarding::ACCOUNT_SYNC_KEY_SETTING,
+                    key,
+                )
+                .await;
+            }
         }
+    } else {
+        // Never retain or use the legacy relay key for an E2EE account.
+        let _ = settings_service::set_device_setting(
+            db,
+            crate::sync::onboarding::ACCOUNT_SYNC_KEY_SETTING,
+            "",
+        )
+        .await;
+        crate::commands::sync::stop_all_sync(&sync_state).await;
     }
 
-    info!(user_id = %user_id, device_id = %device_id, "device logged in");
+    info!(user_id = %user_id, device_id = %device_id, e2ee_state = %e2ee_state, "device logged in");
 
     // Login is the trust signal: start the account auto-sync proxy right here
     // (backend-side) so sync starts even if the frontend never triggers it.
+    // E2EE accounts are gated inside spawn_auto_sync_proxy until the new
+    // encrypted sync path is unlocked.
     crate::commands::sync::spawn_auto_sync_proxy(&sync_state, &state, &relay_url, &access_token).await;
 
     // Re-evaluate remote channels immediately — otherwise a fresh login /
@@ -290,6 +337,7 @@ pub async fn auth_login(
         user_id,
         email,
         device_id,
+        e2ee_state,
     })
 }
 
@@ -344,6 +392,7 @@ pub async fn auth_logout(
     let _ = settings_service::set_device_setting(db, ACCOUNT_REFRESH_TOKEN_KEY, "").await;
     let _ = settings_service::set_device_setting(db, ACCOUNT_USER_ID_KEY, "").await;
     let _ = settings_service::set_device_setting(db, ACCOUNT_EMAIL_KEY, "").await;
+    crate::commands::e2ee::clear_local_e2ee_secrets(db).await;
 
     // Logout stops sync, not remote access: the app may still be open at
     // this location. Switch to device-local mode so Feishu/WeChat keep
@@ -393,11 +442,13 @@ pub async fn auth_status(state: State<'_, AppState>) -> Result<AuthInfo, String>
         .ok()
         .flatten()
         .unwrap_or_default();
+    let e2ee_state = crate::commands::e2ee::local_e2ee_state(db).await;
     Ok(AuthInfo {
         access_token: token,
         user_id,
         email,
         device_id,
+        e2ee_state,
     })
 }
 

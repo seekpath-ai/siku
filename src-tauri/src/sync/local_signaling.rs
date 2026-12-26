@@ -304,15 +304,26 @@ pub async fn accept_local_guest(
     let pc = create_peer_connection().await?;
 
     let (dc_open_tx, mut dc_open_rx) = mpsc::channel::<()>(1);
+    let (control_open_tx, mut control_open_rx) = mpsc::channel::<()>(1);
     let (dc_tx, mut dc_rx) = mpsc::channel::<Arc<RTCDataChannel>>(1);
+    let (control_tx, mut control_rx) = mpsc::channel::<Arc<RTCDataChannel>>(1);
     pc.on_data_channel(Box::new(move |dc| {
-        info!("local: received guest data channel");
-        let dc_open_tx = dc_open_tx.clone();
-        let dc_tx = dc_tx.clone();
+        let is_control = dc.label() == "siku-sync-control";
+        info!(control = is_control, "local: received guest data channel");
+        let open_tx = if is_control {
+            control_open_tx.clone()
+        } else {
+            dc_open_tx.clone()
+        };
+        let chan_tx = if is_control {
+            control_tx.clone()
+        } else {
+            dc_tx.clone()
+        };
         let opened = dc.clone();
         dc.on_open(Box::new(move || {
-            let _ = dc_open_tx.try_send(());
-            let _ = dc_tx.try_send(opened.clone());
+            let _ = open_tx.try_send(());
+            let _ = chan_tx.try_send(opened.clone());
             Box::pin(async {})
         }));
         Box::pin(async {})
@@ -409,8 +420,24 @@ pub async fn accept_local_guest(
         .recv()
         .await
         .context("no data channel received on host")?;
+    // The dedicated control channel is mandatory: control messages must not
+    // share the data channel. An older peer that did not negotiate it must
+    // update before pairing.
+    tokio::time::timeout(Duration::from_secs(3), control_open_rx.recv())
+        .await
+        .context("control channel open timeout")?
+        .context("control channel closed")?;
+    let dc_control = control_rx
+        .recv()
+        .await
+        .context("control data channel missing on host")?;
+    info!("local: data and control channels ready");
     Ok((
-        SyncSession { pc, dc },
+        SyncSession {
+            pc,
+            dc,
+            dc_control: Some(dc_control),
+        },
         guest_addr,
         guest_device_id,
         release_tx,
@@ -436,12 +463,20 @@ pub async fn connect_local_host(
         .create_data_channel("siku-sync", None)
         .await
         .context("create data channel")?;
+    let dc_control = pc
+        .create_data_channel("siku-sync-control", None)
+        .await
+        .context("create control data channel")?;
 
     let (dc_open_tx, mut dc_open_rx) = mpsc::channel::<()>(1);
     let dc_open_tx2 = dc_open_tx.clone();
-    let _opened = dc.clone();
     dc.on_open(Box::new(move || {
         let _ = dc_open_tx2.try_send(());
+        Box::pin(async {})
+    }));
+    let (control_open_tx, mut control_open_rx) = mpsc::channel::<()>(1);
+    dc_control.on_open(Box::new(move || {
+        let _ = control_open_tx.try_send(());
         Box::pin(async {})
     }));
 
@@ -528,7 +563,16 @@ pub async fn connect_local_host(
 
     timeout_dc(dc_open_rx).await?;
     info!("local: data channel open");
-    Ok(SyncSession { pc, dc })
+    tokio::time::timeout(Duration::from_secs(3), control_open_rx.recv())
+        .await
+        .context("control channel open timeout")?
+        .context("control channel closed")?;
+    info!("local: data and control channels ready");
+    Ok(SyncSession {
+        pc,
+        dc,
+        dc_control: Some(dc_control),
+    })
 }
 
 async fn timeout_dc(mut rx: mpsc::Receiver<()>) -> Result<()> {
@@ -587,6 +631,41 @@ mod tests {
             }
             _ => panic!("should parse as reject"),
         }
+    }
+
+    /// A LAN guest/host pair now negotiates a dedicated control data channel
+    /// in addition to the data channel.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn local_pairing_creates_dedicated_control_channel() -> anyhow::Result<()> {
+        let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+        let stop = Arc::new(AtomicBool::new(false));
+        let generation = Arc::new(AtomicU64::new(1));
+        let host_stop = stop.clone();
+        let host_generation = generation.clone();
+        let host = tokio::spawn(async move {
+            accept_local_guest(None, host_stop, host_generation, 1).await
+        });
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        let guest = tokio::time::timeout(
+            Duration::from_secs(30),
+            connect_local_host(
+                std::net::SocketAddr::from(([127, 0, 0, 1], LOCAL_SIGNAL_PORT)),
+                "dev-guest".to_string(),
+                None,
+            ),
+        )
+        .await
+        .context("guest pairing timeout")??;
+        let (host_session, _, guest_device_id, _release) = tokio::time::timeout(
+            Duration::from_secs(30),
+            host,
+        )
+        .await
+        .context("host pairing timeout")???;
+        assert_eq!(guest_device_id, "dev-guest");
+        assert!(host_session.has_control_channel(), "host must have control channel");
+        assert!(guest.has_control_channel(), "guest must have control channel");
+        Ok(())
     }
 
     /// Host-side pairing check logic: expected code vs offer code.

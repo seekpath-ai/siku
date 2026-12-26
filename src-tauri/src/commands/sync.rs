@@ -1067,17 +1067,25 @@ pub async fn spawn_auto_sync_proxy(
                             if let Err(e) = flush_outbox_with(&db, &data_relay).await {
                                 tracing::warn!(error = %e, "auto-sync: outbox flush failed");
                             }
-                            // Push locally written blobs (≤10MB, marked at write
-                            // time) into the account archive so peers receive
-                            // them without a request round-trip. Relay-side
-                            // dedup_key absorbs cross-device duplicates.
-                            if let Err(e) = crate::sync::engine::flush_pending_blob_pushes(
-                                &db,
-                                &app_data_dir,
-                                key,
-                                &data_relay,
-                            )
-                            .await
+                            // E2EE accounts keep every attachment in the
+                            // encrypted cloud catalog: no user-facing file
+                            // size limit, and no duplicate mailbox copy. The
+                            // legacy account-archive blob push remains for
+                            // non-E2EE databases only.
+                            if crate::commands::e2ee::local_e2ee_state(&db).await == "active" {
+                                crate::commands::e2ee::spawn_e2ee_blob_catalog_sync(
+                                    db.clone(),
+                                    app_data_dir.clone(),
+                                    *key,
+                                );
+                            } else if let Err(e) =
+                                crate::sync::engine::flush_pending_blob_pushes(
+                                    &db,
+                                    &app_data_dir,
+                                    key,
+                                    &data_relay,
+                                )
+                                .await
                             {
                                 tracing::warn!(error = %e, "auto-sync: pending blob push failed");
                             }

@@ -2785,6 +2785,10 @@ export interface AccountDeviceRow {
   device_id: string;
   name: string;
   online?: boolean;
+  last_seen_at?: string | null;
+  /** Undefined on older relays; false means this device is login-only. */
+  e2ee_has_wrap?: boolean | null;
+  e2ee_revoked?: boolean | null;
 }
 
 /** 密码注册 — 仅自建 relay 未配置 SMTP 时的旧路径（官方 relay 在验证码登录时隐式建号）。 */
@@ -2843,6 +2847,7 @@ export interface E2eeClientStatus {
   rotation_pending: boolean;
   rotation_key_version: number | null;
   rotation_mode: 'current_device_only' | 'all_devices' | null;
+  recovery_updated_at?: string | null;
 }
 
 export interface E2eeBootstrapResult {

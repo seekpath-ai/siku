@@ -929,6 +929,43 @@ impl E2eeStore {
         size: u64,
         objects: &[String],
     ) -> Result<ManifestRecord, String> {
+        self.save_manifest_inner(user_id, manifest_id, key_version, ciphertext, size, objects, None)
+    }
+
+    /// Save a manifest revision only if it was built on top of the current
+    /// latest manifest. Used by blob-catalog updates, where two devices may
+    /// publish concurrently and a last-writer-wins overwrite would drop blobs.
+    pub fn save_manifest_cas(
+        &self,
+        user_id: &str,
+        manifest_id: &str,
+        key_version: u32,
+        ciphertext: &str,
+        size: u64,
+        objects: &[String],
+        base_manifest_id: &str,
+    ) -> Result<ManifestRecord, String> {
+        self.save_manifest_inner(
+            user_id,
+            manifest_id,
+            key_version,
+            ciphertext,
+            size,
+            objects,
+            Some(base_manifest_id),
+        )
+    }
+
+    fn save_manifest_inner(
+        &self,
+        user_id: &str,
+        manifest_id: &str,
+        key_version: u32,
+        ciphertext: &str,
+        size: u64,
+        objects: &[String],
+        base_manifest_id: Option<&str>,
+    ) -> Result<ManifestRecord, String> {
         validate_object_id(manifest_id)?;
         if objects.is_empty() {
             return Err("manifest has no objects".to_string());
@@ -960,6 +997,14 @@ impl E2eeStore {
             )
             .optional()
             .map_err(|e| e.to_string())?;
+        if let Some(base) = base_manifest_id {
+            if previous_latest.as_deref() != Some(base) {
+                return Err(format!(
+                    "manifest base conflict: latest is {}",
+                    previous_latest.as_deref().unwrap_or("none")
+                ));
+            }
+        }
         if let Some(previous) = previous_latest.filter(|previous| previous != manifest_id) {
             tx.execute(
                 "UPDATE e2ee_manifests SET retired_at = ?1
@@ -2399,6 +2444,29 @@ mod tests {
         assert!(store
             .bootstrap("acct", "dev-b", &public_key, 1, "fingerprint", &recovery, &device)
             .is_err());
+    }
+
+    #[test]
+    fn manifest_cas_rejects_stale_base() {
+        let store = E2eeStore::open(Path::new(":memory:")).unwrap();
+        let object_id = "11".repeat(32);
+        store
+            .record_object("acct", &object_id, 1, 12, "local", "digest")
+            .unwrap();
+        let objects = vec![object_id];
+        let m1 = "21".repeat(32);
+        let m2 = "22".repeat(32);
+        let m3 = "23".repeat(32);
+        store
+            .save_manifest("acct", &m1, 1, "cipher-one", 10, &objects)
+            .unwrap();
+        store
+            .save_manifest_cas("acct", &m2, 1, "cipher-two", 10, &objects, &m1)
+            .unwrap();
+        assert_eq!(store.latest_manifest_id("acct").as_deref(), Some(m2.as_str()));
+        let stale = store.save_manifest_cas("acct", &m3, 1, "cipher-three", 10, &objects, &m1);
+        assert!(stale.is_err());
+        assert_eq!(store.latest_manifest_id("acct").as_deref(), Some(m2.as_str()));
     }
 
     #[test]

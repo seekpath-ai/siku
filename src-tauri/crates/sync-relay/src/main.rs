@@ -2026,7 +2026,10 @@ fn app(state: Arc<AppState>) -> Router {
         .route("/api/admin/orders", get(api_admin_list_orders))
         .route("/api/admin/orders/:id/confirm", post(api_admin_confirm_order))
         .route("/api/admin/orders/:id/reject", post(api_admin_reject_order))
-        .layer(DefaultBodyLimit::max(8 * 1024 * 1024))
+        // Manifests include an object-id reference for every 1 MiB encrypted
+        // chunk. A full 200 GiB account therefore needs a request body in the
+        // tens of MiB; 8 MiB would cap the catalog well below the sold quota.
+        .layer(DefaultBodyLimit::max(64 * 1024 * 1024))
         .with_state(state)
 }
 
@@ -2493,6 +2496,10 @@ struct E2eeManifestSaveRequest {
     objects: Vec<String>,
     #[serde(default)]
     rotation_id: Option<String>,
+    /// Required for active-account blob-catalog revisions. The server rejects
+    /// the save if another device published in the meantime.
+    #[serde(default)]
+    base_manifest_id: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -2759,6 +2766,20 @@ async fn api_e2ee_manifest_save(
                 cipher_bytes.len() as u64,
                 &req.objects,
             )
+    } else if account.state == "active" {
+        let base = req.base_manifest_id.as_deref().ok_or((
+            StatusCode::BAD_REQUEST,
+            "base_manifest_id is required for active manifest updates".to_string(),
+        ))?;
+        state.e2ee.save_manifest_cas(
+            &claims.sub,
+            &req.manifest_id,
+            req.key_version,
+            &req.ciphertext,
+            cipher_bytes.len() as u64,
+            &req.objects,
+            base,
+        )
     } else {
         state.e2ee.save_manifest(
             &claims.sub,
@@ -3371,6 +3392,10 @@ struct DeviceRow {
     name: String,
     online: bool,
     last_seen_at: Option<String>,
+    /// E2EE enrollment state when the account has one. `Some(false)` means
+    /// the device can log in but does not hold a device key (cannot decrypt).
+    e2ee_has_wrap: Option<bool>,
+    e2ee_revoked: Option<bool>,
 }
 
 async fn api_list_devices(
@@ -3378,15 +3403,27 @@ async fn api_list_devices(
     headers: axum::http::HeaderMap,
 ) -> Result<axum::Json<Vec<DeviceRow>>, (StatusCode, String)> {
     let claims = bearer_claims(&state, &headers)?;
+    let e2ee_devices: HashMap<String, e2ee::DeviceInfo> = state
+        .e2ee
+        .devices(&claims.sub)
+        .into_iter()
+        .map(|device| (device.device_id.clone(), device))
+        .collect();
     let devices = state.db.list_devices(&claims.sub);
     Ok(axum::Json(
         devices
             .into_iter()
-            .map(|d| DeviceRow {
-                device_id: d.id.clone(),
-                name: d.name,
-                online: state.is_online(&d.id),
-                last_seen_at: None,
+            .map(|d| {
+                let online = state.is_online(&d.id);
+                let e2ee = e2ee_devices.get(&d.id);
+                DeviceRow {
+                    device_id: d.id,
+                    name: d.name,
+                    online,
+                    last_seen_at: d.last_seen_at,
+                    e2ee_has_wrap: Some(e2ee.is_some_and(|device| device.has_wrap)),
+                    e2ee_revoked: Some(e2ee.is_some_and(|device| device.revoked)),
+                }
             })
             .collect(),
     ))

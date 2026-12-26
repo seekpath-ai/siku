@@ -21,7 +21,13 @@
 
 ## Blob（PDF/图片等文件）同步分层
 
-blob 内容寻址存于 `<app_data>/blobs/<sha256>.<ext>`，按大小走不同通道（常量见 `attachments.rs`）。**所有 mailbox 消息单帧必须小于 relay 的 16 MiB WebSocket 硬上限**（`RELAY_MAX_FRAME_BYTES`；超限 relay 直接掐连接，不产生任何 ack）——blob 载荷是「base64 进 JSON、加密后再 base64」的双重膨胀（≈1.78x 原始大小），故单帧 blob 上限为 8MB：
+blob 内容寻址存于 `<app_data>/blobs/<sha256>.<ext>`。
+
+**E2EE 账号（当前客户端强制）**：没有用户可见的文件大小限制。新附件按 1MiB 分片上传为 E2EE 对象，并把对象清单写进最新 E2EE manifest 的 `blobs`；文件删除后条目进入 `retired_blobs`，7 天后随下一次 manifest 更新移除并由 relay GC 回收。云端是正确性来源，接收端优先从云端 manifest 下载；P2P/旧 mailbox 路径只作为旧客户端或临时竞态下的回退。
+
+以下分大小通道仅适用于 legacy 非 E2EE 账号（`attachments.rs` 中的旧常量）：
+
+**所有 mailbox 消息单帧必须小于 relay 的 16 MiB WebSocket 硬上限**（`RELAY_MAX_FRAME_BYTES`；超限 relay 直接掐连接，不产生任何 ack）——blob 载荷是「base64 进 JSON、加密后再 base64」的双重膨胀（≈1.78x 原始大小），故单帧 blob 上限为 8MB：
 
 - **≤8MB（`MAX_MAILBOX_BLOB_BYTES`）**：本地写入时（导入论文、粘贴图片、vault 文件）打 `sync.blob_push.pending.*` 标记，auto-sync 的 mailbox tick 由 `flush_pending_blob_pushes` 主动推到账号存档（`to_device_id=""`，ack 确认后才清标记；失败把标记改写成 `ext@retry_after_epoch`，5 分钟退避重试）——对端无需请求即可拉到。请求-拉路径同尺寸上限，单条 `AttachmentPayload` 信箱消息。
 - **8MB~50MB（`PROACTIVE_PUSH_CHUNK_MAX_BYTES`）**：写入时同样打标记，主动推改为逐片投递 `AttachmentChunk`（每片 ack 后推进 `sync.blob_push.chunks.<hash>` 续传游标，中断后从游标续推；每 tick 限 8 片防饿死 changeset 投递）——对端收齐即重组落地，仍无需请求来回。请求-拉路径同走 3MB 分片（`CHUNK_RAW_BYTES`）：每片一条 `AttachmentChunk`（自描述 `index`/`total`，可乱序、跨会话到达）；接收侧暂存于 `blobs/.incoming/<hash>/`（`<index>.part` + `total` 文件），齐片后 `try_assemble_blob` 校验 sha256 再落 blob 库（hash 不符则丢弃暂存重新请求）。中断后由 `AttachmentChunkRequest { missing_indices }` 断点续传——请求侧按暂存情况只补缺的片。

@@ -12,7 +12,11 @@ use crate::AppState;
 use base64::Engine as _;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
-use std::io::Write as _;
+use sha2::{Digest, Sha256};
+use std::collections::{HashMap, HashSet};
+use std::io::{Read as _, Seek as _, SeekFrom, Write as _};
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use tauri::State;
 
 pub const E2EE_STATE_SETTING: &str = "account.e2ee.state";
@@ -23,6 +27,7 @@ const E2EE_DEVICE_SECRET_SETTING: &str = "account.e2ee.device_secret";
 const E2EE_DEVICE_PUBLIC_SETTING: &str = "account.e2ee.device_public";
 const E2EE_DEVICE_WRAP_SETTING: &str = "account.e2ee.device_wrap";
 const E2EE_SNAPSHOT_READY_SETTING: &str = "account.e2ee.snapshot_ready";
+const E2EE_RECOVERY_UPDATED_SETTING: &str = "account.e2ee.recovery_updated_at";
 const E2EE_PENDING_RECOVERY_SETTING: &str = "account.e2ee.pending_recovery_code";
 const E2EE_PENDING_RECOVERY_WRAP_SETTING: &str = "account.e2ee.pending_recovery_wrap";
 const E2EE_ROTATION_ID_SETTING: &str = "account.e2ee.rotation_id";
@@ -723,6 +728,9 @@ async fn store_identity(
 pub struct E2eeClientStatus {
     pub state: String,
     pub key_version: Option<u32>,
+    /// Local timestamp of the last confirmed/saved recovery code. Cosmetic:
+    /// absent for accounts created before this field existed.
+    pub recovery_updated_at: Option<String>,
     pub fingerprint: Option<String>,
     pub has_device_wrap: bool,
     pub local_ready: bool,
@@ -799,6 +807,7 @@ pub async fn adopt_current_key_if_needed(db: &sqlx::SqlitePool) -> Result<bool, 
     set_setting(db, E2EE_SNAPSHOT_READY_SETTING, "0").await?;
     clear_pending_recovery_code(db).await;
     let _ = set_setting(db, E2EE_PENDING_RECOVERY_WRAP_SETTING, "").await;
+    let _ = set_setting(db, E2EE_RECOVERY_UPDATED_SETTING, "").await;
     crate::sync::emit_e2ee_key_version_adopted(server_version);
     tracing::info!(
         from_version = local_version,
@@ -830,6 +839,9 @@ pub async fn e2ee_status(state: State<'_, AppState>) -> Result<E2eeClientStatus,
     Ok(E2eeClientStatus {
         state,
         key_version: server.key_version,
+        recovery_updated_at: get_setting(db, E2EE_RECOVERY_UPDATED_SETTING)
+            .await?
+            .filter(|value| !value.is_empty()),
         fingerprint: server.fingerprint,
         has_device_wrap: server.has_device_wrap,
         local_ready,
@@ -949,7 +961,19 @@ async fn upload_sealed_object(
         path.push_str("&rotation_id=");
         path.push_str(rotation_id);
     }
-    let _ = e2ee_raw_request(db, reqwest::Method::PUT, &path, Some(sealed)).await?;
+    if let Err(error) = e2ee_raw_request(db, reqwest::Method::PUT, &path, Some(sealed)).await {
+        if error.status == Some(413)
+            || error
+                .detail
+                .as_deref()
+                .is_some_and(|detail| detail.to_ascii_lowercase().contains("quota"))
+        {
+            // Surface cloud-storage exhaustion through the existing
+            // account-level sync status instead of only logging it.
+            crate::sync::engine::set_quota_exceeded(true);
+        }
+        return Err(error);
+    }
     Ok(object_id)
 }
 
@@ -1023,6 +1047,42 @@ struct PreparedSnapshot {
     encrypted_manifest_bytes: usize,
 }
 
+/// Streaming counterpart to `upload_chunked` for files. Keeps memory bounded
+/// by the chunk size so a multi-GB attachment can be included in a snapshot.
+async fn upload_file_chunked(
+    db: &sqlx::SqlitePool,
+    key_version: u32,
+    root: &e2ee::AccountRootKey,
+    path: &std::path::Path,
+    chunk_size: usize,
+    rotation_id: Option<&str>,
+    progress: Option<&SnapshotProgress>,
+) -> Result<Vec<String>, ApiError> {
+    let mut file = std::fs::File::open(path).map_err(|e| blob_io_error(e.to_string()))?;
+    let mut buffer = vec![0u8; chunk_size];
+    let mut ids = Vec::new();
+    loop {
+        let mut read = 0usize;
+        while read < buffer.len() {
+            let n = file
+                .read(&mut buffer[read..])
+                .map_err(|e| blob_io_error(e.to_string()))?;
+            if n == 0 {
+                break;
+            }
+            read += n;
+        }
+        if read == 0 {
+            break;
+        }
+        ids.push(upload_sealed_object(db, key_version, root, &buffer[..read], rotation_id).await?);
+        if let Some(progress) = progress {
+            progress.advance(read as u64);
+        }
+    }
+    Ok(ids)
+}
+
 async fn prepare_snapshot(
     db: &sqlx::SqlitePool,
     app_data_dir: &std::path::Path,
@@ -1083,16 +1143,12 @@ async fn prepare_snapshot(
     .await?;
     let mut blob_entries = Vec::new();
     let mut all_refs = db_objects.clone();
-    for (hash, ext, path, _) in blob_files {
-        let bytes = match std::fs::read(&path) {
-            Ok(b) => b,
-            Err(_) => continue,
-        };
-        let objects = upload_chunked(
+    for (hash, ext, path, size) in blob_files {
+        let objects = upload_file_chunked(
             db,
             key_version,
             root,
-            &bytes,
+            &path,
             CHUNK_BYTES,
             rotation_id,
             Some(&progress),
@@ -1102,7 +1158,7 @@ async fn prepare_snapshot(
         blob_entries.push(json!({
             "hash": hash,
             "ext": ext,
-            "size": bytes.len(),
+            "size": size,
             "objects": objects,
         }));
     }
@@ -1188,6 +1244,7 @@ pub async fn e2ee_publish_initial_snapshot(
         tracing::warn!(%error, "device roster upload failed during initial snapshot");
     }
     clear_pending_recovery_code(db).await;
+    let _ = set_setting(db, E2EE_RECOVERY_UPDATED_SETTING, &crate::core::time::now_iso()).await;
     let _ = settings_service::set_device_setting(
         db,
         crate::sync::onboarding::ACCOUNT_SYNC_KEY_SETTING,
@@ -1607,6 +1664,7 @@ pub async fn e2ee_commit_root_rotation(
     set_setting(db, E2EE_STATE_SETTING, "active").await?;
     set_setting(db, E2EE_SNAPSHOT_READY_SETTING, "1").await?;
     clear_rotation_state(db).await;
+    let _ = set_setting(db, E2EE_RECOVERY_UPDATED_SETTING, &crate::core::time::now_iso()).await;
     clear_legacy_sync_transport_state(db).await;
     if let Ok((new_root, new_version)) = load_root_key(db).await {
         let result = if rotation_targets.is_empty() {
@@ -1702,6 +1760,648 @@ pub(crate) async fn download_chunks(
         out.extend(download_object(db, key_version, root, id).await?);
     }
     Ok((out, object_ids.len()))
+}
+
+// ── Durable E2EE blob catalog ─────────────────────────────────────────────
+//
+// The initial E2EE snapshot is a full DB+blob baseline. New attachments are
+// uploaded as encrypted objects and recorded in the latest manifest's blob
+// inventory, so a device that was offline (or a future device) can recover
+// them without the source device being online. The catalog revision keeps the
+// original DB snapshot object list and only updates the blob lists.
+
+const CLOUD_BLOB_CHUNK_BYTES: usize = 1024 * 1024;
+const CLOUD_BLOB_RETENTION_SECS: i64 = 7 * 24 * 60 * 60;
+const CLOUD_BLOB_UPLOAD_PREFIX: &str = "sync.e2ee.blob_upload.";
+const CLOUD_BLOB_DOWNLOAD_PREFIX: &str = "sync.e2ee.blob_download.";
+const CLOUD_BLOB_SYNC_INTERVAL: std::time::Duration = std::time::Duration::from_secs(15);
+const CLOUD_BLOB_SYNC_MAX_ATTEMPTS: usize = 5;
+
+static CLOUD_BLOB_SYNC_RUNNING: AtomicBool = AtomicBool::new(false);
+static CLOUD_BLOB_FILL_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+static CLOUD_BLOB_SYNC_LAST: std::sync::OnceLock<std::sync::Mutex<Option<std::time::Instant>>> =
+    std::sync::OnceLock::new();
+
+fn now_unix_secs() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0)
+}
+
+fn is_blob_hash(value: &str) -> bool {
+    value.len() == 64 && value.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+fn is_safe_blob_ext(ext: &str) -> bool {
+    !ext.is_empty()
+        && ext.len() <= 16
+        && ext
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+}
+
+fn blob_io_error(detail: impl Into<String>) -> ApiError {
+    ApiError::new(ApiErrorKind::Unknown, "本地附件读写失败").with_detail(detail.into())
+}
+
+fn push_manifest_objects(value: &serde_json::Value, out: &mut Vec<String>, seen: &mut HashSet<String>) {
+    if let Some(items) = value.as_array() {
+        for item in items {
+            if let Some(object_id) = item.as_str() {
+                if seen.insert(object_id.to_string()) {
+                    out.push(object_id.to_string());
+                }
+            }
+        }
+    }
+}
+
+fn manifest_object_ids(manifest: &serde_json::Value) -> Result<Vec<String>, ApiError> {
+    let mut out = Vec::new();
+    let mut seen = HashSet::new();
+    let database_objects = manifest
+        .pointer("/database/objects")
+        .ok_or_else(|| crypto_error("manifest missing database objects"))?;
+    push_manifest_objects(database_objects, &mut out, &mut seen);
+    for key in ["blobs", "retired_blobs"] {
+        if let Some(entries) = manifest.get(key).and_then(serde_json::Value::as_array) {
+            for entry in entries {
+                if let Some(objects) = entry.get("objects") {
+                    push_manifest_objects(objects, &mut out, &mut seen);
+                }
+            }
+        }
+    }
+    Ok(out)
+}
+
+async fn fetch_latest_manifest_document(
+    db: &sqlx::SqlitePool,
+    root: &e2ee::AccountRootKey,
+    key_version: u32,
+) -> Result<(String, serde_json::Value), ApiError> {
+    let latest = api_json(db, reqwest::Method::GET, "api/e2ee/manifests/latest", None).await?;
+    let manifest_id = latest
+        .get("manifest_id")
+        .and_then(serde_json::Value::as_str)
+        .ok_or_else(|| crypto_error("云端 manifest 缺少 id"))?
+        .to_string();
+    let ciphertext = latest
+        .get("ciphertext")
+        .and_then(serde_json::Value::as_str)
+        .ok_or_else(|| crypto_error("云端 manifest 缺少密文"))?;
+    let sealed = base64::engine::general_purpose::STANDARD
+        .decode(ciphertext)
+        .map_err(|e| crypto_error(e.to_string()))?;
+    let plain = e2ee::decrypt_object(root, key_version, &manifest_id, &sealed)
+        .map_err(crypto_error)?;
+    let manifest: serde_json::Value =
+        serde_json::from_slice(&plain).map_err(|e| crypto_error(e.to_string()))?;
+    if manifest.get("format").and_then(serde_json::Value::as_str)
+        != Some("siku-e2ee-snapshot-v1")
+    {
+        return Err(crypto_error("云端 manifest 格式不受支持"));
+    }
+    if manifest
+        .get("key_version")
+        .and_then(serde_json::Value::as_u64)
+        != Some(key_version as u64)
+    {
+        return Err(crypto_error("云端 manifest 密钥版本不匹配"));
+    }
+    Ok((manifest_id, manifest))
+}
+
+async fn publish_manifest_revision(
+    db: &sqlx::SqlitePool,
+    root: &e2ee::AccountRootKey,
+    key_version: u32,
+    base_manifest_id: &str,
+    manifest: &serde_json::Value,
+) -> Result<String, ApiError> {
+    let objects = manifest_object_ids(manifest)?;
+    if objects.is_empty() {
+        return Err(crypto_error("manifest 没有可引用的对象"));
+    }
+    let manifest_id = {
+        use rand::RngCore as _;
+        let mut bytes = [0u8; 32];
+        rand::thread_rng().fill_bytes(&mut bytes);
+        hex::encode(bytes)
+    };
+    let plain = serde_json::to_vec(manifest).map_err(|e| crypto_error(e.to_string()))?;
+    let sealed = e2ee::encrypt_object(root, key_version, &manifest_id, &plain)
+        .map_err(crypto_error)?;
+    let ciphertext = base64::engine::general_purpose::STANDARD.encode(&sealed);
+    let _ = api_json(
+        db,
+        reqwest::Method::POST,
+        "api/e2ee/manifests",
+        Some(json!({
+            "manifest_id": manifest_id,
+            "key_version": key_version,
+            "ciphertext": ciphertext,
+            "objects": objects,
+            "base_manifest_id": base_manifest_id,
+        })),
+    )
+    .await?;
+    Ok(manifest_id)
+}
+
+fn blob_marker_key(prefix: &str, key_version: u32, hash: &str) -> String {
+    format!("{prefix}{key_version}.{hash}")
+}
+
+async fn clear_blob_marker(
+    db: &sqlx::SqlitePool,
+    prefix: &str,
+    key_version: u32,
+    hash: &str,
+) {
+    let _ = sqlx::query("DELETE FROM device_settings WHERE key = ?")
+        .bind(blob_marker_key(prefix, key_version, hash))
+        .execute(db)
+        .await;
+}
+
+async fn blob_progress(db: &sqlx::SqlitePool, prefix: &str, key_version: u32, hash: &str) -> u64 {
+    get_setting(db, &blob_marker_key(prefix, key_version, hash))
+        .await
+        .ok()
+        .flatten()
+        .and_then(|v| v.parse::<u64>().ok())
+        .unwrap_or(0)
+}
+
+async fn upload_blob_objects(
+    db: &sqlx::SqlitePool,
+    key_version: u32,
+    root: &e2ee::AccountRootKey,
+    _app_data_dir: &std::path::Path,
+    hash: &str,
+    ext: &str,
+    path: &std::path::Path,
+) -> Result<Vec<String>, ApiError> {
+    let size = std::fs::metadata(path)
+        .map_err(|e| blob_io_error(e.to_string()))?
+        .len();
+    let total_chunks = size.div_ceil(CLOUD_BLOB_CHUNK_BYTES as u64);
+    let marker = blob_marker_key(CLOUD_BLOB_UPLOAD_PREFIX, key_version, hash);
+    let mut next = blob_progress(db, CLOUD_BLOB_UPLOAD_PREFIX, key_version, hash).await;
+    if next > total_chunks {
+        next = 0;
+        let _ = set_setting(db, &marker, "0").await;
+    }
+    let mut file = std::fs::File::open(path).map_err(|e| blob_io_error(e.to_string()))?;
+    let mut buffer = vec![0u8; CLOUD_BLOB_CHUNK_BYTES];
+    let mut ids = Vec::new();
+    let mut index = 0u64;
+    loop {
+        let mut read = 0usize;
+        while read < buffer.len() {
+            let n = file
+                .read(&mut buffer[read..])
+                .map_err(|e| blob_io_error(e.to_string()))?;
+            if n == 0 {
+                break;
+            }
+            read += n;
+        }
+        if read == 0 {
+            break;
+        }
+        let chunk = &buffer[..read];
+        let chunk_hash = e2ee::plaintext_chunk_hash(chunk);
+        let object_id = e2ee::object_id(root, key_version, &chunk_hash);
+        ids.push(object_id);
+        if index >= next {
+            upload_sealed_object(db, key_version, root, chunk, None).await?;
+            set_setting(db, &marker, &(index + 1).to_string()).await?;
+        }
+        index += 1;
+    }
+    if index != total_chunks {
+        return Err(blob_io_error(format!(
+            "附件在上传期间发生变化: {hash}.{ext}"
+        )));
+    }
+    Ok(ids)
+}
+
+async fn read_file_hash(path: &std::path::Path) -> Result<String, ApiError> {
+    let mut file = std::fs::File::open(path).map_err(|e| blob_io_error(e.to_string()))?;
+    let mut hasher = Sha256::new();
+    let mut buffer = [0u8; 64 * 1024];
+    loop {
+        let n = file
+            .read(&mut buffer)
+            .map_err(|e| blob_io_error(e.to_string()))?;
+        if n == 0 {
+            break;
+        }
+        hasher.update(&buffer[..n]);
+    }
+    Ok(format!("{:x}", hasher.finalize()))
+}
+
+async fn download_blob_objects(
+    db: &sqlx::SqlitePool,
+    app_data_dir: &std::path::Path,
+    key_version: u32,
+    root: &e2ee::AccountRootKey,
+    hash: &str,
+    ext: &str,
+    objects: &[String],
+) -> Result<(), ApiError> {
+    if !is_blob_hash(hash) || !is_safe_blob_ext(ext) {
+        return Err(blob_io_error("附件路径不合法"));
+    }
+    let destination = crate::file_store::blob_path(app_data_dir, hash, ext);
+    if destination.exists() {
+        return Ok(());
+    }
+    let cache_dir = app_data_dir.join("e2ee_blob_cache").join("downloads");
+    std::fs::create_dir_all(&cache_dir).map_err(|e| blob_io_error(e.to_string()))?;
+    let part = cache_dir.join(format!("{hash}.part"));
+    let marker = blob_marker_key(CLOUD_BLOB_DOWNLOAD_PREFIX, key_version, hash);
+    let mut next = blob_progress(db, CLOUD_BLOB_DOWNLOAD_PREFIX, key_version, hash).await;
+    if next as usize > objects.len() {
+        next = 0;
+    }
+    let mut offset = next * CLOUD_BLOB_CHUNK_BYTES as u64;
+    let existing = std::fs::metadata(&part).map(|m| m.len()).unwrap_or(0);
+    if existing < offset {
+        next = 0;
+        offset = 0;
+    }
+    let mut file = std::fs::OpenOptions::new()
+        .create(true)
+        .read(true)
+        .write(true)
+        .open(&part)
+        .map_err(|e| blob_io_error(e.to_string()))?;
+    file.set_len(offset)
+        .map_err(|e| blob_io_error(e.to_string()))?;
+    file.seek(SeekFrom::Start(offset))
+        .map_err(|e| blob_io_error(e.to_string()))?;
+    for (index, object_id) in objects.iter().enumerate().skip(next as usize) {
+        let chunk = download_object(db, key_version, root, object_id).await?;
+        file.write_all(&chunk)
+            .map_err(|e| blob_io_error(e.to_string()))?;
+        set_setting(db, &marker, &((index + 1) as u64).to_string()).await?;
+    }
+    file.flush().map_err(|e| blob_io_error(e.to_string()))?;
+    drop(file);
+
+    let got = read_file_hash(&part).await?;
+    if got != hash {
+        let _ = std::fs::remove_file(&part);
+        clear_blob_marker(db, CLOUD_BLOB_DOWNLOAD_PREFIX, key_version, hash).await;
+        return Err(blob_io_error(format!("附件校验失败: {hash}.{ext}")));
+    }
+    if let Some(parent) = destination.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| blob_io_error(e.to_string()))?;
+    }
+    if destination.exists() {
+        let _ = std::fs::remove_file(&part);
+    } else {
+        std::fs::rename(&part, &destination).map_err(|e| blob_io_error(e.to_string()))?;
+    }
+    clear_blob_marker(db, CLOUD_BLOB_DOWNLOAD_PREFIX, key_version, hash).await;
+    Ok(())
+}
+
+fn manifest_blob_map(
+    manifest: &serde_json::Value,
+) -> HashMap<String, (String, Vec<String>)> {
+    let mut out = HashMap::new();
+    for key in ["blobs", "retired_blobs"] {
+        if let Some(entries) = manifest.get(key).and_then(serde_json::Value::as_array) {
+            for entry in entries {
+                let Some(hash) = entry.get("hash").and_then(serde_json::Value::as_str) else {
+                    continue;
+                };
+                let ext = entry
+                    .get("ext")
+                    .and_then(serde_json::Value::as_str)
+                    .unwrap_or("bin")
+                    .to_string();
+                let objects = entry
+                    .get("objects")
+                    .and_then(serde_json::Value::as_array)
+                    .map(|items| {
+                        items
+                            .iter()
+                            .filter_map(|v| v.as_str().map(|s| s.to_string()))
+                            .collect::<Vec<_>>()
+                    })
+                    .unwrap_or_default();
+                out.insert(hash.to_string(), (ext, objects));
+            }
+        }
+    }
+    out
+}
+
+async fn fill_missing_blobs_from_manifest(
+    db: &sqlx::SqlitePool,
+    app_data_dir: &std::path::Path,
+    key_version: u32,
+    root: &e2ee::AccountRootKey,
+    manifest: &serde_json::Value,
+) -> Result<usize, ApiError> {
+    let _guard = CLOUD_BLOB_FILL_LOCK.lock().await;
+    let missing = crate::sync::attachments::collect_missing_blob_hashes(db, app_data_dir)
+        .await
+        .map_err(|e| ApiError::new(ApiErrorKind::Unknown, "扫描本地缺失附件失败").with_detail(e.to_string()))?;
+    if missing.is_empty() {
+        return Ok(0);
+    }
+    let by_hash = manifest_blob_map(manifest);
+    let mut downloaded = 0usize;
+    for (hash, ext) in missing {
+        let Some((_, objects)) = by_hash.get(&hash) else {
+            continue;
+        };
+        if !crate::file_store::has_blob(app_data_dir, &hash) {
+            download_blob_objects(db, app_data_dir, key_version, root, &hash, &ext, objects).await?;
+            downloaded += 1;
+        }
+    }
+    Ok(downloaded)
+}
+
+/// Download database-referenced blobs from the latest E2EE manifest when the
+/// source device is offline. Returns the number of blobs recovered.
+pub(crate) async fn fill_missing_blobs_from_cloud(
+    db: &sqlx::SqlitePool,
+    app_data_dir: &std::path::Path,
+    root_bytes: &[u8; 32],
+) -> Result<usize, ApiError> {
+    if rotation_in_progress(db).await || local_e2ee_state(db).await != "active" {
+        return Ok(0);
+    }
+    let Some(key_version) = active_key_version(db).await else {
+        return Ok(0);
+    };
+    let missing = crate::sync::attachments::collect_missing_blob_hashes(db, app_data_dir)
+        .await
+        .map_err(|e| ApiError::new(ApiErrorKind::Unknown, "扫描本地缺失附件失败").with_detail(e.to_string()))?;
+    if missing.is_empty() {
+        return Ok(0);
+    }
+    let root = e2ee::AccountRootKey::from_bytes(*root_bytes);
+    let (_, manifest) = fetch_latest_manifest_document(db, &root, key_version).await?;
+    fill_missing_blobs_from_manifest(db, app_data_dir, key_version, &root, &manifest).await
+}
+
+async fn reconcile_manifest_blobs(
+    db: &sqlx::SqlitePool,
+    app_data_dir: &std::path::Path,
+    key_version: u32,
+    root: &e2ee::AccountRootKey,
+    manifest: &mut serde_json::Value,
+    referenced: &[(String, String)],
+) -> Result<bool, ApiError> {
+    let now = now_unix_secs();
+    let mut active = manifest
+        .get("blobs")
+        .and_then(serde_json::Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    let mut retired = manifest
+        .get("retired_blobs")
+        .and_then(serde_json::Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    let mut existing: HashSet<String> = active
+        .iter()
+        .chain(retired.iter())
+        .filter_map(|entry| entry.get("hash").and_then(serde_json::Value::as_str))
+        .map(|s| s.to_string())
+        .collect();
+    let referenced_set: HashSet<String> = referenced.iter().map(|(hash, _)| hash.clone()).collect();
+    let mut changed = false;
+
+    // Upload every referenced local blob that is not yet in the inventory.
+    for (hash, ext) in referenced {
+        if existing.contains(hash) || !is_blob_hash(hash) || !is_safe_blob_ext(ext) {
+            continue;
+        }
+        let path = crate::file_store::blob_path(app_data_dir, hash, ext);
+        let metadata = match std::fs::metadata(&path) {
+            Ok(metadata) if metadata.is_file() => metadata,
+            _ => continue,
+        };
+        let objects = upload_blob_objects(db, key_version, root, app_data_dir, hash, ext, &path).await?;
+        active.push(json!({
+            "hash": hash,
+            "ext": ext,
+            "size": metadata.len(),
+            "objects": objects,
+            "added_at": now,
+        }));
+        existing.insert(hash.clone());
+        changed = true;
+    }
+
+    // Active entries that are no longer referenced (and are old enough that a
+    // newly-uploaded remote blob could not still be in flight) enter the
+    // retired list, where they get the 7-day grace before removal. Legacy
+    // snapshot entries without a timestamp get one first rather than being
+    // retired on the very first catalog revision.
+    let mut kept_active = Vec::new();
+    for mut entry in active {
+        let hash = entry
+            .get("hash")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("")
+            .to_string();
+        if referenced_set.contains(&hash) {
+            kept_active.push(entry);
+            continue;
+        }
+        match entry.get("added_at").and_then(serde_json::Value::as_i64) {
+            Some(added_at) if now.saturating_sub(added_at) >= CLOUD_BLOB_RETENTION_SECS => {
+                entry["retired_at"] = json!(now);
+                retired.push(entry);
+                changed = true;
+            }
+            Some(_) => kept_active.push(entry),
+            None => {
+                entry["added_at"] = json!(now);
+                kept_active.push(entry);
+                changed = true;
+            }
+        }
+    }
+
+    // A blob referenced again becomes active again. Retired entries disappear
+    // after their retention window; the server's manifest/object GC does the
+    // actual byte reclamation.
+    let mut kept_retired = Vec::new();
+    for mut entry in retired {
+        let hash = entry
+            .get("hash")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("")
+            .to_string();
+        if referenced_set.contains(&hash) {
+            entry.as_object_mut().map(|obj| obj.remove("retired_at"));
+            entry["added_at"] = json!(now);
+            kept_active.push(entry);
+            changed = true;
+            continue;
+        }
+        match entry.get("retired_at").and_then(serde_json::Value::as_i64) {
+            Some(retired_at) if now.saturating_sub(retired_at) >= CLOUD_BLOB_RETENTION_SECS => {
+                changed = true;
+            }
+            Some(_) => kept_retired.push(entry),
+            None => {
+                entry["retired_at"] = json!(now);
+                kept_retired.push(entry);
+                changed = true;
+            }
+        }
+    }
+
+    if changed {
+        manifest["blobs"] = serde_json::Value::Array(kept_active);
+        manifest["retired_blobs"] = serde_json::Value::Array(kept_retired);
+        manifest["updated_at"] = json!(crate::core::time::now_iso());
+    }
+    Ok(changed)
+}
+
+async fn clear_upload_markers_for_manifest(
+    db: &sqlx::SqlitePool,
+    key_version: u32,
+    manifest: &serde_json::Value,
+) {
+    for key in ["blobs", "retired_blobs"] {
+        if let Some(entries) = manifest.get(key).and_then(serde_json::Value::as_array) {
+            for entry in entries {
+                if let Some(hash) = entry.get("hash").and_then(serde_json::Value::as_str) {
+                    clear_blob_marker(db, CLOUD_BLOB_UPLOAD_PREFIX, key_version, hash).await;
+                }
+            }
+        }
+    }
+}
+
+async fn sync_e2ee_blob_catalog_once(
+    db: &sqlx::SqlitePool,
+    app_data_dir: &std::path::Path,
+    root_bytes: &[u8; 32],
+) -> Result<(), ApiError> {
+    if rotation_in_progress(db).await
+        || local_e2ee_state(db).await != "active"
+        || !e2ee_snapshot_ready(db).await
+    {
+        return Ok(());
+    }
+    let Some(key_version) = active_key_version(db).await else {
+        return Ok(());
+    };
+    let root = e2ee::AccountRootKey::from_bytes(*root_bytes);
+    for attempt in 0..CLOUD_BLOB_SYNC_MAX_ATTEMPTS {
+        let (base_manifest_id, mut manifest) =
+            fetch_latest_manifest_document(db, &root, key_version).await?;
+        let referenced = crate::sync::attachments::collect_referenced_blob_hashes(db)
+            .await
+            .map_err(|e| {
+                ApiError::new(ApiErrorKind::Unknown, "扫描本地附件引用失败")
+                    .with_detail(e.to_string())
+            })?;
+        let changed =
+            reconcile_manifest_blobs(db, app_data_dir, key_version, &root, &mut manifest, &referenced)
+                .await?;
+        if changed {
+            match publish_manifest_revision(
+                db,
+                &root,
+                key_version,
+                &base_manifest_id,
+                &manifest,
+            )
+            .await
+            {
+                Ok(_) => {
+                    clear_upload_markers_for_manifest(db, key_version, &manifest).await;
+                }
+                Err(e) if e.status == Some(409) && attempt + 1 < CLOUD_BLOB_SYNC_MAX_ATTEMPTS => {
+                    tracing::debug!("e2ee blob catalog CAS conflict; retrying");
+                    continue;
+                }
+                Err(e) => return Err(e),
+            }
+        }
+        clear_upload_markers_for_manifest(db, key_version, &manifest).await;
+        let downloaded = fill_missing_blobs_from_manifest(
+            db,
+            app_data_dir,
+            key_version,
+            &root,
+            &manifest,
+        )
+        .await?;
+        if downloaded > 0 {
+            tracing::info!(count = downloaded, "recovered missing blobs from E2EE cloud catalog");
+        }
+        crate::sync::engine::set_quota_exceeded(false);
+        return Ok(());
+    }
+    Err(crypto_error("E2EE blob catalog update conflict"))
+}
+
+/// File-write hook: start the cloud catalog task immediately when E2EE is
+/// active, instead of waiting for the next auto-sync tick. The task itself is
+/// throttled/serialized, so calling this for every blob is cheap.
+pub(crate) async fn trigger_e2ee_blob_catalog_sync(
+    db: &sqlx::SqlitePool,
+    app_data_dir: &std::path::Path,
+) {
+    if local_e2ee_state(db).await != "active" {
+        return;
+    }
+    if let Some(root) = load_e2ee_sync_key(db).await {
+        spawn_e2ee_blob_catalog_sync(db.clone(), app_data_dir.to_path_buf(), root);
+    }
+}
+
+pub(crate) fn spawn_e2ee_blob_catalog_sync(
+    db: sqlx::SqlitePool,
+    app_data_dir: PathBuf,
+    root_bytes: [u8; 32],
+) {
+    if CLOUD_BLOB_SYNC_RUNNING
+        .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+        .is_err()
+    {
+        return;
+    }
+    let throttle = CLOUD_BLOB_SYNC_LAST.get_or_init(|| std::sync::Mutex::new(None));
+    {
+        let mut last = throttle.lock().unwrap();
+        let now = std::time::Instant::now();
+        if last
+            .map(|instant| now.duration_since(instant) < CLOUD_BLOB_SYNC_INTERVAL)
+            .unwrap_or(false)
+        {
+            CLOUD_BLOB_SYNC_RUNNING.store(false, Ordering::SeqCst);
+            return;
+        }
+        *last = Some(now);
+    }
+    tokio::spawn(async move {
+        if let Err(e) = sync_e2ee_blob_catalog_once(&db, &app_data_dir, &root_bytes).await {
+            tracing::warn!(error = %e.message, detail = ?e.detail, "e2ee cloud blob catalog sync failed");
+        }
+        CLOUD_BLOB_SYNC_RUNNING.store(false, Ordering::SeqCst);
+    });
 }
 
 struct RestoreProgress {
@@ -1866,6 +2566,65 @@ async fn download_restore_chunks(
     Ok((out, object_ids.len()))
 }
 
+/// Decrypt and assemble one snapshot blob directly to disk. Unlike
+/// `download_chunks`, this never holds the whole file in memory; large
+/// attachments are therefore limited only by the account quota.
+async fn restore_blob_to_store(
+    db: &sqlx::SqlitePool,
+    app_data_dir: &std::path::Path,
+    key_version: u32,
+    root: &e2ee::AccountRootKey,
+    hash: &str,
+    ext: &str,
+    object_ids: &[String],
+    cache_dir: Option<&std::path::Path>,
+    progress: &RestoreProgress,
+) -> Result<(), ApiError> {
+    if !is_blob_hash(hash) || !is_safe_blob_ext(ext) {
+        return Err(crypto_error("快照中的附件路径不合法"));
+    }
+    let destination = crate::file_store::blob_path(app_data_dir, hash, ext);
+    if destination.exists() {
+        for _ in object_ids {
+            progress.advance(0, true);
+        }
+        return Ok(());
+    }
+    let temp_dir = app_data_dir.join("e2ee_blob_restore");
+    std::fs::create_dir_all(&temp_dir)
+        .map_err(|e| crypto_error(format!("创建附件恢复临时目录失败: {e}")))?;
+    let temp_path = temp_dir.join(format!("{hash}.{ext}.part"));
+    let mut file = std::fs::File::create(&temp_path)
+        .map_err(|e| crypto_error(format!("创建附件恢复文件失败: {e}")))?;
+    for object_id in object_ids {
+        let (bytes, sealed_bytes, cache_hit) =
+            download_restore_object(db, key_version, root, object_id, cache_dir).await?;
+        file.write_all(&bytes)
+            .map_err(|e| crypto_error(format!("写入附件恢复文件失败: {e}")))?;
+        progress.advance(sealed_bytes, cache_hit);
+    }
+    file.flush()
+        .map_err(|e| crypto_error(format!("刷新附件恢复文件失败: {e}")))?;
+    drop(file);
+    let got = read_file_hash(&temp_path).await?;
+    if got != hash {
+        let _ = std::fs::remove_file(&temp_path);
+        return Err(crypto_error("恢复的 blob 校验失败"));
+    }
+    if let Some(parent) = destination.parent() {
+        std::fs::create_dir_all(parent)
+            .map_err(|e| crypto_error(format!("创建附件目录失败: {e}")))?;
+    }
+    if destination.exists() {
+        let _ = std::fs::remove_file(&temp_path);
+    } else {
+        std::fs::rename(&temp_path, &destination)
+            .map_err(|e| crypto_error(format!("保存附件失败: {e}")))?;
+    }
+    let _ = std::fs::remove_dir(&temp_dir);
+    Ok(())
+}
+
 async fn restore_latest_snapshot_inner(
     state: &AppState,
     sync_state: &crate::commands::sync::SyncState,
@@ -1964,22 +2723,19 @@ async fn restore_latest_snapshot_inner(
 
     let mut blob_count = 0usize;
     for blob in &manifest.blobs {
-        let (bytes, n) = download_restore_chunks(
+        restore_blob_to_store(
             db,
+            &state.app_data_dir,
             key_version,
             &root,
+            &blob.hash,
+            &blob.ext,
             &blob.objects,
             cache_dir.as_deref(),
             &progress,
         )
         .await?;
-        downloads += n;
-        let expected = format!("blobs/{}.{}", blob.hash, blob.ext);
-        let written = crate::file_store::write_blob(&state.app_data_dir, &bytes, &blob.ext)
-            .map_err(|e| crypto_error(e.to_string()))?;
-        if written != expected {
-            return Err(crypto_error("恢复的 blob 校验失败"));
-        }
+        downloads += blob.objects.len();
         blob_count += 1;
     }
     progress.emit("applying");
@@ -2270,6 +3026,7 @@ pub async fn e2ee_commit_recovery_code(
     .await?;
     clear_pending_recovery_code(db).await;
     set_setting(db, E2EE_PENDING_RECOVERY_WRAP_SETTING, "").await?;
+    let _ = set_setting(db, E2EE_RECOVERY_UPDATED_SETTING, &crate::core::time::now_iso()).await;
     Ok(())
 }
 
@@ -2520,6 +3277,35 @@ pub async fn e2ee_enrollment_status(
 mod tests {
     use super::*;
     use crate::core::db::{tests::connect_with_crsqlite, SCHEMA_INIT_SQL};
+
+    #[test]
+    fn manifest_refs_include_active_and_retired_blobs() {
+        let manifest = serde_json::json!({
+            "format": "siku-e2ee-snapshot-v1",
+            "key_version": 1,
+            "database": { "objects": ["aa"] },
+            "blobs": [
+                { "hash": "h1", "ext": "pdf", "objects": ["bb", "bb"] }
+            ],
+            "retired_blobs": [
+                { "hash": "h2", "ext": "png", "objects": ["cc"] }
+            ]
+        });
+        let ids = manifest_object_ids(&manifest).unwrap();
+        assert_eq!(ids, vec!["aa".to_string(), "bb".to_string(), "cc".to_string()]);
+    }
+
+    #[test]
+    fn blob_resume_markers_are_key_version_scoped() {
+        assert_eq!(
+            blob_marker_key(CLOUD_BLOB_UPLOAD_PREFIX, 2, "abc"),
+            "sync.e2ee.blob_upload.2.abc"
+        );
+        assert_ne!(
+            blob_marker_key(CLOUD_BLOB_UPLOAD_PREFIX, 1, "abc"),
+            blob_marker_key(CLOUD_BLOB_UPLOAD_PREFIX, 2, "abc")
+        );
+    }
 
     #[test]
     fn client_retires_legacy_state() {

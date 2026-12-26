@@ -7,6 +7,7 @@ import {
   Loader2,
   LogOut,
   RefreshCw,
+  ShieldCheck,
   Smartphone,
   Trash2,
   User,
@@ -59,8 +60,20 @@ function formatDateTime(iso: string): string {
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
 }
 
+function formatLastSeen(iso?: string | null): string {
+  if (!iso) return '';
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return '';
+  const diff = Date.now() - d.getTime();
+  if (diff < 60_000) return '刚刚';
+  if (diff < 3_600_000) return `${Math.floor(diff / 60_000)} 分钟前`;
+  if (diff < 86_400_000) return `${Math.floor(diff / 3_600_000)} 小时前`;
+  if (diff < 7 * 86_400_000) return `${Math.floor(diff / 86_400_000)} 天前`;
+  return formatDateTime(iso);
+}
+
 const ORDER_STATUS_VIEW: Record<StorageOrder['status'], { label: string; cls: string }> = {
-  pending: { label: '审核中', cls: 'bg-amber-500/15 text-amber-400' },
+  pending: { label: '待支付', cls: 'bg-amber-500/15 text-amber-400' },
   paid: { label: '已开通', cls: 'bg-emerald-500/15 text-emerald-400' },
   rejected: { label: '已拒绝', cls: 'bg-red-500/15 text-red-400' },
   cancelled: { label: '已取消', cls: 'bg-surface-hover text-text-secondary/50' },
@@ -115,6 +128,7 @@ export function AccountSettings({ onLoggedIn }: Props) {
    *  clears them (a transient 5s-poll failure must not stay red forever). */
   const [devicesError, setDevicesError] = useState<ApiErrorInfo | null>(null);
   const [storageError, setStorageError] = useState<ApiErrorInfo | null>(null);
+  const [section, setSection] = useState<'account' | 'e2ee' | 'storage'>('account');
 
   // 云端存储（配额 / 套餐 / 扩容订单）
   const [storage, setStorage] = useState<StorageStatus | null>(null);
@@ -148,6 +162,15 @@ export function AccountSettings({ onLoggedIn }: Props) {
   useEffect(() => {
     localStorage.setItem(SERVER_URL_KEY, serverUrl);
   }, [serverUrl]);
+
+  useEffect(() => {
+    if (!auth) {
+      setSection('account');
+    } else if (auth.e2ee_state !== 'active') {
+      // New or incomplete E2EE setup is the blocking task; show it first.
+      setSection('e2ee');
+    }
+  }, [auth]);
 
   useEffect(() => {
     authStatus()
@@ -535,10 +558,13 @@ export function AccountSettings({ onLoggedIn }: Props) {
     .sort((a, b) => b.created_at.localeCompare(a.created_at));
 
   const selectedPlan = plans.find((p) => p.id === selectedPlanId) ?? null;
+  // Trust the per-device E2EE wrap flag when present, even if the login-time
+  // auth snapshot predates activation in this window.
+  const showE2eeBadges =
+    auth?.e2ee_state === 'active' || devices.some((device) => device.e2ee_has_wrap === true);
 
-  return (
-    <div className="space-y-3">
-      {/* 服务器配置 */}
+  const serverConfig = (
+    <>
       <div className="text-sm font-medium text-text-primary">服务器</div>
       <div className="space-y-2">
         <input
@@ -553,111 +579,115 @@ export function AccountSettings({ onLoggedIn }: Props) {
             示例：
             <code className="text-text-secondary">wss://relay.seekpath.com.cn</code>（官方）、
             <code className="text-text-secondary">https://relay.seekpath.com.cn</code>（官方）
-          </div> 
+          </div>
         </div>
       </div>
+    </>
+  );
 
+  const tabs = [
+    { key: 'account' as const, label: '账号与登录', icon: <User size={12} /> },
+    { key: 'e2ee' as const, label: '端到端加密', icon: <ShieldCheck size={12} /> },
+    { key: 'storage' as const, label: '存储与套餐', icon: <Cloud size={12} /> },
+  ];
+
+  return (
+    <div className="space-y-3">
       {!auth ? (
-        <div className="space-y-3">
-          <div className="text-sm font-medium text-text-primary pt-1">账号登录</div>
-          <input
-            type="email"
-            value={email}
-            onChange={(e) => setEmail(e.target.value)}
-            placeholder="邮箱"
-            className="w-full px-3 py-2 bg-surface border border-surface-hover rounded-lg text-sm text-text-primary outline-none focus:border-primary"
-          />
-          {passwordMode ? (
+        <>
+          {serverConfig}
+          <div className="space-y-3">
+            <div className="text-sm font-medium text-text-primary pt-1">账号登录</div>
             <input
-              type="password"
-              value={password}
-              onChange={(e) => setPassword(e.target.value)}
-              placeholder="密码"
+              type="email"
+              value={email}
+              onChange={(e) => setEmail(e.target.value)}
+              placeholder="邮箱"
               className="w-full px-3 py-2 bg-surface border border-surface-hover rounded-lg text-sm text-text-primary outline-none focus:border-primary"
             />
-          ) : (
-            <div className="flex gap-2">
+            {passwordMode ? (
               <input
-                type="text"
-                value={code}
-                onChange={(e) => setCode(e.target.value)}
-                placeholder="邮箱验证码"
-                maxLength={8}
-                className="flex-1 min-w-0 px-3 py-2 bg-surface border border-surface-hover rounded-lg text-sm text-text-primary outline-none focus:border-primary"
+                type="password"
+                value={password}
+                onChange={(e) => setPassword(e.target.value)}
+                placeholder="密码"
+                className="w-full px-3 py-2 bg-surface border border-surface-hover rounded-lg text-sm text-text-primary outline-none focus:border-primary"
               />
-              <button
-                onClick={handleSendCode}
-                disabled={codeSending || codeCountdown > 0 || !email.trim() || !serverUrl.trim()}
-                className="shrink-0 px-3 py-2 bg-surface border border-surface-hover text-text-primary text-sm rounded-lg hover:bg-surface-hover disabled:opacity-50 transition-colors"
-              >
-                {codeSending ? '发送中…' : codeCountdown > 0 ? `${codeCountdown}s 后重发` : '发送验证码'}
-              </button>
-            </div>
-          )}
-          <button
-            onClick={() => doLogin(false)}
-            disabled={busy || !email.trim() || !serverUrl.trim() || (passwordMode ? !password : !code.trim())}
-            className="flex items-center gap-2 px-4 py-2 bg-primary text-white text-sm rounded-lg hover:opacity-90 disabled:opacity-50 transition-opacity"
-          >
-            {busy ? <Loader2 size={14} className="animate-spin" /> : <User size={14} />}
-            登录 / 注册
-          </button>
-          <div className="text-[11px] text-text-secondary/60">
-            {passwordMode
-              ? '该服务器未启用邮箱验证码；未注册的邮箱将自动创建账号'
-              : '未注册的邮箱验证后将自动创建账号；验证码 10 分钟内有效'}
-          </div>
-          {deviceConflict && (
-            <div className="px-3 py-2 bg-amber-500/10 border border-amber-500/30 rounded-lg space-y-2">
-              <div className="text-xs text-amber-300">
-                本机当前绑定在 {deviceConflict} 名下，转移后将从该账号的设备列表移除。是否转移到当前账号？
-              </div>
+            ) : (
               <div className="flex gap-2">
+                <input
+                  type="text"
+                  value={code}
+                  onChange={(e) => setCode(e.target.value)}
+                  placeholder="邮箱验证码"
+                  maxLength={8}
+                  className="flex-1 min-w-0 px-3 py-2 bg-surface border border-surface-hover rounded-lg text-sm text-text-primary outline-none focus:border-primary"
+                />
                 <button
-                  onClick={() => doLogin(true)}
-                  disabled={busy}
-                  className="px-3 py-1.5 bg-amber-500/80 text-white text-xs rounded-lg hover:bg-amber-500 disabled:opacity-50 transition-colors"
+                  onClick={handleSendCode}
+                  disabled={codeSending || codeCountdown > 0 || !email.trim() || !serverUrl.trim()}
+                  className="shrink-0 px-3 py-2 bg-surface border border-surface-hover text-text-primary text-sm rounded-lg hover:bg-surface-hover disabled:opacity-50 transition-colors"
                 >
-                  {busy ? '转移中…' : '转移并登录'}
-                </button>
-                <button
-                  onClick={() => setDeviceConflict('')}
-                  disabled={busy}
-                  className="px-3 py-1.5 bg-surface border border-surface-hover text-text-secondary text-xs rounded-lg hover:bg-surface-hover disabled:opacity-50 transition-colors"
-                >
-                  取消
+                  {codeSending ? '发送中…' : codeCountdown > 0 ? `${codeCountdown}s 后重发` : '发送验证码'}
                 </button>
               </div>
-            </div>
-          )}
-          {authError && <div className="text-xs text-red-400">{authError}</div>}
-        </div>
-      ) : (
-        <div className="space-y-3">
-          <div className="flex items-center justify-between">
-            <div className="text-sm font-medium text-text-primary">账号</div>
+            )}
             <button
-              onClick={handleLogout}
-              disabled={loggingOut}
-              className="flex items-center gap-1 text-xs text-text-secondary hover:text-red-400 transition-colors disabled:opacity-50"
+              onClick={() => doLogin(false)}
+              disabled={busy || !email.trim() || !serverUrl.trim() || (passwordMode ? !password : !code.trim())}
+              className="flex items-center gap-2 px-4 py-2 bg-primary text-white text-sm rounded-lg hover:opacity-90 disabled:opacity-50 transition-opacity"
             >
-              {loggingOut ? (
-                <Loader2 size={12} className="animate-spin" />
-              ) : (
-                <LogOut size={12} />
-              )}
-              {loggingOut ? '正在退出…' : '退出登录'}
+              {busy ? <Loader2 size={14} className="animate-spin" /> : <User size={14} />}
+              登录 / 注册
             </button>
+            <div className="text-[11px] text-text-secondary/60">
+              {passwordMode
+                ? '该服务器未启用邮箱验证码；未注册的邮箱将自动创建账号'
+                : '未注册的邮箱验证后将自动创建账号；验证码 10 分钟内有效'}
+            </div>
+            {deviceConflict && (
+              <div className="px-3 py-2 bg-amber-500/10 border border-amber-500/30 rounded-lg space-y-2">
+                <div className="text-xs text-amber-300">
+                  本机当前绑定在 {deviceConflict} 名下，转移后将从该账号的设备列表移除。是否转移到当前账号？
+                </div>
+                <div className="flex gap-2">
+                  <button
+                    onClick={() => doLogin(true)}
+                    disabled={busy}
+                    className="px-3 py-1.5 bg-amber-500/80 text-white text-xs rounded-lg hover:bg-amber-500 disabled:opacity-50 transition-colors"
+                  >
+                    {busy ? '转移中…' : '转移并登录'}
+                  </button>
+                  <button
+                    onClick={() => setDeviceConflict('')}
+                    disabled={busy}
+                    className="px-3 py-1.5 bg-surface border border-surface-hover text-text-secondary text-xs rounded-lg hover:bg-surface-hover disabled:opacity-50 transition-colors"
+                  >
+                    取消
+                  </button>
+                </div>
+              </div>
+            )}
+            {authError && <div className="text-xs text-red-400">{authError}</div>}
           </div>
-          <div className="px-3 py-2 bg-surface border border-surface-hover rounded-lg text-xs text-text-secondary">
-            <div className="flex items-center gap-2">
-              <User size={12} className="text-primary" />
-              <span className="text-text-primary">{auth.email}</span>
-            </div>
-            <div className="flex items-center gap-2 mt-1">
-              <Smartphone size={12} className="text-primary" />
-              <span className="font-mono break-all">{auth.device_id}</span>
-            </div>
+        </>
+      ) : (
+        <>
+          <div className="flex gap-1 p-1 bg-surface border border-surface-hover rounded-xl">
+            {tabs.map((tab) => (
+              <button
+                key={tab.key}
+                onClick={() => setSection(tab.key)}
+                className={`flex-1 flex items-center justify-center gap-1.5 py-1.5 text-xs rounded-lg transition-colors ${
+                  section === tab.key
+                    ? 'bg-primary/15 text-primary font-medium'
+                    : 'text-text-secondary hover:bg-surface-hover'
+                }`}
+              >
+                {tab.icon}
+                {tab.label}
+              </button>
+            ))}
           </div>
 
           {actionError && (
@@ -668,186 +698,266 @@ export function AccountSettings({ onLoggedIn }: Props) {
             />
           )}
 
-          <E2eeSettings auth={auth} />
-
-          <div className="text-xs font-medium text-text-secondary">设备列表</div>
-          {devicesError && (
-            <ErrorNotice
-              error={devicesError}
-              title="无法获取设备列表"
-              hint={devices.length > 0 ? '下面显示的是上次成功获取的列表' : undefined}
-              onRetry={() => void refreshDevices()}
-            />
-          )}
-          <div className="space-y-2">
-            {devices.map((d) => {
-              const isSelf = d.device_id === auth.device_id;
-              return (
-                <div
-                  key={d.device_id}
-                  className="flex items-center justify-between px-3 py-2 bg-surface border border-surface-hover rounded-lg"
+          {section === 'account' && (
+            <div className="space-y-3">
+              {serverConfig}
+              <div className="flex items-center justify-between">
+                <div className="text-sm font-medium text-text-primary">账号</div>
+                <button
+                  onClick={handleLogout}
+                  disabled={loggingOut}
+                  className="flex items-center gap-1 text-xs text-text-secondary hover:text-red-400 transition-colors disabled:opacity-50"
                 >
-                  <div className="min-w-0">
-                    <div className="flex items-center gap-1.5">
-                      <span className="text-sm text-text-primary truncate">{d.name || '未命名设备'}</span>
-                      {isSelf && (
-                        <span className="text-[10px] px-1.5 py-0.5 rounded bg-primary/20 text-primary shrink-0">本机</span>
-                      )}
-                      <span
-                        className={`text-[10px] px-1.5 py-0.5 rounded shrink-0 ${
-                          d.online
-                            ? 'bg-emerald-500/15 text-emerald-400'
-                            : 'bg-surface-hover text-text-secondary/50'
-                        }`}
-                      >
-                        {d.online ? '在线' : '离线'}
-                      </span>
-                    </div>
-                    <div className="text-[10px] text-text-secondary/60 font-mono truncate">{d.device_id}</div>
-                  </div>
-                  <div className="flex items-center gap-2 shrink-0">
-                    <button
-                      onClick={() => handleRename(d.device_id, d.name)}
-                      disabled={busy}
-                      title="重命名设备"
-                      className="flex items-center gap-1 text-[10px] text-text-secondary hover:text-primary disabled:opacity-30 transition-colors"
-                    >
-                      <RefreshCw size={11} /> 改名
-                    </button>
-                    {!isSelf && (
-                      <button
-                        onClick={() => handleRemove(d.device_id)}
-                        disabled={busy}
-                        title="移除该设备，其登录立即失效"
-                        className="flex items-center gap-1 text-[10px] text-text-secondary hover:text-red-400 disabled:opacity-30 transition-colors"
-                      >
-                        <Trash2 size={11} /> 移除
-                      </button>
-                    )}
-                  </div>
-                </div>
-              );
-            })}
-            {devices.length === 0 && !loadingDevices && !devicesError && (
-              <div className="text-xs text-text-secondary/60">暂无设备，登录后将自动注册</div>
-            )}
-            {loadingDevices && (
-              <div className="flex items-center gap-2 text-xs text-text-secondary/60">
-                <Loader2 size={12} className="animate-spin" /> 加载中…
+                  {loggingOut ? (
+                    <Loader2 size={12} className="animate-spin" />
+                  ) : (
+                    <LogOut size={12} />
+                  )}
+                  {loggingOut ? '正在退出…' : '退出登录'}
+                </button>
               </div>
-            )}
-          </div>
+              <div className="px-3 py-2 bg-surface border border-surface-hover rounded-lg text-xs text-text-secondary">
+                <div className="flex items-center gap-2">
+                  <User size={12} className="text-primary" />
+                  <span className="text-text-primary">{auth.email}</span>
+                </div>
+                <div className="flex items-center gap-2 mt-1">
+                  <Smartphone size={12} className="text-primary" />
+                  <span className="font-mono break-all">{auth.device_id}</span>
+                </div>
+              </div>
+            </div>
+          )}
 
-          {/* 云端存储 */}
-          <div className="flex items-center justify-between pt-1">
-            <div className="text-xs font-medium text-text-secondary">云端存储</div>
-            <div className="flex items-center gap-2">
-              <button
-                onClick={() => refreshStorage()}
-                disabled={loadingStorage}
-                title="刷新用量与订单"
-                className="flex items-center gap-1 text-[10px] text-text-secondary hover:text-primary disabled:opacity-30 transition-colors"
-              >
-                {loadingStorage ? <Loader2 size={11} className="animate-spin" /> : <RefreshCw size={11} />} 刷新
-              </button>
-              <button
-                onClick={openPlanModal}
-                className="flex items-center gap-1 text-[10px] text-text-secondary hover:text-primary transition-colors"
-              >
-                <Zap size={11} /> 扩容
-              </button>
-            </div>
-          </div>
-          {storageError && (
-            <ErrorNotice
-              error={storageError}
-              title="云端存储信息刷新失败"
-              hint={storage ? '下面的用量可能不是最新数据' : undefined}
-              onRetry={() => void refreshStorage()}
-            />
-          )}
-          {storage ? (
-            <div className="px-3 py-2 bg-surface border border-surface-hover rounded-lg space-y-1.5">
-              <div className="flex items-center justify-between text-xs">
-                <span className="flex items-center gap-1.5 text-text-primary">
-                  <Cloud size={12} className="text-primary" />
-                  已用 {formatBytes(storage.used_bytes)} / {formatBytes(storage.quota_bytes)}
-                </span>
-                <span className={storagePctCls}>{storagePct}%</span>
+          {section === 'e2ee' && (
+            <div className="space-y-3">
+              <E2eeSettings auth={auth} />
+
+              <div className="flex items-center justify-between pt-1">
+                <div className="text-xs font-medium text-text-secondary">授权设备</div>
+                <button
+                  onClick={() => void refreshDevices()}
+                  disabled={loadingDevices}
+                  title="刷新设备列表"
+                  className="flex items-center gap-1 text-[10px] text-text-secondary hover:text-primary disabled:opacity-30 transition-colors"
+                >
+                  {loadingDevices ? (
+                    <Loader2 size={11} className="animate-spin" />
+                  ) : (
+                    <RefreshCw size={11} />
+                  )}
+                  刷新
+                </button>
               </div>
-              <div className="h-1.5 rounded-full bg-surface-hover overflow-hidden">
-                <div className={`h-full rounded-full ${storageBarCls}`} style={{ width: `${storagePct}%` }} />
+              <div className="text-[11px] leading-relaxed text-text-secondary/60">
+                E2EE 已授权的设备可以解密云端加密数据；仅账号登录的设备不能解密。
               </div>
-              <div className="text-[11px] text-text-secondary/60">
-                当前套餐：{planNameOf(storage.plan_id)}
-                {storage.expires_at
-                  ? ` · ${formatDateTime(storage.expires_at)} 到期`
-                  : storage.plan_id && storage.plan_id !== 'free'
-                    ? ' · 永久'
-                    : ''}
-              </div>
-            </div>
-          ) : (
-            loadingStorage && (
-              <div className="flex items-center gap-2 text-xs text-text-secondary/60">
-                <Loader2 size={12} className="animate-spin" /> 加载中…
-              </div>
-            )
-          )}
-          {pendingOrders.map((o) => (
-            <div
-              key={o.id}
-              className="flex items-center justify-between gap-2 px-3 py-2 bg-amber-500/10 border border-amber-500/40 rounded-lg"
-            >
-              <div className="min-w-0">
-                <div className="text-xs text-text-primary font-medium">
-                  {planNameOf(o.plan_id)} · ¥{o.amount_cny}
-                </div>
-                <div className="text-[10px] text-text-secondary/60">
-                  <span className="font-mono">{o.id.slice(0, 8)}…</span> · {formatDateTime(o.created_at)}
-                </div>
-              </div>
-              <button
-                onClick={() => setPaymentOrder(o)}
-                className="shrink-0 px-2.5 py-1 text-[11px] rounded-md bg-amber-500/20 text-amber-300 hover:bg-amber-500/30 transition-colors"
-              >
-                查看付款方式
-              </button>
-            </div>
-          ))}
-          {historyOrders.length > 0 && (
-            <div className="space-y-1.5">
-              <button
-                onClick={() => setHistoryOpen((v) => !v)}
-                className="flex items-center gap-1 text-[11px] text-text-secondary hover:text-text-primary transition-colors"
-              >
-                {historyOpen ? <ChevronDown size={12} /> : <ChevronRight size={12} />}
-                历史订单（{historyOrders.length}）
-              </button>
-              {historyOpen &&
-                historyOrders.map((o) => {
-                  const view = ORDER_STATUS_VIEW[o.status] ?? ORDER_STATUS_VIEW.cancelled;
+              {devicesError && (
+                <ErrorNotice
+                  error={devicesError}
+                  title="无法获取设备列表"
+                  hint={devices.length > 0 ? '下面显示的是上次成功获取的列表' : undefined}
+                  onRetry={() => void refreshDevices()}
+                />
+              )}
+              <div className="space-y-2">
+                {devices.map((d) => {
+                  const isSelf = d.device_id === auth.device_id;
+                  const e2eeBadge =
+                    showE2eeBadges && typeof d.e2ee_has_wrap === 'boolean'
+                      ? d.e2ee_revoked
+                        ? { label: 'E2EE 已撤销', cls: 'bg-red-500/10 text-red-400' }
+                        : d.e2ee_has_wrap
+                          ? { label: 'E2EE 已授权', cls: 'bg-primary/15 text-primary' }
+                          : { label: '仅账号登录', cls: 'bg-surface-hover text-text-secondary/70' }
+                      : null;
+                  const lastSeen = !d.online ? formatLastSeen(d.last_seen_at) : '';
                   return (
                     <div
-                      key={o.id}
-                      className="flex items-center justify-between px-3 py-1.5 bg-surface/60 border border-surface-hover rounded-lg"
+                      key={d.device_id}
+                      className="flex items-center justify-between px-3 py-2 bg-surface border border-surface-hover rounded-lg"
                     >
                       <div className="min-w-0">
-                        <div className="text-xs text-text-primary">
-                          {planNameOf(o.plan_id)} · ¥{o.amount_cny}
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="text-sm text-text-primary truncate">{d.name || '未命名设备'}</span>
+                          {isSelf && (
+                            <span className="text-[10px] px-1.5 py-0.5 rounded bg-primary/20 text-primary shrink-0">本机</span>
+                          )}
+                          <span
+                            className={`text-[10px] px-1.5 py-0.5 rounded shrink-0 ${
+                              d.online
+                                ? 'bg-emerald-500/15 text-emerald-400'
+                                : 'bg-surface-hover text-text-secondary/50'
+                            }`}
+                          >
+                            {d.online ? '在线' : '离线'}
+                          </span>
+                          {e2eeBadge && (
+                            <span
+                              className={`text-[10px] px-1.5 py-0.5 rounded shrink-0 ${e2eeBadge.cls}`}
+                            >
+                              {e2eeBadge.label}
+                            </span>
+                          )}
                         </div>
-                        <div className="text-[10px] text-text-secondary/60">
-                          <span className="font-mono">{o.id.slice(0, 8)}…</span> · {formatDateTime(o.created_at)}
+                        <div className="mt-0.5 flex items-center gap-1.5 text-[10px] text-text-secondary/60">
+                          <span className="font-mono truncate">{d.device_id}</span>
+                          {lastSeen && <span className="shrink-0">· 最近在线 {lastSeen}</span>}
                         </div>
                       </div>
-                      <span className={`text-[10px] px-1.5 py-0.5 rounded shrink-0 ${view.cls}`}>{view.label}</span>
+                      <div className="flex items-center gap-2 shrink-0">
+                        <button
+                          onClick={() => handleRename(d.device_id, d.name)}
+                          disabled={busy}
+                          title="重命名设备"
+                          className="flex items-center gap-1 text-[10px] text-text-secondary hover:text-primary disabled:opacity-30 transition-colors"
+                        >
+                          <RefreshCw size={11} /> 改名
+                        </button>
+                        {!isSelf && (
+                          <button
+                            onClick={() => handleRemove(d.device_id)}
+                            disabled={busy}
+                            title="移除该设备，其登录立即失效"
+                            className="flex items-center gap-1 text-[10px] text-text-secondary hover:text-red-400 disabled:opacity-30 transition-colors"
+                          >
+                            <Trash2 size={11} /> 移除
+                          </button>
+                        )}
+                      </div>
                     </div>
                   );
                 })}
+                {devices.length === 0 && !loadingDevices && !devicesError && (
+                  <div className="text-xs text-text-secondary/60">暂无设备，登录后将自动注册</div>
+                )}
+                {loadingDevices && (
+                  <div className="flex items-center gap-2 text-xs text-text-secondary/60">
+                    <Loader2 size={12} className="animate-spin" /> 加载中…
+                  </div>
+                )}
+              </div>
             </div>
           )}
-          {notice && <div className="text-xs text-emerald-400">{notice}</div>}
-        </div>
+
+          {section === 'storage' && (
+            <div className="space-y-3">
+              <div className="flex items-center justify-between pt-1">
+                <div className="text-xs font-medium text-text-secondary">云端存储</div>
+                <div className="flex items-center gap-2">
+                  <button
+                    onClick={() => refreshStorage()}
+                    disabled={loadingStorage}
+                    title="刷新用量与订单"
+                    className="flex items-center gap-1 text-[10px] text-text-secondary hover:text-primary disabled:opacity-30 transition-colors"
+                  >
+                    {loadingStorage ? <Loader2 size={11} className="animate-spin" /> : <RefreshCw size={11} />} 刷新
+                  </button>
+                  <button
+                    onClick={openPlanModal}
+                    className="flex items-center gap-1 text-[10px] text-text-secondary hover:text-primary transition-colors"
+                  >
+                    <Zap size={11} /> 扩容
+                  </button>
+                </div>
+              </div>
+              {storageError && (
+                <ErrorNotice
+                  error={storageError}
+                  title="云端存储信息刷新失败"
+                  hint={storage ? '下面的用量可能不是最新数据' : undefined}
+                  onRetry={() => void refreshStorage()}
+                />
+              )}
+              {storage ? (
+                <div className="px-3 py-2 bg-surface border border-surface-hover rounded-lg space-y-1.5">
+                  <div className="flex items-center justify-between text-xs">
+                    <span className="flex items-center gap-1.5 text-text-primary">
+                      <Cloud size={12} className="text-primary" />
+                      已用 {formatBytes(storage.used_bytes)} / {formatBytes(storage.quota_bytes)}
+                    </span>
+                    <span className={storagePctCls}>{storagePct}%</span>
+                  </div>
+                  <div className="h-1.5 rounded-full bg-surface-hover overflow-hidden">
+                    <div className={`h-full rounded-full ${storageBarCls}`} style={{ width: `${storagePct}%` }} />
+                  </div>
+                  <div className="text-[11px] text-text-secondary/60">
+                    当前套餐：{planNameOf(storage.plan_id)}
+                    {storage.expires_at
+                      ? ` · ${formatDateTime(storage.expires_at)} 到期`
+                      : storage.plan_id && storage.plan_id !== 'free'
+                        ? ' · 永久'
+                        : ''}
+                  </div>
+                </div>
+              ) : (
+                loadingStorage && (
+                  <div className="flex items-center gap-2 text-xs text-text-secondary/60">
+                    <Loader2 size={12} className="animate-spin" /> 加载中…
+                  </div>
+                )
+              )}
+              {pendingOrders.map((o) => (
+                <div
+                  key={o.id}
+                  className="flex items-start justify-between gap-2 px-3 py-2 bg-amber-500/10 border border-amber-500/40 rounded-lg"
+                >
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-1.5">
+                      <span className="text-xs text-text-primary font-medium">
+                        {planNameOf(o.plan_id)} · ¥{o.amount_cny}
+                      </span>
+                      <span className="text-[10px] px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-300">
+                        待支付
+                      </span>
+                    </div>
+                    <div className="text-[10px] text-text-secondary/60">
+                      {formatDateTime(o.created_at)}
+                    </div>
+                  </div>
+                  <button
+                    onClick={() => setPaymentOrder(o)}
+                    className="shrink-0 px-2.5 py-1 text-[11px] rounded-md bg-amber-500/20 text-amber-300 hover:bg-amber-500/30 transition-colors"
+                  >
+                    查看付款方式
+                  </button>
+                </div>
+              ))}
+              {historyOrders.length > 0 && (
+                <div className="space-y-1.5">
+                  <button
+                    onClick={() => setHistoryOpen((v) => !v)}
+                    className="flex items-center gap-1 text-[11px] text-text-secondary hover:text-text-primary transition-colors"
+                  >
+                    {historyOpen ? <ChevronDown size={12} /> : <ChevronRight size={12} />}
+                    历史订单（{historyOrders.length}）
+                  </button>
+                  {historyOpen &&
+                    historyOrders.map((o) => {
+                      const view = ORDER_STATUS_VIEW[o.status] ?? ORDER_STATUS_VIEW.cancelled;
+                      return (
+                        <div
+                          key={o.id}
+                          className="flex items-center justify-between px-3 py-1.5 bg-surface/60 border border-surface-hover rounded-lg"
+                        >
+                          <div className="min-w-0">
+                            <div className="text-xs text-text-primary">
+                              {planNameOf(o.plan_id)} · ¥{o.amount_cny}
+                            </div>
+                            <div className="text-[10px] text-text-secondary/60">
+                              {formatDateTime(o.created_at)}
+                            </div>
+                          </div>
+                          <span className={`text-[10px] px-1.5 py-0.5 rounded shrink-0 ${view.cls}`}>{view.label}</span>
+                        </div>
+                      );
+                    })}
+                </div>
+              )}
+              {notice && <div className="text-xs text-emerald-400">{notice}</div>}
+            </div>
+          )}
+        </>
       )}
 
       {/* 扩容套餐选择弹窗 */}

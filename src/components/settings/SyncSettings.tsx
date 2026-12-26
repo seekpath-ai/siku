@@ -468,8 +468,6 @@ export function SyncSettings() {
       {/* ═══════════ 公网同步 ═══════════ */}
       {tab === 'cloud' && (
         <div className="space-y-6">
-          <AccountSettings onLoggedIn={() => {}} />
-
           {/* 同步状态（云端五态：存储已满 / 失败 / 已同步 / 同步中 / 未连接） */}
           <div className="space-y-3">
             <div className="text-sm font-medium text-text-primary">同步状态</div>
@@ -528,11 +526,9 @@ export function SyncSettings() {
               </div>
             )}
 
-            {/* 大文件同步策略说明：解释「为什么有的文件没同步」 */}
-            <p className="text-xs text-text-secondary/60 leading-relaxed">
-              50MB 以上的文件不主动推送，将在对端需要时经中继分片拉取；200MB 以上的文件仅在两台设备同时在线（P2P 直连）时同步。
-            </p>
           </div>
+
+          <AccountSettings onLoggedIn={() => {}} />
         </div>
       )}
 

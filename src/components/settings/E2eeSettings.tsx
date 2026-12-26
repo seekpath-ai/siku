@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useState } from 'react';
 import {
   CheckCircle2,
+  ChevronDown,
+  ChevronUp,
   Copy,
   Download,
   KeyRound,
@@ -47,6 +49,13 @@ function formatBytes(bytes: number): string {
   return `${bytes} B`;
 }
 
+function formatLocalDateTime(iso: string): string {
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return iso;
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}
+
 function recoveryFileName() {
   const now = new Date();
   const stamp = `${now.getFullYear()}${String(now.getMonth() + 1).padStart(2, '0')}${String(now.getDate()).padStart(2, '0')}`;
@@ -79,6 +88,7 @@ export function E2eeSettings({ auth }: Props) {
   const [enrollment, setEnrollment] = useState<E2eeEnrollmentBeginResult | null>(null);
   const [enrollmentState, setEnrollmentState] = useState('');
   const [copied, setCopied] = useState(false);
+  const [advancedOpen, setAdvancedOpen] = useState(false);
   const restoreProgress = useE2eeRestoreStore((state) => state.progress);
   const restoreRunning = useE2eeRestoreStore((state) => state.running);
 
@@ -239,7 +249,7 @@ export function E2eeSettings({ auth }: Props) {
     });
 
   const handlePrepareRecovery = () =>
-    run('生成新的恢复码', async () => {
+    run('生成恢复码', async () => {
       const result = await e2eePrepareRecoveryCode();
       setRecoveryCode(result.recovery_code);
       setRecoveryConfirmed(false);
@@ -516,40 +526,69 @@ export function E2eeSettings({ auth }: Props) {
             <div className="space-y-0.5">
               <div className="text-xs text-text-primary font-medium">端到端加密已启用</div>
               <div className="text-[11px] text-text-secondary/70">
-                本机已获得 Root Key，云端数据已下载。密钥版本 {status.key_version ?? '?'}。
+                本机已获得 Root Key，云端数据已下载。
+              </div>
+              <div className="text-[11px] text-text-secondary/70">
+                {status.pending_recovery_code
+                  ? '新的恢复码待确认保存'
+                  : status.recovery_updated_at
+                    ? `恢复码已设置 · 更新于 ${formatLocalDateTime(status.recovery_updated_at)}`
+                    : '恢复码已设置'}
               </div>
               {!status.rotation_pending && (
-                <div className="mt-1 flex flex-wrap gap-2">
-                  <button
-                    onClick={() => {
-                      if (status.pending_recovery_code && recoveryCode) {
-                        setRecoveryMode('regenerate');
-                        setRecoveryOpen(true);
-                      } else {
-                        void handlePrepareRecovery();
-                      }
-                    }}
-                    disabled={Boolean(busy)}
-                    className="flex items-center gap-1.5 px-2.5 py-1 bg-surface border border-surface-hover text-text-primary text-[10px] rounded-lg hover:bg-surface-hover disabled:opacity-50"
-                  >
-                    {busy ? <Loader2 size={11} className="animate-spin" /> : <KeyRound size={11} />}
-                    {status.pending_recovery_code ? '保存新恢复码' : '重新生成恢复码'}
-                  </button>
-                  <button
-                    onClick={() => handleBeginRotation('current_device_only')}
-                    disabled={Boolean(busy)}
-                    className="flex items-center gap-1.5 px-2.5 py-1 bg-surface border border-amber-500/30 text-amber-300 text-[10px] rounded-lg hover:bg-amber-500/10 disabled:opacity-50"
-                  >
-                    <ShieldCheck size={11} /> 轮换（仅当前设备）
-                  </button>
-                  <button
-                    onClick={() => handleBeginRotation('all_devices')}
-                    disabled={Boolean(busy)}
-                    className="flex items-center gap-1.5 px-2.5 py-1 bg-surface border border-amber-500/30 text-amber-300 text-[10px] rounded-lg hover:bg-amber-500/10 disabled:opacity-50"
-                  >
-                    <ShieldCheck size={11} /> 轮换（全部设备）
-                  </button>
-                </div>
+                <>
+                  <div className="mt-2 flex flex-wrap items-center gap-2">
+                    <button
+                      onClick={() => {
+                        if (status.pending_recovery_code && recoveryCode) {
+                          setRecoveryMode('regenerate');
+                          setRecoveryOpen(true);
+                        } else {
+                          void handlePrepareRecovery();
+                        }
+                      }}
+                      disabled={Boolean(busy)}
+                      className="flex items-center gap-1.5 px-2.5 py-1 bg-surface border border-surface-hover text-text-primary text-[10px] rounded-lg hover:bg-surface-hover disabled:opacity-50"
+                    >
+                      {busy ? <Loader2 size={11} className="animate-spin" /> : <KeyRound size={11} />}
+                      {status.pending_recovery_code ? '保存新恢复码' : '更新恢复码'}
+                    </button>
+                    <button
+                      onClick={() => setAdvancedOpen((open) => !open)}
+                      className="flex items-center gap-1 text-[10px] text-text-secondary hover:text-text-primary transition-colors"
+                    >
+                      高级操作
+                      {advancedOpen ? <ChevronUp size={11} /> : <ChevronDown size={11} />}
+                    </button>
+                  </div>
+                  {advancedOpen && (
+                    <div className="mt-2 rounded-lg border border-surface-hover bg-surface/60 px-2.5 py-2 space-y-2">
+                      <div className="text-[10px] text-text-secondary/60">
+                        当前密钥版本 {status.key_version ?? '?'}
+                      </div>
+                      <button
+                        onClick={() => handleBeginRotation('current_device_only')}
+                        disabled={Boolean(busy)}
+                        className="flex items-center gap-1.5 px-2.5 py-1 bg-surface border border-amber-500/30 text-amber-300 text-[10px] rounded-lg hover:bg-amber-500/10 disabled:opacity-50"
+                      >
+                        <ShieldCheck size={11} /> 轮换（仅当前设备）
+                      </button>
+                      <div className="text-[10px] leading-relaxed text-text-secondary/60">
+                        只保留本机，其他设备将被撤销；这些设备需要重新批准或使用新恢复码恢复。
+                      </div>
+                      <button
+                        onClick={() => handleBeginRotation('all_devices')}
+                        disabled={Boolean(busy)}
+                        className="flex items-center gap-1.5 px-2.5 py-1 bg-surface border border-amber-500/30 text-amber-300 text-[10px] rounded-lg hover:bg-amber-500/10 disabled:opacity-50"
+                      >
+                        <ShieldCheck size={11} /> 轮换（全部设备）
+                      </button>
+                      <div className="text-[10px] leading-relaxed text-text-secondary/60">
+                        保留所有已批准设备，要求全部在线；其他设备需要下载最新云端数据。
+                      </div>
+                    </div>
+                  )}
+                </>
               )}
             </div>
           </div>

@@ -37,6 +37,13 @@ pub struct DeviceRow {
     /// Live presence from the relay room membership (added in device_list).
     #[serde(default)]
     pub online: bool,
+    #[serde(default)]
+    pub last_seen_at: Option<String>,
+    /// Absent from older relays; `Some(false)` means login-only.
+    #[serde(default)]
+    pub e2ee_has_wrap: Option<bool>,
+    #[serde(default)]
+    pub e2ee_revoked: Option<bool>,
 }
 
 async fn http_post_json<T: Serialize, R: for<'de> Deserialize<'de>>(
@@ -535,6 +542,12 @@ pub async fn device_list(
             device_id: r.get("device_id").and_then(|v| v.as_str()).unwrap_or("").to_string(),
             name: r.get("name").and_then(|v| v.as_str()).unwrap_or("").to_string(),
             online: r.get("online").and_then(|v| v.as_bool()).unwrap_or(false),
+            last_seen_at: r
+                .get("last_seen_at")
+                .and_then(|v| v.as_str())
+                .map(|s| s.to_string()),
+            e2ee_has_wrap: r.get("e2ee_has_wrap").and_then(|v| v.as_bool()),
+            e2ee_revoked: r.get("e2ee_revoked").and_then(|v| v.as_bool()),
         })
         .collect())
 }
@@ -558,6 +571,9 @@ pub(crate) async fn fetch_account_devices(
             device_id: r.get("device_id").and_then(|v| v.as_str()).unwrap_or("").to_string(),
             name: r.get("name").and_then(|v| v.as_str()).unwrap_or("").to_string(),
             online: r.get("online").and_then(|v| v.as_bool()).unwrap_or(false),
+            last_seen_at: None,
+            e2ee_has_wrap: None,
+            e2ee_revoked: None,
         })
         .collect())
 }

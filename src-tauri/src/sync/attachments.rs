@@ -67,16 +67,12 @@ fn extract_blob_refs(text: &str) -> Vec<String> {
     out
 }
 
-/// Collect blob hashes referenced by synced papers/attachments/files **and
-/// note Markdown content** that are not present locally. Notes embed
-/// pasted/dropped images as `![...](blobs/<sha256>.png)`; without scanning
-/// note content the image files would never be requested from the peer and
-/// show as broken images on synced devices. Same for the vault `files` table:
-/// its rows sync via CRR, but without scanning `blob_path` the actual
-/// PDF/image/text content would never arrive.
-pub async fn collect_missing_blob_hashes(
+/// Collect every blob hash/ext referenced by synced metadata, including blobs
+/// that are not present locally. The cloud catalog uses this as the account's
+/// live reference set; `collect_missing_blob_hashes` filters it to files we
+/// still need to fetch.
+pub async fn collect_referenced_blob_hashes(
     db: &SqlitePool,
-    app_data_dir: &std::path::Path,
 ) -> Result<Vec<(String, String)>> {
     let rows: Vec<(String,)> = sqlx::query_as::<_, (String,)>(
         "SELECT file_path FROM papers WHERE file_path LIKE 'blobs/%' \
@@ -97,12 +93,12 @@ pub async fn collect_missing_blob_hashes(
             .await
             .context("collect note blob references")?;
 
-    let mut missing = Vec::new();
+    let mut referenced = Vec::new();
     let mut seen = std::collections::HashSet::new();
     let mut consider = |rel_path: &str| {
         if let Some((hash, ext)) = file_store::parse_blob_path(rel_path) {
-            if seen.insert(hash.clone()) && !file_store::has_blob(app_data_dir, &hash) {
-                missing.push((hash, ext));
+            if seen.insert(hash.clone()) {
+                referenced.push((hash, ext));
             }
         }
     };
@@ -141,7 +137,25 @@ pub async fn collect_missing_blob_hashes(
             consider(&rel_path);
         }
     }
-    Ok(missing)
+    Ok(referenced)
+}
+
+/// Collect blob hashes referenced by synced papers/attachments/files **and
+/// note Markdown content** that are not present locally. Notes embed
+/// pasted/dropped images as `![...](blobs/<sha256>.png)`; without scanning
+/// note content the image files would never be requested from the peer and
+/// show as broken images on synced devices. Same for the vault `files` table:
+/// its rows sync via CRR, but without scanning `blob_path` the actual
+/// PDF/image/text content would never arrive.
+pub async fn collect_missing_blob_hashes(
+    db: &SqlitePool,
+    app_data_dir: &std::path::Path,
+) -> Result<Vec<(String, String)>> {
+    Ok(collect_referenced_blob_hashes(db)
+        .await?
+        .into_iter()
+        .filter(|(hash, _)| !file_store::has_blob(app_data_dir, hash))
+        .collect())
 }
 
 /// Startup migration: notes written before snapshot refs were ingested still
@@ -382,6 +396,13 @@ const PUSH_DONE_PREFIX: &str = "sync.blob_push.done.";
 /// Mark a locally written blob for proactive push on the next auto-sync tick.
 /// No-op for blobs above the chunked-push limit (they stay request-served).
 pub async fn mark_blob_pending_push(db: &SqlitePool, app_data_dir: &std::path::Path, hash: &str, ext: &str) {
+    // E2EE attachments are uploaded through the durable cloud catalog, not
+    // the legacy account-archive mailbox path. Avoid accumulating dead
+    // push markers that no tick will consume.
+    if crate::commands::e2ee::local_e2ee_state(db).await == "active" {
+        crate::commands::e2ee::trigger_e2ee_blob_catalog_sync(db, app_data_dir).await;
+        return;
+    }
     let size = std::fs::metadata(file_store::blob_path(app_data_dir, hash, ext))
         .map(|m| m.len())
         .unwrap_or(u64::MAX);

@@ -84,7 +84,7 @@ pub fn quota_exceeded() -> bool {
     QUOTA_EXCEEDED.load(std::sync::atomic::Ordering::Relaxed)
 }
 
-fn set_quota_exceeded(exceeded: bool) {
+pub(crate) fn set_quota_exceeded(exceeded: bool) {
     QUOTA_EXCEEDED.store(exceeded, std::sync::atomic::Ordering::Relaxed);
 }
 
@@ -704,6 +704,17 @@ impl SyncEngine {
     /// with partial chunk staging are requested as `AttachmentChunkRequest`
     /// (resume: only the missing indices), the rest as one `AttachmentRequest`.
     async fn request_missing_blobs(&self) -> Result<()> {
+        // E2EE accounts keep attachments in the durable cloud catalog. Try
+        // that first; the peer path remains only as a fallback for legacy
+        // accounts or a manifest that has not caught up yet.
+        if let Some(key) = self.sync_key {
+            if let Err(e) =
+                crate::commands::e2ee::fill_missing_blobs_from_cloud(&self.db, &self.app_data_dir, &key)
+                    .await
+            {
+                tracing::warn!(error = %e.message, "cloud attachment fetch failed; falling back to peer");
+            }
+        }
         let missing = collect_missing_blob_hashes(&self.db, &self.app_data_dir).await?;
         if missing.is_empty() {
             return Ok(());
@@ -1005,6 +1016,14 @@ impl SyncEngine {
     /// partial chunk staging resume via `AttachmentChunkRequest` (only the
     /// missing indices); the rest go in one `AttachmentRequest`.
     async fn request_missing_blobs_from(&self, peer_device_id: &str) -> Result<()> {
+        if let Some(key) = self.sync_key {
+            if let Err(e) =
+                crate::commands::e2ee::fill_missing_blobs_from_cloud(&self.db, &self.app_data_dir, &key)
+                    .await
+            {
+                tracing::warn!(error = %e.message, "cloud attachment fetch failed; falling back to peer");
+            }
+        }
         if blob_request_on_cooldown(peer_device_id) {
             return Ok(());
         }
@@ -2409,6 +2428,13 @@ async fn request_missing_blobs_over_relay(
     self_device_id: &str,
     peer_device_id: &str,
 ) -> Result<()> {
+    // E2EE accounts: prefer the durable cloud catalog so a file does not
+    // require its source device to be online.
+    if let Err(e) =
+        crate::commands::e2ee::fill_missing_blobs_from_cloud(db, app_data_dir, key).await
+    {
+        tracing::warn!(error = %e.message, "cloud attachment fetch failed; falling back to peer");
+    }
     // Throttle before scanning: a batch of N changesets from the same sender
     // would otherwise fire N identical full-list requests, each answered with
     // the full blob set — an amplification that once stalled the sender's own
@@ -2458,6 +2484,9 @@ pub async fn rescan_missing_blobs_at_startup(
     // rewrite them first so the rescan below can see the blob refs.
     if let Err(e) = migrate_note_snapshot_refs(db, app_data_dir).await {
         warn!(error = %e, "note snapshot ref migration failed");
+    }
+    if let Err(e) = crate::commands::e2ee::fill_missing_blobs_from_cloud(db, app_data_dir, key).await {
+        warn!(error = %e.message, "startup cloud attachment fetch failed");
     }
     let missing = collect_missing_blob_hashes(db, app_data_dir).await?;
     if missing.is_empty() {

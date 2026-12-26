@@ -22,8 +22,7 @@ services:
       RELAY_HOST: 0.0.0.0
       RELAY_PORT: "8080"
       JWT_SECRET: ${JWT_SECRET:?set JWT_SECRET in .env}
-      RELAY_DB_PATH: /data/accounts.json
-      RELAY_MAILBOX_DB_PATH: /data/mailbox.sqlite
+      RELAY_DB_PATH: /data/relay.sqlite
       # 支付宝电脑网站支付（alipay.trade.page.pay）——三个 ALIPAY_* 缺一即
       # 自动降级为纯线下转账流程。沙箱联调时把 ALIPAY_GATEWAY 换成
       # https://openapi-sandbox.dl.alipaydev.com/gateway.do 并用沙箱密钥。

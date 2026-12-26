@@ -49,13 +49,13 @@ cd src-tauri/crates/sync-relay
 # 使用默认密钥
 docker-compose up --build
 
-# 或指定自定义密钥与持久化数据库（邮箱库默认紧随账户库：<RELAY_DB_PATH>.mailbox.sqlite）
-JWT_SECRET=your-strong-secret RELAY_DB_PATH=/data/relay.json docker-compose up --build
+# 或指定自定义密钥与持久化数据库（账号、邮箱、E2EE 元数据默认共用同一个 SQLite 文件）
+JWT_SECRET=your-strong-secret RELAY_DB_PATH=/data/relay.sqlite docker-compose up --build
 ```
 
 服务暴露在宿主机的 `8080` 端口。
 
-> ⚠️ 本目录的 Dockerfile 未挂载持久化卷，容器重建会丢失账户与邮箱数据。生产部署请挂载 volume 并设置 `RELAY_DB_PATH`（邮箱库可用 `RELAY_MAILBOX_DB_PATH` 单独指定）。
+> ⚠️ 本目录的 Dockerfile 未挂载持久化卷，容器重建会丢失元数据。生产部署请挂载 volume 并设置 `RELAY_DB_PATH`；账号、邮箱和 E2EE 元数据默认共用该 SQLite 文件，也可用 `RELAY_MAILBOX_DB_PATH` / `RELAY_E2EE_DB_PATH` 单独指定。
 
 ### Docker Compose（生产，推荐）
 
@@ -205,7 +205,7 @@ WantedBy=multi-user.target
 JWT_SECRET=<强随机密钥>
 RELAY_HOST=127.0.0.1
 RELAY_PORT=8080
-RELAY_DB_PATH=/var/lib/siku-relay/relay.json
+RELAY_DB_PATH=/var/lib/siku-relay/relay.sqlite
 RUST_LOG=info
 ```
 
@@ -223,14 +223,30 @@ sudo systemctl enable --now siku-sync-relay
 | `RELAY_HOST` | `127.0.0.1` | 监听地址。容器内请用 `0.0.0.0` |
 | `RELAY_PORT` | `8080` | 监听端口 |
 | `JWT_SECRET` | `siku-dev-secret-change-me` | HS256 签名密钥（账户 token 签发 + WS token 验签） |
-| `RELAY_DB_PATH` | `:memory:` | 账户/设备持久化路径（JSON 文件） |
-| `RELAY_MAILBOX_DB_PATH` | `<RELAY_DB_PATH>.mailbox.sqlite` | 邮箱持久化路径（SQLite）。`RELAY_DB_PATH=:memory:` 时默认同为 `:memory:` |
+| `RELAY_DB_PATH` | `:memory:` | 账号、设备、订单、远程租约与元数据 SQLite 路径；`RELAY_DB_PATH=:memory:` 时各模块使用独立内存库 |
+| `RELAY_MAILBOX_DB_PATH` | `<RELAY_DB_PATH>` | 邮箱持久化路径；默认与账号/元数据共用同一 SQLite 文件，可单独覆盖 |
+| `RELAY_E2EE_DB_PATH` | `<RELAY_DB_PATH>` | E2EE 元数据持久化路径；默认与账号/邮箱共用同一 SQLite 文件，可单独覆盖 |
+| `RELAY_OBJECTS_DIR` | `<RELAY_DB_PATH>.objects`（`:memory:` 时为临时目录） | 本地对象目录；保存 E2EE 密文快照和附件 |
 | `HEARTBEAT_INTERVAL_SECONDS` | `30` | 服务端发送 Ping 的间隔 |
 | `HEARTBEAT_TIMEOUT_SECONDS` | `60` | 多久没收到任何消息就断开（`docker-compose.yml` 显式覆盖为 `120`） |
 | `RELAY_DEFAULT_QUOTA_BYTES` | `1073741824`（1GiB） | 账号默认存储配额（无有效订阅时生效） |
 | `RELAY_ADMIN_TOKEN` | 未设置 | 管理接口（`/api/admin/*`）的 Bearer 令牌；未设置时管理接口一律 404 |
 | `RELAY_PAYMENT_INFO` | 空 | 收款说明文本（如「支付宝 158xxxx，转账备注订单号」），创建扩容订单时随响应返回给客户端展示 |
 | `RUST_LOG` | `info` | 日志级别 |
+
+### 迁移旧版分离存储
+
+旧版本把账号 JSON、mailbox SQLite、E2EE SQLite 分开保存。升级到单 metadata SQLite 前，先停 relay 并备份，然后执行一次性迁移：
+
+```bash
+RELAY_DB_PATH=/var/lib/siku-relay/relay.sqlite \
+RELAY_LEGACY_DB_PATH=/var/lib/siku-relay/relay.json \
+RELAY_LEGACY_MAILBOX_DB_PATH=/var/lib/siku-relay/relay.json.mailbox.sqlite \
+RELAY_LEGACY_E2EE_DB_PATH=/var/lib/siku-relay/relay.json.e2ee.sqlite \
+siku-sync-relay --migrate-metadata-to-sqlite
+```
+
+迁移完成后把 `RELAY_DB_PATH` 指向新的 SQLite 文件，并保留旧的 JSON/SQLite 文件作为回滚备份。对象目录不参与本次迁移，保持原来的 `RELAY_OBJECTS_DIR`。迁移会校验每张表的行数和 SQLite integrity_check。
 
 ## 账户与 Token
 
@@ -498,6 +514,6 @@ GC 规则：
 - **设备移除**：`/api/devices/:id` DELETE 直接删除设备记录，其 refresh token 同步失效，后续 WS 连接在握手阶段即被拒绝；重新登录会注册为全新设备。
 - **生产注意事项**：
   - 替换默认 `JWT_SECRET`（固定密钥仅用于本地/内部测试）；
-  - 挂载持久化卷并设置 `RELAY_DB_PATH`（邮箱库默认紧随其后，或用 `RELAY_MAILBOX_DB_PATH` 单独指定）；
+  - 挂载持久化卷并设置 `RELAY_DB_PATH`（账号、邮箱、E2EE 元数据默认共用同一个 SQLite 文件）；
   - 密码哈希若需更强抗性，可换 argon2id（当前为无依赖的务实选择）；
   - 如需横向扩展，把 JSON 文件存储换成 SQLite/Postgres（见 `db.rs` 注释）。

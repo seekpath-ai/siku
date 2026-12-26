@@ -7,6 +7,7 @@ use axum::{
     Router,
 };
 use axum::extract::ws::{Message, WebSocket};
+use rusqlite::OptionalExtension;
 use futures::{SinkExt, StreamExt};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
@@ -626,20 +627,12 @@ impl AppState {
         let db_path = std::env::var("RELAY_DB_PATH").unwrap_or_else(|_| ":memory:".to_string());
         // Mailbox persistence: separate SQLite file next to the account db.
         // ":memory:" account db → ":memory:" mailbox (ephemeral, tests/dev).
-        let mailbox_db_path = std::env::var("RELAY_MAILBOX_DB_PATH").unwrap_or_else(|_| {
-            if db_path == ":memory:" {
-                ":memory:".to_string()
-            } else {
-                format!("{db_path}.mailbox.sqlite")
-            }
-        });
-        let e2ee_db_path = std::env::var("RELAY_E2EE_DB_PATH").unwrap_or_else(|_| {
-            if db_path == ":memory:" {
-                ":memory:".to_string()
-            } else {
-                format!("{db_path}.e2ee.sqlite")
-            }
-        });
+        // All metadata lives in one SQLite database by default. The env
+        // overrides remain for deployments that intentionally split stores.
+        let mailbox_db_path = std::env::var("RELAY_MAILBOX_DB_PATH")
+            .unwrap_or_else(|_| db_path.clone());
+        let e2ee_db_path = std::env::var("RELAY_E2EE_DB_PATH")
+            .unwrap_or_else(|_| db_path.clone());
         let objects_dir = std::env::var("RELAY_OBJECTS_DIR").unwrap_or_else(|_| {
             if db_path == ":memory:" {
                 std::env::temp_dir()
@@ -4256,9 +4249,8 @@ async fn migrate_objects_to_s3() -> anyhow::Result<()> {
         .ok()
         .filter(|value| !value.is_empty() && value != ":memory:")
         .ok_or_else(|| anyhow::anyhow!("RELAY_DB_PATH must point to the persistent account db"))?;
-    let e2ee_db_path = std::env::var("RELAY_E2EE_DB_PATH").unwrap_or_else(|_| {
-        format!("{db_path}.e2ee.sqlite")
-    });
+    let e2ee_db_path = std::env::var("RELAY_E2EE_DB_PATH")
+        .unwrap_or_else(|_| db_path.clone());
     let objects_dir = std::env::var("RELAY_OBJECTS_DIR")
         .unwrap_or_else(|_| format!("{db_path}.objects"));
     let db = db::Db::new(std::path::Path::new(&db_path))?;
@@ -4314,6 +4306,179 @@ async fn migrate_objects_to_s3() -> anyhow::Result<()> {
     Ok(())
 }
 
+// ── Metadata SQLite consolidation ───────────────────────────────────────────
+
+fn quote_sqlite_ident(name: &str) -> String {
+    format!("\"{}\"", name.replace('\"', "\"\""))
+}
+
+fn sqlite_table_columns(
+    conn: &rusqlite::Connection,
+    schema: &str,
+    table: &str,
+) -> anyhow::Result<Vec<String>> {
+    let mut stmt = conn.prepare("SELECT name FROM pragma_table_info(?1, ?2)")?;
+    let columns = stmt
+        .query_map(rusqlite::params![table, schema], |row| row.get::<_, String>(0))?
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(columns)
+}
+
+fn sqlite_table_exists(
+    conn: &rusqlite::Connection,
+    schema: &str,
+    table: &str,
+) -> anyhow::Result<bool> {
+    let sql = format!("SELECT 1 FROM {schema}.sqlite_master WHERE type = 'table' AND name = ?1");
+    let exists: Option<i64> = conn
+        .query_row(&sql, rusqlite::params![table], |row| row.get(0))
+        .optional()?;
+    Ok(exists.is_some())
+}
+
+fn copy_sqlite_tables(
+    source_path: &std::path::Path,
+    target_path: &std::path::Path,
+) -> anyhow::Result<Vec<(String, usize, usize)>> {
+    let mut conn = rusqlite::Connection::open(target_path)?;
+    conn.busy_timeout(std::time::Duration::from_secs(10))?;
+    let escaped = source_path.to_string_lossy().replace('\'', "''");
+    conn.execute_batch(&format!("ATTACH DATABASE '{escaped}' AS legacy_src"))?;
+    let mut stmt = conn.prepare(
+        "SELECT name FROM legacy_src.sqlite_master
+         WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name",
+    )?;
+    let tables = stmt
+        .query_map([], |row| row.get::<_, String>(0))?
+        .collect::<Result<Vec<_>, _>>()?;
+    drop(stmt);
+    let mut report = Vec::new();
+    let tx = conn.transaction()?;
+    for table in tables {
+        if !sqlite_table_exists(&tx, "main", &table)? {
+            anyhow::bail!("target metadata database has no table {table}");
+        }
+        let source_columns = sqlite_table_columns(&tx, "legacy_src", &table)?;
+        let target_columns = sqlite_table_columns(&tx, "main", &table)?;
+        let target_set: std::collections::HashSet<&str> =
+            target_columns.iter().map(String::as_str).collect();
+        let common: Vec<String> = source_columns
+            .into_iter()
+            .filter(|column| target_set.contains(column.as_str()))
+            .collect();
+        if common.is_empty() {
+            anyhow::bail!("table {table} has no common columns to migrate");
+        }
+        let quoted_table = quote_sqlite_ident(&table);
+        let columns = common
+            .iter()
+            .map(|column| quote_sqlite_ident(column))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let source_count: i64;
+        let target_count: i64;
+        source_count = tx.query_row(
+            &format!("SELECT COUNT(*) FROM legacy_src.{quoted_table}"),
+            [],
+            |row| row.get(0),
+        )?;
+        tx.execute(
+            &format!(
+                "INSERT INTO main.{quoted_table} ({columns})
+                 SELECT {columns} FROM legacy_src.{quoted_table}"
+            ),
+            [],
+        )?;
+        target_count = tx.query_row(
+            &format!("SELECT COUNT(*) FROM main.{quoted_table}"),
+            [],
+            |row| row.get(0),
+        )?;
+        if source_count != target_count {
+            anyhow::bail!(
+                "table {table} row count mismatch after migration: source={source_count}, target={target_count}"
+            );
+        }
+        report.push((table, source_count as usize, target_count as usize));
+    }
+    tx.commit()?;
+    conn.execute_batch("DETACH DATABASE legacy_src")?;
+    Ok(report)
+}
+
+fn migrate_metadata_to_sqlite() -> anyhow::Result<()> {
+    let target = std::env::var("RELAY_DB_PATH")
+        .ok()
+        .filter(|value| !value.is_empty() && value != ":memory:")
+        .ok_or_else(|| anyhow::anyhow!("RELAY_DB_PATH must point to the new SQLite metadata db"))?;
+    let target_path = std::path::PathBuf::from(&target);
+    if target_path.exists() {
+        anyhow::bail!("target metadata db already exists: {target}");
+    }
+    let legacy_json = std::env::var("RELAY_LEGACY_DB_PATH")
+        .ok()
+        .filter(|value| !value.is_empty())
+        .ok_or_else(|| anyhow::anyhow!("RELAY_LEGACY_DB_PATH is required"))?;
+    let legacy_mailbox = std::env::var("RELAY_LEGACY_MAILBOX_DB_PATH")
+        .ok()
+        .filter(|value| !value.is_empty())
+        .ok_or_else(|| anyhow::anyhow!("RELAY_LEGACY_MAILBOX_DB_PATH is required"))?;
+    let legacy_e2ee = std::env::var("RELAY_LEGACY_E2EE_DB_PATH")
+        .ok()
+        .filter(|value| !value.is_empty())
+        .ok_or_else(|| anyhow::anyhow!("RELAY_LEGACY_E2EE_DB_PATH is required"))?;
+    for (name, path) in [
+        ("RELAY_LEGACY_DB_PATH", &legacy_json),
+        ("RELAY_LEGACY_MAILBOX_DB_PATH", &legacy_mailbox),
+        ("RELAY_LEGACY_E2EE_DB_PATH", &legacy_e2ee),
+    ] {
+        if !std::path::Path::new(path).is_file() {
+            anyhow::bail!("{name} does not exist: {path}");
+        }
+    }
+
+    let db = db::Db::new(std::path::Path::new(&target))?;
+    db.import_legacy_json(std::path::Path::new(&legacy_json))?;
+    {
+        let _mailbox_schema = mailbox::Mailbox::open(std::path::Path::new(&target))?;
+        let _e2ee_schema = e2ee::E2eeStore::open(std::path::Path::new(&target))?;
+    }
+    drop(db);
+
+    let mailbox_report = copy_sqlite_tables(
+        std::path::Path::new(&legacy_mailbox),
+        std::path::Path::new(&target),
+    )?;
+    let e2ee_report = copy_sqlite_tables(
+        std::path::Path::new(&legacy_e2ee),
+        std::path::Path::new(&target),
+    )?;
+
+    let conn = rusqlite::Connection::open(&target)?;
+    let integrity: String = conn.query_row("PRAGMA integrity_check", [], |row| row.get(0))?;
+    if integrity != "ok" {
+        anyhow::bail!("new metadata database integrity check failed: {integrity}");
+    }
+
+    println!("metadata database migrated: {target}");
+    for (table, source, target) in mailbox_report.into_iter().chain(e2ee_report) {
+        println!("  {table}: {source} -> {target}");
+    }
+    let users: i64 = conn.query_row("SELECT COUNT(*) FROM account_users", [], |row| row.get(0))?;
+    let devices: i64 =
+        conn.query_row("SELECT COUNT(*) FROM account_devices", [], |row| row.get(0))?;
+    let orders: i64 =
+        conn.query_row("SELECT COUNT(*) FROM account_orders", [], |row| row.get(0))?;
+    let e2ee_accounts: i64 =
+        conn.query_row("SELECT COUNT(*) FROM e2ee_accounts", [], |row| row.get(0))?;
+    let e2ee_objects: i64 =
+        conn.query_row("SELECT COUNT(*) FROM e2ee_objects", [], |row| row.get(0))?;
+    println!(
+        "metadata counts: users={users} devices={devices} orders={orders} e2ee_accounts={e2ee_accounts} e2ee_objects={e2ee_objects}"
+    );
+    Ok(())
+}
+
 // ── Entry point ────────────────────────────────────────────────────────────
 
 #[tokio::main]
@@ -4328,6 +4493,14 @@ async fn main() {
     if std::env::args().skip(1).any(|arg| arg == "--migrate-objects-to-s3") {
         if let Err(error) = migrate_objects_to_s3().await {
             eprintln!("E2EE object migration failed: {error}");
+            std::process::exit(1);
+        }
+        return;
+    }
+
+    if std::env::args().skip(1).any(|arg| arg == "--migrate-metadata-to-sqlite") {
+        if let Err(error) = migrate_metadata_to_sqlite() {
+            eprintln!("metadata migration failed: {error}");
             std::process::exit(1);
         }
         return;

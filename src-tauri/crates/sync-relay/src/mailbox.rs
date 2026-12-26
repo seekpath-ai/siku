@@ -316,6 +316,7 @@ impl Mailbox {
     /// non-persistent instance (tests, or a relay configured without a file).
     pub fn open(path: &Path) -> anyhow::Result<Self> {
         let mut conn = rusqlite::Connection::open(path)?;
+        conn.busy_timeout(std::time::Duration::from_secs(10))?;
         ensure_schema(&mut conn)?;
         Ok(Self {
             conn: Mutex::new(conn),

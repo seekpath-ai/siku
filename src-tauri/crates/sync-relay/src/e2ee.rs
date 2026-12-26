@@ -1,10 +1,9 @@
 //! E2EE account/key-bundle metadata.
 //!
-//! This store is deliberately separate from the mailbox payload store. The
-//! relay only ever sees wrapped keys and public device keys; no root key,
-//! recovery code or plaintext content is stored here. It is a small SQLite
-//! database next to the mailbox database so backups already cover all
-//! metadata needed to reconstruct the E2EE state.
+//! This store shares the relay metadata SQLite database with accounts,
+//! orders, mailbox tables and remote leases. The relay only ever sees wrapped
+//! keys and public device keys; no root key, recovery code or plaintext
+//! content is stored here.
 
 use anyhow::Context;
 use base64::Engine;
@@ -362,6 +361,8 @@ fn validate_public_key(key: &str) -> Result<(), String> {
 impl E2eeStore {
     pub fn open(path: &Path) -> anyhow::Result<Self> {
         let conn = Connection::open(path).context("open e2ee metadata db")?;
+        conn.busy_timeout(std::time::Duration::from_secs(10))
+            .context("configure e2ee metadata db timeout")?;
         conn.execute_batch(SCHEMA).context("initialize e2ee schema")?;
         let has_retired_at: i64 = conn
             .prepare("SELECT count(*) FROM pragma_table_info('e2ee_manifests') WHERE name = 'retired_at'")?

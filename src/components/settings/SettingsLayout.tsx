@@ -1,5 +1,5 @@
-import { useState } from 'react';
 import { HardDrive, Bot, Cpu, SlidersHorizontal, Cat, RefreshCw, Search, Layers, Palette, MessagesSquare, Globe, Database } from 'lucide-react';
+import { useSettingsSectionStore } from '@/stores/settingsSectionStore';
 
 interface Section {
   key: string;
@@ -12,16 +12,13 @@ interface Props {
   sections: Section[];
 }
 
-let lastSection: string | null = null;
-
 export function SettingsLayout({ sections }: Props) {
-  const [active, setActive] = useState(() => {
-    return lastSection && sections.some((s) => s.key === lastSection) ? lastSection : sections[0]?.key;
-  });
-  const selectSection = (key: string) => {
-    lastSection = key;
-    setActive(key);
-  };
+  const storedSection = useSettingsSectionStore((state) => state.active);
+  const selectSection = useSettingsSectionStore((state) => state.select);
+  const active =
+    storedSection && sections.some((section) => section.key === storedSection)
+      ? storedSection
+      : sections[0]?.key;
   const activeSection = sections.find((s) => s.key === active) ?? sections[0];
 
   return (

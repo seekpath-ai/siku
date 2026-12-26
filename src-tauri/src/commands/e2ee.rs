@@ -1704,13 +1704,175 @@ pub(crate) async fn download_chunks(
     Ok((out, object_ids.len()))
 }
 
-#[tauri::command]
-pub async fn e2ee_restore_latest_snapshot(
-    state: State<'_, AppState>,
-    sync_state: State<'_, crate::commands::sync::SyncState>,
+struct RestoreProgress {
+    total_objects: usize,
+    done_objects: std::sync::atomic::AtomicUsize,
+    done_bytes: std::sync::atomic::AtomicU64,
+    cache_hits: std::sync::atomic::AtomicUsize,
+}
+
+impl RestoreProgress {
+    fn new(total_objects: usize) -> Self {
+        crate::sync::emit_e2ee_restore_progress("downloading", 0, total_objects, 0, 0);
+        Self {
+            total_objects,
+            done_objects: std::sync::atomic::AtomicUsize::new(0),
+            done_bytes: std::sync::atomic::AtomicU64::new(0),
+            cache_hits: std::sync::atomic::AtomicUsize::new(0),
+        }
+    }
+
+    fn advance(&self, bytes: u64, cache_hit: bool) {
+        use std::sync::atomic::Ordering;
+        self.done_objects.fetch_add(1, Ordering::Relaxed);
+        self.done_bytes.fetch_add(bytes, Ordering::Relaxed);
+        if cache_hit {
+            self.cache_hits.fetch_add(1, Ordering::Relaxed);
+        }
+        self.emit("downloading");
+    }
+
+    fn emit(&self, phase: &str) {
+        use std::sync::atomic::Ordering;
+        crate::sync::emit_e2ee_restore_progress(
+            phase,
+            self.done_objects.load(Ordering::Relaxed),
+            self.total_objects,
+            self.done_bytes.load(Ordering::Relaxed),
+            self.cache_hits.load(Ordering::Relaxed),
+        );
+    }
+}
+
+fn is_safe_restore_cache_component(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= 128
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+}
+
+fn is_valid_restore_object_id(id: &str) -> bool {
+    id.len() == 64 && id.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+fn restore_cache_path(path: &std::path::Path) -> Option<std::path::PathBuf> {
+    let name = path.file_name()?.to_string_lossy();
+    Some(path.with_file_name(format!("{name}.tmp-{}", uuid::Uuid::new_v4())))
+}
+
+fn prune_restore_cache(
+    user_cache: &std::path::Path,
+    current_manifest_id: &str,
+    current_key_version: &str,
+) {
+    let Ok(entries) = std::fs::read_dir(user_cache) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if entry.file_name().to_string_lossy() == current_manifest_id {
+            continue;
+        }
+        let _ = if path.is_dir() {
+            std::fs::remove_dir_all(&path)
+        } else {
+            std::fs::remove_file(&path)
+        };
+    }
+    let manifest_dir = user_cache.join(current_manifest_id);
+    let Ok(entries) = std::fs::read_dir(&manifest_dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        if entry.file_name().to_string_lossy() == current_key_version {
+            continue;
+        }
+        let path = entry.path();
+        let _ = if path.is_dir() {
+            std::fs::remove_dir_all(&path)
+        } else {
+            std::fs::remove_file(&path)
+        };
+    }
+}
+
+fn write_restore_cache_object(
+    path: &std::path::Path,
+    sealed: &[u8],
+) -> std::io::Result<()> {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let temporary = restore_cache_path(path).ok_or_else(|| {
+        std::io::Error::new(std::io::ErrorKind::InvalidInput, "invalid cache path")
+    })?;
+    std::fs::write(&temporary, sealed)?;
+    match std::fs::rename(&temporary, path) {
+        Ok(()) => Ok(()),
+        Err(error) => {
+            let _ = std::fs::remove_file(&temporary);
+            Err(error)
+        }
+    }
+}
+
+async fn download_restore_object(
+    db: &sqlx::SqlitePool,
+    key_version: u32,
+    root: &e2ee::AccountRootKey,
+    object_id: &str,
+    cache_dir: Option<&std::path::Path>,
+) -> Result<(Vec<u8>, u64, bool), ApiError> {
+    if !is_valid_restore_object_id(object_id) {
+        return Err(crypto_error("无效的加密对象 ID"));
+    }
+    let cache_path = cache_dir.map(|dir| dir.join(format!("{object_id}.obj")));
+    if let Some(path) = cache_path.as_deref() {
+        if let Ok(sealed) = std::fs::read(path) {
+            if let Ok(plaintext) = e2ee::decrypt_object(root, key_version, object_id, &sealed) {
+                return Ok((plaintext, sealed.len() as u64, true));
+            }
+            let _ = std::fs::remove_file(path);
+        }
+    }
+    let path = format!("api/e2ee/objects/{object_id}");
+    let sealed = e2ee_raw_request(db, reqwest::Method::GET, &path, None).await?;
+    let plaintext = e2ee::decrypt_object(root, key_version, object_id, &sealed)
+        .map_err(crypto_error)?;
+    if let Some(path) = cache_path.as_deref() {
+        if let Err(error) = write_restore_cache_object(path, &sealed) {
+            tracing::warn!(%error, "E2EE restore cache write failed; continuing without resume for this object");
+        }
+    }
+    Ok((plaintext, sealed.len() as u64, false))
+}
+
+async fn download_restore_chunks(
+    db: &sqlx::SqlitePool,
+    key_version: u32,
+    root: &e2ee::AccountRootKey,
+    object_ids: &[String],
+    cache_dir: Option<&std::path::Path>,
+    progress: &RestoreProgress,
+) -> Result<(Vec<u8>, usize), ApiError> {
+    let mut out = Vec::new();
+    for id in object_ids {
+        let (bytes, sealed_bytes, cache_hit) =
+            download_restore_object(db, key_version, root, id, cache_dir).await?;
+        out.extend(bytes);
+        progress.advance(sealed_bytes, cache_hit);
+    }
+    Ok((out, object_ids.len()))
+}
+
+async fn restore_latest_snapshot_inner(
+    state: &AppState,
+    sync_state: &crate::commands::sync::SyncState,
     force: bool,
 ) -> Result<E2eeRestoreResult, ApiError> {
     let db = &state.db;
+    crate::sync::emit_e2ee_restore_progress("preparing", 0, 0, 0, 0);
     let (root, key_version) = load_root_key(db).await?;
     let latest = api_json(
         db,
@@ -1752,12 +1914,47 @@ pub async fn e2ee_restore_latest_snapshot(
             .await
             .map_err(|e| crypto_error(e.to_string()))?;
         if !current.is_empty() {
-            return Err(crypto_error("本机已有数据；如需覆盖恢复，请明确确认"));
+            return Err(crypto_error(
+                "本机已有数据；如需继续下载云端数据，请勾选“本机已有数据时仍然继续”后重试",
+            ));
         }
     }
 
-    let (compressed_db, mut downloads) =
-        download_chunks(db, key_version, &root, &manifest.database.objects).await?;
+    let total_objects = manifest.database.objects.len()
+        + manifest
+            .blobs
+            .iter()
+            .map(|blob| blob.objects.len())
+            .sum::<usize>();
+    let user_id = current_user_id(db).await?;
+    let key_version_text = key_version.to_string();
+    let user_cache = state
+        .app_data_dir
+        .join("e2ee_restore_cache")
+        .join(&user_id);
+    let cache_dir = if is_safe_restore_cache_component(&user_id)
+        && is_safe_restore_cache_component(&manifest_id)
+    {
+        prune_restore_cache(&user_cache, &manifest_id, &key_version_text);
+        Some(
+            user_cache
+                .join(&manifest_id)
+                .join(&key_version_text),
+        )
+    } else {
+        None
+    };
+    let progress = RestoreProgress::new(total_objects);
+
+    let (compressed_db, mut downloads) = download_restore_chunks(
+        db,
+        key_version,
+        &root,
+        &manifest.database.objects,
+        cache_dir.as_deref(),
+        &progress,
+    )
+    .await?;
     let mut decoder = flate2::read::ZlibDecoder::new(&compressed_db[..]);
     let mut json = Vec::new();
     std::io::Read::read_to_end(&mut decoder, &mut json)
@@ -1767,7 +1964,15 @@ pub async fn e2ee_restore_latest_snapshot(
 
     let mut blob_count = 0usize;
     for blob in &manifest.blobs {
-        let (bytes, n) = download_chunks(db, key_version, &root, &blob.objects).await?;
+        let (bytes, n) = download_restore_chunks(
+            db,
+            key_version,
+            &root,
+            &blob.objects,
+            cache_dir.as_deref(),
+            &progress,
+        )
+        .await?;
         downloads += n;
         let expected = format!("blobs/{}.{}", blob.hash, blob.ext);
         let written = crate::file_store::write_blob(&state.app_data_dir, &bytes, &blob.ext)
@@ -1777,6 +1982,7 @@ pub async fn e2ee_restore_latest_snapshot(
         }
         blob_count += 1;
     }
+    progress.emit("applying");
     let statement_count = statements.len() as u64;
     let applied = crate::sync::crdt::apply_full_snapshot(db, &statements)
         .await
@@ -1786,7 +1992,15 @@ pub async fn e2ee_restore_latest_snapshot(
     }
     set_setting(db, E2EE_STATE_SETTING, "active").await?;
     set_setting(db, E2EE_SNAPSHOT_READY_SETTING, "1").await?;
-    resume_auto_sync(db, &sync_state, &state).await;
+    if let Some(cache_dir) = &cache_dir {
+        if let Err(error) = std::fs::remove_dir_all(cache_dir) {
+            if error.kind() != std::io::ErrorKind::NotFound {
+                tracing::warn!(%error, "E2EE restore cache cleanup failed");
+            }
+        }
+    }
+    resume_auto_sync(db, sync_state, state).await;
+    progress.emit("done");
     Ok(E2eeRestoreResult {
         manifest_id,
         applied_statements: statement_count,
@@ -1794,6 +2008,27 @@ pub async fn e2ee_restore_latest_snapshot(
         blob_count,
         object_downloads: downloads,
     })
+}
+
+#[tauri::command]
+pub async fn e2ee_restore_latest_snapshot(
+    state: State<'_, AppState>,
+    sync_state: State<'_, crate::commands::sync::SyncState>,
+    force: bool,
+) -> Result<E2eeRestoreResult, ApiError> {
+    let _guard = state
+        .e2ee_restore_lock
+        .try_lock()
+        .map_err(|_| crypto_error("云端数据正在下载中，请等待当前任务完成"))?;
+    let app_state: &AppState = &state;
+    let sync_ref: &crate::commands::sync::SyncState = &sync_state;
+    match restore_latest_snapshot_inner(app_state, sync_ref, force).await {
+        Ok(result) => Ok(result),
+        Err(error) => {
+            crate::sync::emit_e2ee_restore_progress("error", 0, 0, 0, 0);
+            Err(error)
+        }
+    }
 }
 
 #[derive(Debug, Serialize)]
@@ -2383,6 +2618,52 @@ mod tests {
         let parsed: DeviceRoster = serde_json::from_slice(&opened).unwrap();
         assert_eq!(parsed.devices[0].device_id, "device-a");
         assert_eq!(parsed.devices[0].public_key, roster.devices[0].public_key);
+    }
+
+    #[test]
+    fn restore_cache_prunes_stale_manifests_and_key_versions() {
+        let root = std::env::temp_dir().join(format!(
+            "siku-restore-cache-test-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let current_key = root.join("manifest-a").join("1");
+        let other_key = root.join("manifest-a").join("2");
+        let other_manifest = root.join("manifest-b").join("1");
+        for dir in [&current_key, &other_key, &other_manifest] {
+            std::fs::create_dir_all(dir).unwrap();
+            std::fs::write(dir.join("cached.obj"), b"cached").unwrap();
+        }
+        prune_restore_cache(&root, "manifest-a", "1");
+        assert!(current_key.join("cached.obj").exists());
+        assert!(!other_key.exists());
+        assert!(!other_manifest.exists());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn restore_cache_write_is_atomic_and_readable() {
+        let root = std::env::temp_dir().join(format!(
+            "siku-restore-cache-write-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let path = root.join("object.obj");
+        write_restore_cache_object(&path, b"sealed-bytes").unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), b"sealed-bytes");
+        let leftovers: Vec<_> = std::fs::read_dir(&root)
+            .unwrap()
+            .filter_map(Result::ok)
+            .filter(|entry| entry.file_name().to_string_lossy().contains(".tmp-"))
+            .collect();
+        assert!(leftovers.is_empty());
+        let _ = std::fs::remove_dir_all(&root);
     }
 
 }

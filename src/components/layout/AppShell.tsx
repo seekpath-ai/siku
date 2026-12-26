@@ -188,7 +188,7 @@ export function AppShell({ children }: AppShellProps) {
     let unlisten: (() => void) | undefined;
     listen<{ key_version: number }>('e2ee:key_version_adopted', (event) => {
       notify(
-        `端到端加密密钥已更新到版本 ${event.payload.key_version}，请前往 设置 → 端到端加密 恢复最新加密快照后才能继续同步。`,
+        `端到端加密密钥已更新到版本 ${event.payload.key_version}，请前往 设置 → 端到端加密 下载最新云端数据后才能继续同步。`,
       );
     }).then((u) => {
       unlisten = u;

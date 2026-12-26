@@ -35,6 +35,7 @@ import { ErrorNotice } from '@/components/ui/ErrorNotice';
 import { parseApiError, type ApiErrorInfo } from '@/lib/syncErrors';
 import { notify, notifyError } from '@/lib/notify';
 import { listen } from '@/lib/events';
+import { ensureE2eeRestoreListeners, useE2eeRestoreStore } from '@/stores/e2eeRestoreStore';
 
 interface Props {
   auth: AuthInfo;
@@ -78,6 +79,8 @@ export function E2eeSettings({ auth }: Props) {
   const [enrollment, setEnrollment] = useState<E2eeEnrollmentBeginResult | null>(null);
   const [enrollmentState, setEnrollmentState] = useState('');
   const [copied, setCopied] = useState(false);
+  const restoreProgress = useE2eeRestoreStore((state) => state.progress);
+  const restoreRunning = useE2eeRestoreStore((state) => state.running);
 
   const refresh = useCallback(async () => {
     setLoading(true);
@@ -107,6 +110,10 @@ export function E2eeSettings({ auth }: Props) {
   useEffect(() => {
     void refresh();
   }, [auth.user_id, refresh]);
+
+  useEffect(() => {
+    ensureE2eeRestoreListeners();
+  }, []);
 
   useEffect(() => {
     let unlisten: (() => void) | undefined;
@@ -244,7 +251,7 @@ export function E2eeSettings({ auth }: Props) {
   const handleBeginRotation = (mode: 'current_device_only' | 'all_devices') => {
     const allDevices = mode === 'all_devices';
     const warning = allDevices
-      ? '全部设备轮换会保留所有已批准设备，要求所有设备在线且已同步；其他设备需要恢复最新加密快照。尚未同步的改动可能丢失，且不会自动降级为仅当前设备。继续？'
+      ? '全部设备轮换会保留所有已批准设备，要求所有设备在线且已同步；其他设备需要下载最新云端数据。尚未同步的改动可能丢失，且不会自动降级为仅当前设备。继续？'
       : '轮换根密钥只会保留当前设备：其他设备会被撤销，需要重新批准或使用新恢复码恢复；本机或其他设备尚未同步的改动可能丢失。请确认本机已同步后再继续。继续？';
     if (!window.confirm(warning)) {
       return;
@@ -274,7 +281,7 @@ export function E2eeSettings({ auth }: Props) {
       await refresh();
       setNotice(
         allDevices
-          ? `根密钥已轮换到版本 ${result.key_version}。其他设备将采纳新密钥并需要恢复最新加密快照。`
+          ? `根密钥已轮换到版本 ${result.key_version}。其他设备将采纳新密钥并需要下载最新云端数据。`
           : `根密钥已轮换到版本 ${result.key_version}。其他设备需要重新批准。`,
       );
     });
@@ -305,11 +312,11 @@ export function E2eeSettings({ auth }: Props) {
     });
 
   const handleRestore = () =>
-    run('恢复加密快照', async () => {
+    run('下载云端数据', async () => {
       const result = await e2eeRestoreLatestSnapshot(forceRestore);
       await refresh();
       setNotice(
-        `已恢复加密快照：${result.applied_statements} 条语句，${result.applied_rows} 行，${result.blob_count} 个附件。`,
+        `云端数据已下载完成：${result.blob_count} 个附件，${result.applied_rows} 行数据已导入。`,
       );
     });
 
@@ -339,7 +346,7 @@ export function E2eeSettings({ auth }: Props) {
   const handleApprove = (requestId: string) =>
     run('批准设备', async () => {
       await e2eeApproveEnrollment(requestId);
-      setNotice('已批准该设备。请让新设备继续恢复加密快照。');
+      setNotice('已批准该设备。请让新设备继续下载云端数据。');
     });
 
   const pendingCount = pendingEnrollments.length;
@@ -476,7 +483,7 @@ export function E2eeSettings({ auth }: Props) {
             <div className="text-[11px] text-amber-300 font-medium">根密钥轮换待确认</div>
             <div className="text-[10px] leading-relaxed text-text-secondary/75">
               {status.rotation_mode === 'all_devices'
-                ? '新恢复码尚未确认，自动同步已暂停。请先保存新恢复码并提交；提交后会保留其他设备，但其他设备需要恢复最新加密快照。'
+                ? '新恢复码尚未确认，自动同步已暂停。请先保存新恢复码并提交；提交后会保留其他设备，但其他设备需要下载最新云端数据。'
                 : '新恢复码尚未确认，自动同步已暂停。请先保存新恢复码并提交；提交后其他设备将被撤销。'}
               {status.rotation_key_version ? ` 目标密钥版本 ${status.rotation_key_version}。` : ''}
             </div>
@@ -509,7 +516,7 @@ export function E2eeSettings({ auth }: Props) {
             <div className="space-y-0.5">
               <div className="text-xs text-text-primary font-medium">端到端加密已启用</div>
               <div className="text-[11px] text-text-secondary/70">
-                本机已解锁 Root Key，加密快照可用。密钥版本 {status.key_version ?? '?'}。
+                本机已获得 Root Key，云端数据已下载。密钥版本 {status.key_version ?? '?'}。
               </div>
               {!status.rotation_pending && (
                 <div className="mt-1 flex flex-wrap gap-2">
@@ -550,26 +557,82 @@ export function E2eeSettings({ auth }: Props) {
 
         {active && status.local_ready && !status.snapshot_ready && (
           <div className="space-y-2">
-            <div className="text-xs text-text-primary font-medium">本机已解锁，等待恢复加密快照</div>
-            <div className="text-[11px] text-text-secondary/75">
-              当前设备已获得解密密钥，但本地数据库还没有从加密快照恢复。恢复完成后才会重新加入同步。
+            <div className="text-xs text-text-primary font-medium">这台设备已获得密钥，还需要下载云端数据</div>
+            <div className="text-[11px] leading-relaxed text-text-secondary/75">
+              下载完成后，这台设备才会加入同步。这里只会下载云端数据，不会修改云端内容。
             </div>
-            <label className="flex items-center gap-2 text-[11px] text-text-secondary/80">
-              <input
-                type="checkbox"
-                checked={forceRestore}
-                onChange={(e) => setForceRestore(e.target.checked)}
-              />
-              允许覆盖本机已有数据
-            </label>
-            <button
-              onClick={() => void handleRestore()}
-              disabled={Boolean(busy)}
-              className="flex items-center gap-1.5 px-3 py-1.5 bg-primary text-white text-[11px] rounded-lg hover:opacity-90 disabled:opacity-50"
-            >
-              {busy ? <Loader2 size={12} className="animate-spin" /> : <RefreshCw size={12} />}
-              {busy || '恢复最新加密快照'}
-            </button>
+            {restoreProgress && (
+              <div className="space-y-1 rounded-lg border border-surface-hover bg-surface/60 px-2.5 py-2">
+                <div className="flex items-center justify-between gap-2 text-[11px]">
+                  <span className="text-text-secondary">
+                    {restoreProgress.phase === 'preparing'
+                      ? '正在准备下载…'
+                      : restoreProgress.phase === 'downloading'
+                        ? '正在下载云端数据…'
+                        : restoreProgress.phase === 'applying'
+                          ? '正在写入本地数据…'
+                          : restoreProgress.phase === 'done'
+                            ? '云端数据已下载完成'
+                            : '云端数据下载失败'}
+                  </span>
+                  {restoreProgress.objects_total > 0 && (
+                    <span className="tabular-nums text-text-secondary/70">
+                      {Math.min(
+                        100,
+                        Math.round(
+                          (restoreProgress.objects_done / restoreProgress.objects_total) * 100,
+                        ),
+                      )}
+                      %
+                    </span>
+                  )}
+                </div>
+                <div className="h-1.5 w-full overflow-hidden rounded-full bg-surface-hover">
+                  <div
+                    className="h-full rounded-full bg-primary transition-[width] duration-200"
+                    style={{
+                      width: `${
+                        restoreProgress.objects_total > 0
+                          ? Math.min(
+                              100,
+                              Math.round(
+                                (restoreProgress.objects_done / restoreProgress.objects_total) * 100,
+                              ),
+                            )
+                          : 0
+                      }%`,
+                    }}
+                  />
+                </div>
+                <div className="text-[10px] tabular-nums text-text-secondary/70">
+                  {restoreProgress.objects_done} / {restoreProgress.objects_total} 个加密块
+                  {' · '}已下载 {formatBytes(restoreProgress.bytes_done)}
+                  {restoreProgress.cache_hits > 0
+                    ? ` · 其中 ${restoreProgress.cache_hits} 个来自上次进度`
+                    : ''}
+                </div>
+              </div>
+            )}
+            {!restoreRunning && restoreProgress?.phase !== 'done' && (
+              <>
+                <label className="flex items-center gap-2 text-[11px] text-text-secondary/80">
+                  <input
+                    type="checkbox"
+                    checked={forceRestore}
+                    onChange={(e) => setForceRestore(e.target.checked)}
+                  />
+                  本机已有数据时仍然继续
+                </label>
+                <button
+                  onClick={() => void handleRestore()}
+                  disabled={Boolean(busy)}
+                  className="flex items-center gap-1.5 px-3 py-1.5 bg-primary text-white text-[11px] rounded-lg hover:opacity-90 disabled:opacity-50"
+                >
+                  {busy ? <Loader2 size={12} className="animate-spin" /> : <RefreshCw size={12} />}
+                  {busy || '下载云端数据'}
+                </button>
+              </>
+            )}
           </div>
         )}
 

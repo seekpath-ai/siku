@@ -14,6 +14,9 @@ use tracing::info;
 pub struct AppState {
     pub db: sqlx::SqlitePool,
     pub app_data_dir: std::path::PathBuf,
+    /// Serializes encrypted-snapshot restores. A second click must not start a
+    /// second download of the same objects while the first is still running.
+    pub e2ee_restore_lock: tokio::sync::Mutex<()>,
     /// Process start, used by remote channels to absorb a startup backlog
     /// before normal replay/age rules are trusted.
     pub started_at: std::time::Instant,
@@ -613,6 +616,7 @@ pub fn run() {
                 handle2.manage(AppState {
                     db,
                     app_data_dir,
+                    e2ee_restore_lock: tokio::sync::Mutex::new(()),
                     started_at: std::time::Instant::now(),
                     approval_senders: std::sync::Arc::new(tokio::sync::Mutex::new(
                         std::collections::HashMap::new(),

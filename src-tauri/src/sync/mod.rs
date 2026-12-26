@@ -28,6 +28,9 @@ pub const REMOTE_APPLIED_EVENT: &str = "sync:remote_applied";
 pub const E2EE_KEY_VERSION_ADOPTED_EVENT: &str = "e2ee:key_version_adopted";
 /// Progress for a full encrypted snapshot build/upload (database + blobs).
 pub const E2EE_SNAPSHOT_PROGRESS_EVENT: &str = "e2ee:snapshot_progress";
+/// Progress for downloading and applying the latest encrypted snapshot on a
+/// new or rotated device. Payload is an object-count progress plus bytes ready.
+pub const E2EE_RESTORE_PROGRESS_EVENT: &str = "e2ee:restore_progress";
 
 /// App handle used to emit sync events. Sync code runs in detached tasks with
 /// no access to a handle, so it is registered once at app startup.
@@ -63,6 +66,29 @@ pub(crate) fn emit_e2ee_snapshot_progress(phase: &str, done_bytes: u64, total_by
                 "phase": phase,
                 "done_bytes": done_bytes,
                 "total_bytes": total_bytes,
+            }),
+        );
+    }
+}
+
+
+pub(crate) fn emit_e2ee_restore_progress(
+    phase: &str,
+    objects_done: usize,
+    objects_total: usize,
+    bytes_done: u64,
+    cache_hits: usize,
+) {
+    if let Some(h) = APP_HANDLE.get() {
+        use tauri::Emitter as _;
+        let _ = h.emit(
+            E2EE_RESTORE_PROGRESS_EVENT,
+            serde_json::json!({
+                "phase": phase,
+                "objects_done": objects_done,
+                "objects_total": objects_total,
+                "bytes_done": bytes_done,
+                "cache_hits": cache_hits,
             }),
         );
     }

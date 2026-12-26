@@ -9,6 +9,7 @@ import { useTabStore, HOME_TAB_ID, type Tab } from '@/stores/tabStore';
 import { notesCreate, bookmarksCreate } from '@/lib/tauri';
 import { openNoteTab } from '@/lib/openNote';
 import { GlobalAiTasks } from './GlobalAiTasks';
+import { GlobalE2eeRestoreTask } from './GlobalE2eeRestoreTask';
 import { ContextMenu } from '@/components/ui/ContextMenu';
 import { Modal } from '@/components/ui/Modal';
 import { useTaskCenterStore, ensureTaskCenterListeners } from '@/stores/taskCenterStore';
@@ -581,6 +582,9 @@ export function TitleBar() {
           ]}
         />
       )}
+
+      {/* Global restore task: visible even after navigating away from E2EE settings. */}
+      <GlobalE2eeRestoreTask />
 
       {/* Global AI task chips (综述 / 表格列 / 分类) — before window controls */}
       <GlobalAiTasks />

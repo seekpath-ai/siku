@@ -1984,7 +1984,7 @@ async fn restore_latest_snapshot_inner(
     }
     progress.emit("applying");
     let statement_count = statements.len() as u64;
-    let applied = crate::sync::crdt::apply_full_snapshot(db, &statements)
+    let applied = crate::sync::crdt::apply_full_snapshot_restore(db, &statements)
         .await
         .map_err(|e| crypto_error(e.to_string()))?;
     if applied > 0 {

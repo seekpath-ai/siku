@@ -606,6 +606,26 @@ fn settings_statement_key(stmt: &str) -> Option<String> {
 /// do not count).
 #[instrument(skip(db, statements))]
 pub async fn apply_full_snapshot(db: &SqlitePool, statements: &[String]) -> Result<u64> {
+    apply_full_snapshot_impl(db, statements, false).await
+}
+
+/// Apply a snapshot restored from the encrypted cloud backup.
+///
+/// Unlike a legacy peer snapshot, restored rows are not local edits. Without
+/// suppressing the CR-SQLite triggers while they are inserted, the first
+/// automatic sync would re-export the entire restored database as changesets.
+/// The connection-local sync-bit suppresses those triggers, so pre-existing
+/// local changes and remote changes already in the log are preserved.
+#[instrument(skip(db, statements))]
+pub async fn apply_full_snapshot_restore(db: &SqlitePool, statements: &[String]) -> Result<u64> {
+    apply_full_snapshot_impl(db, statements, true).await
+}
+
+async fn apply_full_snapshot_impl(
+    db: &SqlitePool,
+    statements: &[String],
+    suppress_crr_writes: bool,
+) -> Result<u64> {
     // Same defensive FK-off as apply_changes (see there for the rationale);
     // CRR tables declare no REFERENCES, so this is a no-op safeguard.
     let mut conn = db.acquire().await.context("acquire snapshot conn")?;
@@ -613,13 +633,52 @@ pub async fn apply_full_snapshot(db: &SqlitePool, statements: &[String]) -> Resu
         .execute(&mut *conn)
         .await
         .context("disable foreign keys for snapshot")?;
+    // Cloud restore rows are a baseline, not local edits. CR-SQLite's triggers
+    // honour this connection-local bit, so the inserts still populate the
+    // tables but do not create local clock/change records that auto-sync would
+    // export back to peers.
+    let suppress_result = if suppress_crr_writes {
+        sqlx::query_scalar::<_, i64>("SELECT crsql_internal_sync_bit(1)")
+            .fetch_one(&mut *conn)
+            .await
+            .context("suppress CRR writes for snapshot restore")
+    } else {
+        Ok(0)
+    };
+    let suppress_crr = match suppress_result {
+        Ok(_) => suppress_crr_writes,
+        Err(error) => {
+            let _ = sqlx::query("PRAGMA foreign_keys = ON")
+                .execute(&mut *conn)
+                .await;
+            return Err(error);
+        }
+    };
     let apply_result = apply_full_snapshot_inner(&mut conn, statements).await;
-    sqlx::query("PRAGMA foreign_keys = ON")
+    let reset_result = if suppress_crr {
+        sqlx::query_scalar::<_, i64>("SELECT crsql_internal_sync_bit(0)")
+            .fetch_one(&mut *conn)
+            .await
+            .map(|_| ())
+            .context("restore CRR writes after snapshot")
+    } else {
+        Ok(())
+    };
+    let pragma_result = sqlx::query("PRAGMA foreign_keys = ON")
         .execute(&mut *conn)
         .await
-        .context("re-enable foreign keys after snapshot")?;
-    let (saw_papers, applied) = apply_result?;
+        .map(|_| ())
+        .context("re-enable foreign keys after snapshot");
+    if let Err(error) = reset_result {
+        // The connection must not return to the pool with triggers disabled.
+        tracing::error!(%error, "CRR suppress bit reset failed after snapshot");
+        let _ = pragma_result;
+        let _ = conn.close().await;
+        return Err(error);
+    }
     drop(conn);
+    pragma_result?;
+    let (saw_papers, applied) = apply_result?;
 
     // Fill the device-local creators overlay for freshly arrived papers
     // (papers that already have creators rows are left untouched).
@@ -633,7 +692,7 @@ pub async fn apply_full_snapshot(db: &SqlitePool, statements: &[String]) -> Resu
     Ok(applied)
 }
 
-/// Inner part of [`apply_full_snapshot`] on an FK-disabled connection.
+/// Inner part of [`apply_full_snapshot_impl`] on an FK-disabled connection.
 /// Returns (whether any `papers` rows were part of the snapshot, rows
 /// actually inserted).
 async fn apply_full_snapshot_inner(
@@ -1623,6 +1682,125 @@ mod tests {
                 .fetch_one(&db_b)
                 .await?;
         assert_eq!(title.0, "Old Note");
+
+        sqlx::query("SELECT crsql_finalize()").execute(&db_a).await?;
+        sqlx::query("SELECT crsql_finalize()").execute(&db_b).await?;
+        db_a.close().await;
+        db_b.close().await;
+        Ok(())
+    }
+
+    /// Restoring an encrypted cloud snapshot must not make the inserted rows
+    /// look like local CR-SQLite edits; otherwise the next sync re-uploads the
+    /// whole snapshot. Pre-existing local edits must survive the suppression.
+    #[tokio::test]
+    async fn restore_snapshot_does_not_record_local_changes() -> anyhow::Result<()> {
+        let dir = std::env::temp_dir().join(format!(
+            "siku-restore-snapshot-test-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir)?;
+
+        let db_a = connect_with_crsqlite(&dir.join("a.db")).await?;
+        sqlx::query(SCHEMA_INIT_SQL).execute(&db_a).await?;
+        register_crr_tables(&db_a, CORE_SYNC_TABLES).await?;
+        sqlx::query(
+            "INSERT INTO notes (id, title, content, content_plain, tags, aliases,              is_favorite, is_folder, parent_id, created_at, updated_at)              VALUES ('cloud-1', 'Cloud Note', 'body', 'body', '[]', '[]', 0, 0, NULL, ?, ?)",
+        )
+        .bind("2026-01-01T00:00:00Z")
+        .bind("2026-01-01T00:00:00Z")
+        .execute(&db_a)
+        .await?;
+        let statements = export_full_snapshot(&db_a, CORE_SYNC_TABLES).await?;
+
+        let db_b = connect_with_crsqlite(&dir.join("b.db")).await?;
+        sqlx::query(SCHEMA_INIT_SQL).execute(&db_b).await?;
+        register_crr_tables(&db_b, CORE_SYNC_TABLES).await?;
+        sqlx::query(
+            "INSERT INTO notes (id, title, content, content_plain, tags, aliases,              is_favorite, is_folder, parent_id, created_at, updated_at)              VALUES ('local-b', 'Local Note', 'body', 'body', '[]', '[]', 0, 0, NULL, ?, ?)",
+        )
+        .bind("2026-01-01T00:00:00Z")
+        .bind("2026-01-01T00:00:00Z")
+        .execute(&db_b)
+        .await?;
+        let b_site: Vec<u8> = sqlx::query_scalar("SELECT crsql_site_id()")
+            .fetch_one(&db_b)
+            .await?;
+        let before: (i64,) =
+            sqlx::query_as("SELECT count(*) FROM crsql_changes WHERE site_id = ?")
+                .bind(&b_site)
+                .fetch_one(&db_b)
+                .await?;
+
+        apply_full_snapshot_restore(&db_b, &statements).await?;
+
+        let restored: (i64,) =
+            sqlx::query_as("SELECT count(*) FROM notes WHERE id = 'cloud-1'")
+                .fetch_one(&db_b)
+                .await?;
+        assert_eq!(restored.0, 1, "restored row must be present");
+        let local: (i64,) =
+            sqlx::query_as("SELECT count(*) FROM notes WHERE id = 'local-b'")
+                .fetch_one(&db_b)
+                .await?;
+        assert_eq!(local.0, 1, "pre-existing local row must be preserved");
+        let after: (i64,) =
+            sqlx::query_as("SELECT count(*) FROM crsql_changes WHERE site_id = ?")
+                .bind(&b_site)
+                .fetch_one(&db_b)
+                .await?;
+        assert_eq!(
+            after.0, before.0,
+            "restored snapshot rows must not be recorded as local changes"
+        );
+
+        // A later remote update must still be able to merge into a restored
+        // row (the restore deliberately did not create local clock records).
+        sqlx::query("UPDATE notes SET title = 'Cloud Updated' WHERE id = 'cloud-1'")
+            .execute(&db_a)
+            .await?;
+        let remote = export_changes_since(&db_a, 0).await?;
+        apply_changes(&db_b, &remote).await?;
+        let updated: (String,) =
+            sqlx::query_as("SELECT title FROM notes WHERE id = 'cloud-1'")
+                .fetch_one(&db_b)
+                .await?;
+        assert_eq!(updated.0, "Cloud Updated");
+
+        // A remote delete must also apply to the restored baseline.
+        sqlx::query("DELETE FROM notes WHERE id = 'cloud-1'")
+            .execute(&db_a)
+            .await?;
+        let remote = export_changes_since(&db_a, 0).await?;
+        apply_changes(&db_b, &remote).await?;
+        let deleted: (i64,) =
+            sqlx::query_as("SELECT count(*) FROM notes WHERE id = 'cloud-1'")
+                .fetch_one(&db_b)
+                .await?;
+        assert_eq!(deleted.0, 0, "remote delete must apply to a restored row");
+
+        // A normal local write after the restore must be tracked again.
+        sqlx::query(
+            "INSERT INTO notes (id, title, content, content_plain, tags, aliases,              is_favorite, is_folder, parent_id, created_at, updated_at)              VALUES ('after-1', 'After Note', 'body', 'body', '[]', '[]', 0, 0, NULL, ?, ?)",
+        )
+        .bind("2026-01-01T00:00:00Z")
+        .bind("2026-01-01T00:00:00Z")
+        .execute(&db_b)
+        .await?;
+        let after_local: (i64,) =
+            sqlx::query_as("SELECT count(*) FROM crsql_changes WHERE site_id = ?")
+                .bind(&b_site)
+                .fetch_one(&db_b)
+                .await?;
+        assert!(
+            after_local.0 > before.0,
+            "local writes after restore must still be recorded"
+        );
 
         sqlx::query("SELECT crsql_finalize()").execute(&db_a).await?;
         sqlx::query("SELECT crsql_finalize()").execute(&db_b).await?;

@@ -1,45 +1,19 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" role="img" aria-label="Siku Siku">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" width="32" height="32" role="img" aria-label="思库 Siku">
+  <title>思库 Siku</title>
   <defs>
-    <!-- 背景：深青黑，顶部微亮增加纵深 -->
-    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
-      <stop offset="0%" stop-color="#16293E"/>
-      <stop offset="100%" stop-color="#0A141F"/>
+    <linearGradient id="siku-grad" x1="0.1" y1="0" x2="0.9" y2="1">
+      <stop offset="0" stop-color="#24D3BC"/>
+      <stop offset="0.52" stop-color="#2B9BFF"/>
+      <stop offset="1" stop-color="#4A63F5"/>
     </linearGradient>
-    <!-- 方块：青蓝渐变，顶部提亮 -->
-    <linearGradient id="cell" x1="0" y1="0" x2="0" y2="1">
-      <stop offset="0%" stop-color="#7FE9FC"/>
-      <stop offset="100%" stop-color="#17B6D6"/>
-    </linearGradient>
-    <!-- 光晕：收紧、提亮，置于方块之后只在十字间隙透出 -->
-    <radialGradient id="glow" cx="50%" cy="50%" r="50%">
-      <stop offset="0%" stop-color="#FFC94D" stop-opacity="0.6"/>
-      <stop offset="60%" stop-color="#FB8500" stop-opacity="0.18"/>
-      <stop offset="100%" stop-color="#FB8500" stop-opacity="0"/>
-    </radialGradient>
-    <!-- 火花：中心亮、尖端深 -->
-    <radialGradient id="spark" cx="50%" cy="50%" r="50%">
-      <stop offset="0%" stop-color="#FFD166"/>
-      <stop offset="100%" stop-color="#F97316"/>
-    </radialGradient>
   </defs>
-
-  <!-- 圆角背景（macOS squircle 比例 ~22%） -->
-  <rect x="0" y="0" width="1024" height="1024" rx="224" fill="url(#bg)"/>
-
-  <!-- 内侧细描边：深色桌面下的边缘界定 -->
-  <rect x="14" y="14" width="996" height="996" rx="210" fill="none" stroke="#FFFFFF" stroke-opacity="0.08" stroke-width="4"/>
-
-  <!-- 中心光晕：画在方块之后，只在十字间隙可见，避免染脏方块 -->
-  <circle cx="512" cy="512" r="270" fill="url(#glow)"/>
-
-  <!-- 四库方块：gap 96，16px 下仍可分辨 -->
-  <g fill="url(#cell)">
-    <rect x="152" y="152" width="312" height="312" rx="64"/>
-    <rect x="560" y="152" width="312" height="312" rx="64"/>
-    <rect x="152" y="560" width="312" height="312" rx="64"/>
-    <rect x="560" y="560" width="312" height="312" rx="64"/>
-  </g>
-
-  <!-- 中心火花：实心四角星（无白心，避免甜甜圈感） -->
-  <path d="M 512 372 Q 542 482 652 512 Q 542 542 512 652 Q 482 542 372 512 Q 482 482 512 372 Z" fill="url(#spark)"/>
+  <!-- 单一路径：外轮廓 + 星孔子路径，fill-rule=evenodd 挖空 -->
+  <path fill="url(#siku-grad)" fill-rule="evenodd" d="
+    M 9.6 2.4 H 22.4 Q 29.6 2.4 29.6 9.6 V 22.4 Q 29.6 29.6 22.4 29.6
+    H 9.6 Q 2.4 29.6 2.4 22.4 V 9.6 Q 2.4 2.4 9.6 2.4 Z
+    M 16 6.2
+    C 16 11.492 20.508 16 25.8 16
+    C 20.508 16 16 20.508 16 25.8
+    C 16 20.508 11.492 16 6.2 16
+    C 11.492 16 16 11.492 16 6.2 Z"/>
 </svg>

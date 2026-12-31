@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Generate the full desktop icon set from public/logo-icon-v2.svg.
+"""Generate the full desktop icon set from src-tauri/brand/siku-mark.svg.
 
 Outputs PNGs + ICO + ICNS into src-tauri/icons/.
 Requires: cairosvg (SVG render — ImageMagick's built-in MSVG renderer drops
@@ -19,7 +19,7 @@ except ImportError:
     IcnsFile = None
 
 ROOT = Path(__file__).parent.parent
-SVG_SRC = ROOT / "public" / "logo-icon-v2.svg"
+SVG_SRC = ROOT / "src-tauri" / "brand" / "siku-mark.svg"
 OUT_DIR = ROOT / "src-tauri" / "icons"
 
 # Base PNG sizes (named {w}x{h}.png)
@@ -31,7 +31,7 @@ TILE_SIZES = [30, 44, 71, 89, 107, 142, 150, 284, 310]
 # Special outputs: (filename, size)
 SPECIAL_SIZES = [
     ("icon.png", 512),          # main app icon
-    ("StoreLogo.png", 256),     # Microsoft Store logo
+    ("StoreLogo.png", 50),      # Microsoft Store logo
     ("128x128@2x.png", 256),    # macOS retina
 ]
 

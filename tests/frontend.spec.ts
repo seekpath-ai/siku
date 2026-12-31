@@ -150,7 +150,7 @@ test.describe('思库 E2E', () => {
 
     const primary = await page.evaluate(() =>
       getComputedStyle(document.documentElement).getPropertyValue('--primary').trim());
-    expect(primary).toBe('230 126 34');
+    expect(primary).toBe('43 155 255');
   });
 
   // ===== 截图 =====

@@ -67,7 +67,7 @@ export function GraphPanel({ activeNoteId, nodes, edges, lockedIds, onNodeClick,
   }, [nodes, edges, activeNoteId, lockedIds]);
 
   const palette = useMemo(() => ({
-    active: graphCssColor('--primary', '230 126 34'),
+    active: graphCssColor('--primary', '43 155 255'),
     link: graphLinkAlpha(0.25),
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }), [themeVersion]);

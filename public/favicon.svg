@@ -1,0 +1,19 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" width="32" height="32" role="img" aria-label="思库 Siku">
+  <title>思库 Siku</title>
+  <defs>
+    <linearGradient id="siku-grad" x1="0.1" y1="0" x2="0.9" y2="1">
+      <stop offset="0" stop-color="#24D3BC"/>
+      <stop offset="0.52" stop-color="#2B9BFF"/>
+      <stop offset="1" stop-color="#4A63F5"/>
+    </linearGradient>
+  </defs>
+  <!-- 单一路径：外轮廓 + 星孔子路径，fill-rule=evenodd 挖空 -->
+  <path fill="url(#siku-grad)" fill-rule="evenodd" d="
+    M 9.6 2.4 H 22.4 Q 29.6 2.4 29.6 9.6 V 22.4 Q 29.6 29.6 22.4 29.6
+    H 9.6 Q 2.4 29.6 2.4 22.4 V 9.6 Q 2.4 2.4 9.6 2.4 Z
+    M 16 6.2
+    C 16 11.492 20.508 16 25.8 16
+    C 20.508 16 16 20.508 16 25.8
+    C 16 20.508 11.492 16 6.2 16
+    C 11.492 16 16 11.492 16 6.2 Z"/>
+</svg>

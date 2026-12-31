@@ -1,41 +1,19 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 400" role="img" aria-label="思库 Siku">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" width="32" height="32" role="img" aria-label="思库 Siku">
+  <title>思库 Siku</title>
   <defs>
-    <radialGradient id="splashSpark" cx="50%" cy="50%" r="50%">
-      <stop offset="0%" stop-color="#FFB703" stop-opacity="0.9"/>
-      <stop offset="60%" stop-color="#FB8500" stop-opacity="0.5"/>
-      <stop offset="100%" stop-color="#FB8500" stop-opacity="0"/>
-    </radialGradient>
-    <!-- 火花本体：中心亮、尖端深（与图标四角星一致） -->
-    <radialGradient id="splashStar" cx="50%" cy="50%" r="50%">
-      <stop offset="0%" stop-color="#FFD166"/>
-      <stop offset="100%" stop-color="#F97316"/>
-    </radialGradient>
+    <linearGradient id="siku-grad" x1="0.1" y1="0" x2="0.9" y2="1">
+      <stop offset="0" stop-color="#24D3BC"/>
+      <stop offset="0.52" stop-color="#2B9BFF"/>
+      <stop offset="1" stop-color="#4A63F5"/>
+    </linearGradient>
   </defs>
-
-  <style>
-    @keyframes pulse-core {
-      0%, 100% { opacity: 0.85; transform: scale(1); }
-      50% { opacity: 1; transform: scale(1.08); }
-    }
-    .spark-core {
-      animation: pulse-core 2.4s ease-in-out infinite;
-      transform-origin: 200px 200px;
-    }
-  </style>
-
-  <!-- 透明背景，由 splashscreen.html 提供底色 -->
-
-  <!-- 四库方块 -->
-  <g fill="#22D3EE">
-    <rect x="68" y="68" width="122" height="122" rx="26"/>
-    <rect x="210" y="68" width="122" height="122" rx="26"/>
-    <rect x="68" y="210" width="122" height="122" rx="26"/>
-    <rect x="210" y="210" width="122" height="122" rx="26"/>
-  </g>
-
-  <!-- 中心火花：实心四角星（与图标 master 设计一致），外圈光晕保留 -->
-  <g class="spark-core">
-    <circle cx="200" cy="200" r="34" fill="url(#splashSpark)"/>
-    <path d="M 200 161.7 Q 208.2 191.8 238.3 200 Q 208.2 208.2 200 238.3 Q 191.8 208.2 161.7 200 Q 191.8 191.8 200 161.7 Z" fill="url(#splashStar)"/>
-  </g>
+  <!-- 单一路径：外轮廓 + 星孔子路径，fill-rule=evenodd 挖空 -->
+  <path fill="url(#siku-grad)" fill-rule="evenodd" d="
+    M 9.6 2.4 H 22.4 Q 29.6 2.4 29.6 9.6 V 22.4 Q 29.6 29.6 22.4 29.6
+    H 9.6 Q 2.4 29.6 2.4 22.4 V 9.6 Q 2.4 2.4 9.6 2.4 Z
+    M 16 6.2
+    C 16 11.492 20.508 16 25.8 16
+    C 20.508 16 16 20.508 16 25.8
+    C 16 20.508 11.492 16 6.2 16
+    C 11.492 16 16 11.492 16 6.2 Z"/>
 </svg>

@@ -1,4 +1,4 @@
-//! set_app_theme: switch the UI theme from chat ("换成护眼绿" / "强调色改成橙色").
+//! set_app_theme: switch the UI theme from chat ("换成护眼绿" / "强调色改成蓝色").
 //!
 //! Writes `theme_preset` / `theme_overrides` into AppSettings and emits
 //! `app:settings_changed`; every webview re-applies the CSS variables live
@@ -88,7 +88,7 @@ impl Tool for SetAppThemeTool {
     }
 
     fn description(&self) -> &str {
-        "Change the app's UI theme. Applies immediately. Use `preset` for a whole theme (default-dark 深色 / light 浅色 / eye-care 护眼绿 / ocean 深蓝), and/or individual color overrides like accent=\"#e67e22\" (semantic keys: accent, accent_hover, background, surface, hover, border, text, text_secondary, muted, primary_brand, warning, danger, code_bg). `reset=true` restores the default dark theme and clears all overrides. Changes persist across restarts and sync to the user's other devices."
+        "Change the app's UI theme. Applies immediately. Use `preset` for a whole theme (default-dark 深色 / light 浅色 / eye-care 护眼绿 / ocean 深蓝), and/or individual color overrides like accent=\"#2b9bff\" (semantic keys: accent, accent_hover, background, surface, hover, border, text, text_secondary, muted, primary_brand, warning, danger, code_bg). `reset=true` restores the default dark theme and clears all overrides. Changes persist across restarts and sync to the user's other devices."
     }
 
     fn parameters(&self) -> Vec<ToolParameter> {

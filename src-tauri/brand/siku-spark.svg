@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" width="32" height="32" role="img" aria-label="思库">
+  <title>思库 · 星芒</title>
+  <!-- 单色星芒（去容器）：系统托盘、单色印刷、内联装饰用，currentColor 随文字取色 -->
+  <path fill="currentColor" d="
+    M 16 2
+    C 16 9.56 22.44 16 30 16
+    C 22.44 16 16 22.44 16 30
+    C 16 22.44 9.56 16 2 16
+    C 9.56 16 16 9.56 16 2 Z"/>
+</svg>

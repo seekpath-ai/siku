@@ -1186,7 +1186,7 @@ export interface AppSettings {
   homepage?: string | null;
   /** UI theme preset id; absent = default dark. */
   theme_preset?: string | null;
-  /** Semantic color overrides on top of the preset, e.g. { accent: "#e67e22" }. */
+  /** Semantic color overrides on top of the preset, e.g. { accent: "#2b9bff" }. */
   theme_overrides?: Record<string, string> | null;
 
   // Browser automation (L1)

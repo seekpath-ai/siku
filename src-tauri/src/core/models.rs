@@ -552,7 +552,7 @@ pub struct AppSettings {
     /// UI theme preset id (e.g. "default-dark", "light"); None/absent = default dark.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub theme_preset: Option<String>,
-    /// Semantic color overrides on top of the preset, e.g. {"accent": "#e67e22"}.
+    /// Semantic color overrides on top of the preset, e.g. {"accent": "#2b9bff"}.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub theme_overrides: Option<std::collections::HashMap<String, String>>,
 

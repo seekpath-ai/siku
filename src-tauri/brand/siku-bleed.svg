@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" width="32" height="32" role="img" aria-label="思库 Siku">
+  <title>思库 Siku（满幅版）</title>
+  <defs>
+    <linearGradient id="siku-bleed-grad" x1="0.1" y1="0" x2="0.9" y2="1">
+      <stop offset="0" stop-color="#24D3BC"/>
+      <stop offset="0.52" stop-color="#2B9BFF"/>
+      <stop offset="1" stop-color="#4A63F5"/>
+    </linearGradient>
+  </defs>
+  <!-- 圆角交给系统裁：apple-touch-icon / maskable / 商店磁贴 -->
+  <path fill="url(#siku-bleed-grad)" fill-rule="evenodd" d="
+    M 0 0 H 32 V 32 H 0 Z
+    M 16 6.2
+    C 16 11.492 20.508 16 25.8 16
+    C 20.508 16 16 20.508 16 25.8
+    C 16 20.508 11.492 16 6.2 16
+    C 11.492 16 16 11.492 16 6.2 Z"/>
+</svg>

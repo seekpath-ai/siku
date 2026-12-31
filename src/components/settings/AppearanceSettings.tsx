@@ -55,7 +55,7 @@ export function AppearanceSettings() {
       <section>
         <h2 className="text-base font-medium text-text-primary mb-1">主题</h2>
         <p className="text-[12px] text-text-secondary mb-4">
-          立即生效，无需重启。也可以在对话里直接说「换成护眼绿」「强调色改成橙色」。
+          立即生效，无需重启。也可以在对话里直接说「换成护眼绿」「强调色改成蓝色」。
         </p>
         <div className="grid grid-cols-2 gap-3">
           {THEME_PRESETS.map((preset) => {

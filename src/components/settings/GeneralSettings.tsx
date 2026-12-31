@@ -182,7 +182,7 @@ export function GeneralSettings() {
         >
           {/* Pet ball preview */}
           <div
-            className={`w-11 h-11 rounded-full bg-gradient-to-br from-primary to-amber-700 flex items-center justify-center shadow-lg shrink-0 transition-opacity ${
+            className={`w-11 h-11 rounded-full bg-gradient-to-br from-[#24D3BC] to-[#4A63F5] flex items-center justify-center shadow-lg shrink-0 transition-opacity ${
               showPet ? 'opacity-100' : 'opacity-40'
             }`}
           >

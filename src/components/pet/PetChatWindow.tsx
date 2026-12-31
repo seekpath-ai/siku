@@ -77,7 +77,7 @@ export function PetChatWindow() {
         data-tauri-drag-region="deep"
         className="titlebar-drag flex items-center gap-2 h-[36px] px-2 bg-surface border-b border-surface-hover shrink-0 select-none"
       >
-        <div className="w-5 h-5 rounded-full bg-gradient-to-br from-primary to-amber-700 flex items-center justify-center shrink-0">
+        <div className="w-5 h-5 rounded-full bg-gradient-to-br from-[#24D3BC] to-[#4A63F5] flex items-center justify-center shrink-0">
           <Bot size={11} className="text-background" />
         </div>
         <span className="text-xs font-medium text-text-secondary flex-1 truncate">

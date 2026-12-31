@@ -47,7 +47,7 @@ export function MergeBlocksDialog({ isOpen, blocks, busy, error, onClose, onConf
         {error && <div className="mt-2 text-[11px] text-red-400">{error}</div>}
         <div className="mt-4 flex justify-end gap-2">
           <button onClick={onClose} disabled={busy} className="rounded border border-surface-hover px-3 py-1.5 text-xs text-text-secondary hover:bg-surface-hover disabled:opacity-40">取消</button>
-          <button onClick={onConfirm} disabled={busy} className="inline-flex items-center gap-1.5 rounded bg-primary px-3 py-1.5 text-xs text-white disabled:opacity-40">
+          <button onClick={onConfirm} disabled={busy} className="inline-flex items-center gap-1.5 rounded bg-primary px-3 py-1.5 text-xs text-primary-foreground disabled:opacity-40">
             {busy ? <Loader2 size={12} className="animate-spin" /> : <Layers size={12} />}
             {busy ? '合并中…' : '合并'}
           </button>

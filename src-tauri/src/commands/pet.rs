@@ -1,9 +1,9 @@
-//! Pet skin commands: `.codex-pet`-compatible sprite pets.
+//! Pet skin commands: sprite pets from legacy pet packs.
 //!
 //! Sources scanned (first match wins on id):
 //! - `{app_data_dir}/pets/<id>/` — user-installed pets
-//! - `$CODEX_HOME/pets/<id>/` or `~/.codex/pets/<id>/` — pets installed for
-//!   Codex show up automatically (read-only), same as the DSH plugin.
+//! - `$CODEX_HOME/pets/<id>/` or `~/.codex/pets/<id>/` — legacy pet packs
+//!   show up automatically (read-only).
 //!
 //! Manifest is `pet.json` (legacy `avatar.json` accepted): id, displayName,
 //! description, spritesheetPath (default `spritesheet.webp`), frame
@@ -115,7 +115,7 @@ pub struct PetFrame {
 
 // Manual impl: serde's per-field defaults only apply when a (partial) frame
 // object is present; a missing `frame` key falls back to `Default::default()`,
-// which must also be the codex default 192×208.
+// which must also be the legacy default 192×208.
 impl Default for PetFrame {
     fn default() -> Self {
         Self { width: 192, height: 208 }
@@ -177,11 +177,11 @@ fn home_dir() -> Option<PathBuf> {
 
 fn pet_dirs(app_data_dir: &Path) -> Vec<(PathBuf, &'static str)> {
     let mut dirs = vec![(app_data_dir.join("pets"), "app")];
-    let codex_home = std::env::var_os("CODEX_HOME")
+    let pet_home = std::env::var_os("CODEX_HOME")
         .map(PathBuf::from)
         .or_else(|| home_dir().map(|h| h.join(".codex")));
-    if let Some(home) = codex_home {
-        dirs.push((home.join("pets"), "codex"));
+    if let Some(home) = pet_home {
+        dirs.push((home.join("pets"), "legacy"));
     }
     dirs
 }
@@ -559,7 +559,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn scan_finds_codex_manifest_and_skips_broken() {
+    fn scan_finds_legacy_pet_manifest_and_skips_broken() {
         let root = std::env::temp_dir().join(format!("siku-pets-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         let good = root.join("pets").join("rocky");

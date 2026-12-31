@@ -231,7 +231,7 @@ export function Combobox({ value, onChange, options, placeholder, id }: Props) {
           }}
           onKeyDown={handleKeyDown}
           placeholder={placeholder}
-          className="w-full bg-surface border border-surface-hover rounded-lg pl-3 pr-9 py-2 text-sm text-text-primary focus:outline-none focus:border-primary"
+          className="w-full bg-surface border border-surface-hover rounded-lg pl-3 pr-9 py-2 text-sm text-text-primary focus:outline-none focus:border-focus"
         />
         <button
           type="button"

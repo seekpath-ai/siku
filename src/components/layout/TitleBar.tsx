@@ -620,7 +620,7 @@ export function TitleBar() {
               </button>
               <button
                 onClick={() => { const run = pendingClose.run; setPendingClose(null); run(); }}
-                className="rounded bg-primary px-3 py-1.5 text-xs text-white hover:bg-primary/90"
+                className="rounded bg-primary px-3 py-1.5 text-xs text-primary-foreground hover:bg-primary-hover"
               >
                 继续后台生成
               </button>

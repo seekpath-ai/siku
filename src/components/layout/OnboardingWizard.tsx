@@ -149,7 +149,7 @@ export function OnboardingWizard({ onDone }: Props) {
               <button
                 onClick={() => jumpTo('/chat')}
                 disabled={!modelReady}
-                className="flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-primary text-white text-sm font-medium hover:opacity-90 disabled:opacity-40 transition-opacity"
+                className="flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-primary text-primary-foreground text-sm font-medium hover:bg-primary-hover disabled:opacity-40 transition-opacity"
                 title={modelReady ? undefined : '先在上一步配置模型'}
               >
                 <MessageSquare size={15} />
@@ -188,7 +188,7 @@ export function OnboardingWizard({ onDone }: Props) {
             )}
             <button
               onClick={() => setStep((s) => s + 1)}
-              className="px-6 py-2 rounded-lg bg-primary text-white text-sm font-medium hover:opacity-90 transition-opacity"
+              className="px-6 py-2 rounded-lg bg-primary text-primary-foreground text-sm font-medium hover:bg-primary-hover transition-opacity"
             >
               下一步
             </button>

@@ -518,7 +518,7 @@ export function AiTableDialog() {
                       setColumns((prev) => prev.map((c, j) => (j === i ? { ...c, key: e.target.value } : c)))
                     }
                     placeholder="列名（如：样本量）"
-                    className="flex-1 min-w-0 bg-background border border-surface-hover rounded px-2 py-1 text-[12px] text-text-primary outline-none focus:border-primary/50"
+                    className="flex-1 min-w-0 bg-background border border-surface-hover rounded px-2 py-1 text-[12px] text-text-primary outline-none focus:border-focus"
                   />
                   <button
                     onClick={() => setColumns((prev) => prev.filter((_, j) => j !== i))}
@@ -535,7 +535,7 @@ export function AiTableDialog() {
                   }
                   placeholder="提取说明（留空则按列名提取）"
                   rows={3}
-                  className="w-full min-h-[64px] max-h-40 resize-y overflow-y-auto bg-background border border-surface-hover rounded px-2 py-1 text-[11px] text-text-primary outline-none focus:border-primary/50"
+                  className="w-full min-h-[64px] max-h-40 resize-y overflow-y-auto bg-background border border-surface-hover rounded px-2 py-1 text-[11px] text-text-primary outline-none focus:border-focus"
                 />
                 {/* 检索词：这一列到底拿什么词去全文里找证据。可查看、可改、可重算 ——
                     "没抽到"十有八九是检索词没命中，用户必须能干预。 */}
@@ -595,7 +595,7 @@ export function AiTableDialog() {
                               if (e.key === 'Escape') setTermsOpen((prev) => ({ ...prev, [key]: false }));
                             }}
                             placeholder="空格或逗号分隔，回车保存；清空回车=恢复默认"
-                            className="w-full bg-background border border-surface-hover rounded px-1.5 py-1 text-[10px] text-text-primary outline-none focus:border-primary/50"
+                            className="w-full bg-background border border-surface-hover rounded px-1.5 py-1 text-[10px] text-text-primary outline-none focus:border-focus"
                           />
                           <div className="flex gap-1">
                             <button
@@ -799,7 +799,7 @@ export function AiTableDialog() {
                   <button
                     onClick={() => void startRun()}
                     disabled={totalCells > 0 && pendingCells === 0}
-                    className="flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-primary text-black text-[12px] font-medium hover:bg-primary/90 disabled:opacity-40"
+                    className="flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-primary text-primary-foreground text-[12px] font-medium hover:bg-primary-hover disabled:opacity-40"
                   >
                     <Play size={12} />
                     {doneCells === 0

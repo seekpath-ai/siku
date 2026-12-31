@@ -12,26 +12,26 @@ export function ReasoningBlock({ content, streaming }: Props) {
   if (!content) return null;
 
   return (
-    <div className="rounded-lg border border-codex-border/70 bg-codex-surface/40 overflow-hidden mb-2">
+    <div className="rounded-lg border border-chat-border/70 bg-chat-surface/40 overflow-hidden mb-2">
       <button
         onClick={() => setExpanded(!expanded)}
-        className="flex items-center gap-2 w-full px-3 py-2 text-left hover:bg-codex-hover/50 transition-colors"
+        className="flex items-center gap-2 w-full px-3 py-2 text-left hover:bg-chat-hover/50 transition-colors"
       >
-        <Brain size={14} className="text-codex-accent" />
-        <span className="text-[12px] font-medium text-codex-secondary">
+        <Brain size={14} className="text-chat-indicator" />
+        <span className="text-[12px] font-medium text-chat-secondary">
           {streaming ? '正在思考' : '思考过程'}
         </span>
         {expanded ? (
-          <ChevronDown size={14} className="ml-auto text-codex-muted" />
+          <ChevronDown size={14} className="ml-auto text-chat-muted" />
         ) : (
-          <ChevronRight size={14} className="ml-auto text-codex-muted" />
+          <ChevronRight size={14} className="ml-auto text-chat-muted" />
         )}
       </button>
 
       {expanded && (
-        <div className="px-3 py-2 border-t border-codex-border/50">
+        <div className="px-3 py-2 border-t border-chat-border/50">
           <div className="prose prose-sm prose-invert max-w-none">
-            <pre className="text-[12px] leading-relaxed whitespace-pre-wrap text-codex-secondary font-mono bg-transparent p-0 border-0">
+            <pre className="text-[12px] leading-relaxed whitespace-pre-wrap text-chat-secondary font-mono bg-transparent p-0 border-0">
               {content}
             </pre>
           </div>

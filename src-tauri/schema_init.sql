@@ -265,7 +265,7 @@ CREATE TABLE IF NOT EXISTS embeddings (
     created_at TEXT NOT NULL
 );
 
--- projects: Codex-style project (a local folder the agent works in).
+-- projects: a local folder the agent works in.
 -- CRR shape (OPTIONAL_SYNC_TABLES): NOT NULL PK + defaults; `path` is
 -- device-local (see non_syncable_column) so each device binds its own folder.
 CREATE TABLE IF NOT EXISTS projects (

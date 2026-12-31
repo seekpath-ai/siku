@@ -128,17 +128,17 @@ export function FileAttachmentCard({
   };
 
   const statusNode = retrying ? (
-      <span className="inline-flex items-center gap-1 text-codex-muted">
+      <span className="inline-flex items-center gap-1 text-chat-muted">
         <Loader2 size={10} className="animate-spin" />
         重试中
       </span>
     ) : status === 'pending' ? (
-      <span className="inline-flex items-center gap-1 text-codex-muted">
+      <span className="inline-flex items-center gap-1 text-chat-muted">
         <Loader2 size={10} className="animate-spin" />
         发送中
       </span>
     ) : inboundArtifact ? (
-      <span className="text-codex-muted">远程附件</span>
+      <span className="text-chat-muted">远程附件</span>
     ) : status === 'failed' ? (
       <span
         className="inline-flex items-center gap-1 text-danger"
@@ -148,7 +148,7 @@ export function FileAttachmentCard({
         发送失败
       </span>
     ) : (
-      <span className="text-codex-muted">已发送到手机</span>
+      <span className="text-chat-muted">已发送到手机</span>
     );
 
   return (
@@ -158,23 +158,23 @@ export function FileAttachmentCard({
       onClick={openFile}
       disabled={missing || status === 'pending' || (!att.path && !att.artifact_id)}
       title={missing ? '文件尚未同步到本机' : att.path || name}
-      className="group flex items-center gap-2 max-w-[280px] rounded-lg border border-codex-border/60 bg-codex-surface/80 px-2.5 py-2 text-left hover:border-codex-accent/50 disabled:cursor-default disabled:hover:border-codex-border/60"
+      className="group flex items-center gap-2 max-w-[280px] rounded-lg border border-chat-border/60 bg-chat-surface/80 px-2.5 py-2 text-left hover:border-chat-indicator/50 disabled:cursor-default disabled:hover:border-chat-border/60"
     >
       {thumb && !missing ? (
         <img
           src={thumb}
           alt={name}
-          className="h-9 w-9 shrink-0 rounded object-cover border border-codex-border/50"
+          className="h-9 w-9 shrink-0 rounded object-cover border border-chat-border/50"
           onError={() => setMissing(true)}
         />
       ) : (
-        <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded bg-codex-hover text-codex-muted">
+        <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded bg-chat-hover text-chat-muted">
           <Icon size={16} />
         </span>
       )}
       <span className="min-w-0 flex-1">
-        <span className="block truncate text-[12px] text-codex-primary">{name}</span>
-        <span className="flex items-center gap-1.5 text-[10px] text-codex-muted">
+        <span className="block truncate text-[12px] text-chat-primary">{name}</span>
+        <span className="flex items-center gap-1.5 text-[10px] text-chat-muted">
           {size && <span>{size}</span>}
           {size && <span>·</span>}
           {statusNode}
@@ -182,7 +182,7 @@ export function FileAttachmentCard({
         </span>
       </span>
       {!missing && status !== 'pending' && (att.path || att.artifact_id) && (
-        <ExternalLink size={11} className="shrink-0 text-codex-muted opacity-0 group-hover:opacity-100" />
+        <ExternalLink size={11} className="shrink-0 text-chat-muted opacity-0 group-hover:opacity-100" />
       )}
     </button>
       {canRetry && (
@@ -190,7 +190,7 @@ export function FileAttachmentCard({
           <button
             type="button"
             onClick={() => void retry()}
-            className="text-codex-accent hover:underline"
+            className="text-chat-indicator hover:underline"
             title={att.error || '重新发送这个文件'}
           >
             重新发送

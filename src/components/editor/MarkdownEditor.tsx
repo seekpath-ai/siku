@@ -2320,8 +2320,8 @@ const editorTheme = EditorView.theme({
   '.cm-scroller': { fontFamily: 'inherit', lineHeight: '1.65' },
   '.cm-gutters': {
     backgroundColor: 'transparent',
-    borderRight: '1px solid rgb(var(--codex-primary) / 0.06)',
-    color: 'rgb(var(--codex-primary) / 0.25)',
+    borderRight: '1px solid rgb(var(--chat-primary) / 0.06)',
+    color: 'rgb(var(--chat-primary) / 0.25)',
     paddingRight: '2px',
   },
   // oneDark is always applied (below) for its syntax palette; its neutral

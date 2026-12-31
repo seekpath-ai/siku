@@ -5,7 +5,7 @@ interface Props {
   children: ReactNode;
   /** 折叠时的最大可见高度（px），超过该高度才出现折叠。 */
   maxHeight?: number;
-  /** 渐变遮罩的起始色类名，必须与气泡背景一致，如 'from-codex-surface'。 */
+  /** 渐变遮罩的起始色类名，必须与气泡背景一致，如 'from-chat-surface'。 */
   gradientFrom: string;
   buttonClassName?: string;
 }

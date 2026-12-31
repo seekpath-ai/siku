@@ -30,7 +30,7 @@ export function PasswordPrompt({ error, onSubmit }: PasswordPromptProps) {
           onChange={(e) => setPassword(e.target.value)}
           placeholder="输入密码..."
           autoFocus
-          className="mb-3 w-full rounded-lg border border-surface-hover bg-background px-3 py-2 text-sm text-text-primary outline-none placeholder:text-text-secondary/40 focus:border-primary"
+          className="mb-3 w-full rounded-lg border border-surface-hover bg-background px-3 py-2 text-sm text-text-primary outline-none placeholder:text-text-secondary/40 focus:border-focus"
         />
         {error && (
           <div className="mb-3 flex items-start gap-1.5 text-xs text-red-400">
@@ -41,7 +41,7 @@ export function PasswordPrompt({ error, onSubmit }: PasswordPromptProps) {
         <button
           type="submit"
           disabled={!password}
-          className="w-full rounded-lg bg-primary px-3 py-2 text-sm font-medium text-primary-foreground hover:bg-primary/90 disabled:cursor-not-allowed disabled:opacity-50"
+          className="w-full rounded-lg bg-primary px-3 py-2 text-sm font-medium text-primary-foreground hover:bg-primary-hover disabled:cursor-not-allowed disabled:opacity-50"
         >
           解锁
         </button>

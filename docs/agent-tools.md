@@ -689,7 +689,7 @@ PDF 结果提示可接 `paper_import`。
 
 | 参数 | 类型 | 必填 | 说明 |
 |------|------|------|------|
-| `preset` | string | ❌ | 预设：`default-dark`（深色）/ `light`（浅色）/ `eye-care`（护眼绿）/ `ocean`（深蓝） |
+| `preset` | string | ❌ | 预设：`default-dark`（深色）/ `light`（浅色）/ `eye-care`（护眼绿）/ `ocean`（深蓝）/ `ink-dark`（玄墨）/ `ink-light`（素白） |
 | `reset` | boolean | ❌ | `true` 恢复默认深色并清空全部覆盖 |
 | `accent` 等 | string | ❌ | 单色调覆盖（hex）：`accent`、`accent_hover`、`background`、`surface`、`hover`、`border`、`text`、`text_secondary`、`muted`、`primary_brand`、`warning`、`danger`、`code_bg` |
 

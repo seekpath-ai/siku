@@ -58,7 +58,7 @@ export function PaperExportModeDialog({ isOpen, format, hasTranslations, initial
           </button>
           <button
             onClick={() => onConfirm(selectedMode)}
-            className="rounded bg-primary px-3 py-1.5 text-xs text-white hover:bg-primary/90"
+            className="rounded bg-primary px-3 py-1.5 text-xs text-primary-foreground hover:bg-primary-hover"
           >
             开始导出
           </button>

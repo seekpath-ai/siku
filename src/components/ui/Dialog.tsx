@@ -94,7 +94,7 @@ export function Dialog() {
                 onChange={(e) => setInputValue(e.target.value)}
                 placeholder={promptOptions?.placeholder}
                 rows={8}
-                className="mt-3 w-full rounded-lg bg-background border border-surface-hover px-3 py-2 text-sm font-mono text-text-primary placeholder:text-text-secondary/40 focus:outline-none focus:border-primary/50 resize-y"
+                className="mt-3 w-full rounded-lg bg-background border border-surface-hover px-3 py-2 text-sm font-mono text-text-primary placeholder:text-text-secondary/40 focus:outline-none focus:border-focus resize-y"
               />
             ) : (
               <input
@@ -103,7 +103,7 @@ export function Dialog() {
                 value={inputValue}
                 onChange={(e) => setInputValue(e.target.value)}
                 placeholder={promptOptions?.placeholder}
-                className="mt-3 w-full h-9 rounded-lg bg-background border border-surface-hover px-3 text-sm text-text-primary placeholder:text-text-secondary/40 focus:outline-none focus:border-primary/50"
+                className="mt-3 w-full h-9 rounded-lg bg-background border border-surface-hover px-3 text-sm text-text-primary placeholder:text-text-secondary/40 focus:outline-none focus:border-focus"
               />
             )
           )}

@@ -17,12 +17,12 @@ function App() {
       <p className="text-[#9CA3AF] mb-8">让灵感涌动</p>
       <div className="flex gap-2 mb-4">
         <input
-          className="px-4 py-2 rounded bg-surface border border-surface-hover focus:border-primary outline-none"
+          className="px-4 py-2 rounded bg-surface border border-surface-hover focus:border-focus outline-none"
           onChange={(e) => setName(e.currentTarget.value)}
           placeholder="输入你的名字"
         />
         <button
-          className="px-4 py-2 rounded bg-primary text-white hover:bg-primary/90 transition-colors"
+          className="px-4 py-2 rounded bg-primary text-primary-foreground hover:bg-primary-hover transition-colors"
           onClick={greet}
         >
           问候

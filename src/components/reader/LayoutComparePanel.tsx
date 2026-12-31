@@ -290,7 +290,7 @@ export function LayoutComparePanel({
           <button
             onClick={onGenerate}
             disabled={generating || loading}
-            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-primary text-white text-xs font-medium disabled:opacity-50"
+            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-primary text-primary-foreground text-xs font-medium disabled:opacity-50"
           >
             {generating || loading ? <Loader2 size={13} className="animate-spin" /> : <Sparkles size={13} />}
             {loading
@@ -339,7 +339,7 @@ export function LayoutComparePanel({
   return (
     <div className="relative flex h-full min-h-0">
       {immersive && tocOpen && tocPinned && headings.length > 0 && (
-        <aside className="flex w-[220px] shrink-0 flex-col border-r border-surface-hover bg-background/50">
+        <aside className="flex w-[220px] shrink-0 flex-col border-r border-surface-hover bg-sidebar/50">
           <div className="flex items-center justify-between border-b border-surface-hover/60 px-3 py-2">
             <span className="flex items-center gap-1.5 text-[11px] text-text-secondary"><ListTree size={12} />目录</span>
             {onCloseToc && <button onClick={onCloseToc} className="text-text-secondary/50 hover:text-text-primary" title="关闭目录"><X size={12} /></button>}
@@ -673,7 +673,7 @@ export function LayoutComparePanel({
                             setSavingEdit(true);
                             void onUpdateBlock(page.page, block, { markdown: draft }).then(() => setEditingId(null)).finally(() => setSavingEdit(false));
                           }}
-                          className="rounded bg-primary px-2 py-0.5 text-[10px] text-white disabled:opacity-50"
+                          className="rounded bg-primary px-2 py-0.5 text-[10px] text-primary-foreground disabled:opacity-50"
                           disabled={savingEdit}
                         >
                           {savingEdit ? '保存中…' : '保存'}
@@ -871,7 +871,7 @@ export function LayoutComparePanel({
       )}
       </div>
       {immersive && tocOpen && !tocPinned && headings.length > 0 && (
-        <aside className="absolute inset-y-0 left-0 z-30 flex w-[240px] flex-col border-r border-surface-hover bg-background shadow-xl">
+        <aside className="absolute inset-y-0 left-0 z-30 flex w-[240px] flex-col border-r border-surface-hover bg-sidebar shadow-xl">
           <div className="flex items-center justify-between border-b border-surface-hover/60 px-3 py-2">
             <span className="flex items-center gap-1.5 text-[11px] text-text-secondary"><ListTree size={12} />目录</span>
             {onCloseToc && <button onClick={onCloseToc} className="text-text-secondary/50 hover:text-text-primary" title="关闭目录"><X size={12} /></button>}

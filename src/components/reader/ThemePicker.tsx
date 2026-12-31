@@ -112,7 +112,7 @@ export function ThemePicker({ themeId, customThemes, onSelect, onAddCustom, onDe
                 <input
                   value={name}
                   onChange={(e) => setName(e.target.value)}
-                  className="flex-1 min-w-0 px-1.5 py-1 rounded border border-surface-hover bg-transparent text-text-primary text-xs outline-none focus:border-primary"
+                  className="flex-1 min-w-0 px-1.5 py-1 rounded border border-surface-hover bg-transparent text-text-primary text-xs outline-none focus:border-focus"
                   placeholder="我的主题"
                   autoFocus
                 />
@@ -147,7 +147,7 @@ export function ThemePicker({ themeId, customThemes, onSelect, onAddCustom, onDe
                 <button
                   onClick={handleSave}
                   disabled={!name.trim()}
-                  className="px-2.5 py-1 rounded text-xs bg-primary text-white hover:bg-primary/90 transition-colors disabled:opacity-40"
+                  className="px-2.5 py-1 rounded text-xs bg-primary text-primary-foreground hover:bg-primary-hover transition-colors disabled:opacity-40"
                 >
                   保存
                 </button>

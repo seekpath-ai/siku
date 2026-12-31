@@ -288,7 +288,7 @@ export function NotesStep() {
           <button
             onClick={handleCreateWelcome}
             disabled={noteBusy || noteDone}
-            className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-primary text-white text-xs font-medium hover:opacity-90 disabled:opacity-40"
+            className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-primary text-primary-foreground text-xs font-medium hover:bg-primary-hover disabled:opacity-40"
           >
             {noteBusy ? (
               <Loader2 size={12} className="animate-spin" />

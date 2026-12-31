@@ -154,7 +154,7 @@ export function VaultSwitcher({ vaults, currentVaultId, onSwitch, onCreate, onRe
                   }
                 }}
                 placeholder="输入库名称"
-                className="flex-1 min-w-0 h-8 bg-background text-text-primary text-[13px] px-2 rounded border border-surface-hover focus:border-primary/50 focus:outline-none placeholder:text-text-secondary/40"
+                className="flex-1 min-w-0 h-8 bg-background text-text-primary text-[13px] px-2 rounded border border-surface-hover focus:border-focus focus:outline-none placeholder:text-text-secondary/40"
               />
               <button
                 onClick={commitCreate}

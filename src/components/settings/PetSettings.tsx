@@ -36,7 +36,7 @@ export function PetSettings() {
   const [defaultPrompts, setDefaultPrompts] = useState<Record<string, string>>({});
   /** Built-in per-domain output caps, shown as placeholders. */
   const [defaultMaxTokens, setDefaultMaxTokens] = useState<Record<string, number | null>>({});
-  /** Installed .codex-pet skins + the selected one ('' = built-in ball). */
+  /** Installed pet-pack skins + the selected one ('' = built-in ball). */
   const [skins, setSkins] = useState<PetSkinSummary[]>([]);
   const [skinId, setSkinId] = useState('');
   /** Ball edge length in px. */
@@ -131,13 +131,13 @@ export function PetSettings() {
         </p>
       </div>
 
-      {/* Skin picker: built-in CSS ball or any installed .codex-pet. */}
+      {/* Skin picker: built-in CSS ball or an installed pet-pack skin. */}
       <div className="rounded-lg border border-surface-hover bg-surface px-4 py-3">
         <div className="flex items-center gap-3">
           <div className="flex-1 min-w-0">
             <div className="text-sm font-medium text-text-primary">宠物外观</div>
             <div className="text-xs text-text-secondary/60 mt-0.5">
-              兼容 Codex 宠物包：把宠物目录放入应用数据目录 pets/ 或 ~/.codex/pets/ 后重新打开本页即可选择。
+              兼容宠物包：把宠物目录放入应用数据目录 pets/ 或旧版宠物目录后重新打开本页即可选择。
             </div>
           </div>
           <Select
@@ -147,12 +147,12 @@ export function PetSettings() {
               setSkinId(id);
               await petSetSkinSelection(id).catch((err) => console.error('save pet skin:', err));
             }}
-            className="h-8 rounded-lg bg-background border border-surface-hover text-sm text-text-primary px-2 focus:outline-none focus:border-primary/50"
+            className="h-8 rounded-lg bg-background border border-surface-hover text-sm text-text-primary px-2 focus:outline-none focus:border-focus"
           >
             <option value="">内置球（默认）</option>
             {skins.map((s) => (
               <option key={s.id} value={s.id}>
-                {s.displayName}{s.source === 'codex' ? '（来自 Codex）' : ''}
+                {s.displayName}{s.source === 'legacy' ? '（外部宠物包）' : ''}
               </option>
             ))}
           </Select>
@@ -171,7 +171,7 @@ export function PetSettings() {
               setBallSize(size);
               await petSetSize(size).catch((err) => console.error('save pet size:', err));
             }}
-            className="h-8 rounded-lg bg-background border border-surface-hover text-sm text-text-primary px-2 focus:outline-none focus:border-primary/50"
+            className="h-8 rounded-lg bg-background border border-surface-hover text-sm text-text-primary px-2 focus:outline-none focus:border-focus"
           >
             <option value={48}>小</option>
             <option value={72}>中</option>
@@ -243,7 +243,7 @@ export function PetSettings() {
                     value={st.maxTokens}
                     placeholder={defaultMaxTokens[d.id]?.toString() ?? '跟随模型'}
                     onChange={(e) => setStates((s) => ({ ...s, [d.id]: { ...s[d.id], maxTokens: e.target.value } }))}
-                    className="w-28 rounded-lg bg-background border border-surface-hover px-2 py-1 text-xs text-text-primary placeholder:text-text-secondary/40 focus:outline-none focus:border-primary/40"
+                    className="w-28 rounded-lg bg-background border border-surface-hover px-2 py-1 text-xs text-text-primary placeholder:text-text-secondary/40 focus:outline-none focus:border-focus"
                   />
                   <span className="text-[10px] text-text-secondary/50">留空使用内置默认；作用于每轮 ReAct 输出，立即生效</span>
                 </div>
@@ -252,7 +252,7 @@ export function PetSettings() {
                   onChange={(e) => setStates((s) => ({ ...s, [d.id]: { ...s[d.id], prompt: e.target.value } }))}
                   rows={5}
                   placeholder={defaultPrompts[d.id] || '留空使用内置默认提示词'}
-                  className="w-full rounded-lg bg-background border border-surface-hover px-3 py-2 text-xs text-text-primary placeholder:text-text-secondary/40 focus:outline-none focus:border-primary/40 resize-y"
+                  className="w-full rounded-lg bg-background border border-surface-hover px-3 py-2 text-xs text-text-primary placeholder:text-text-secondary/40 focus:outline-none focus:border-focus resize-y"
                 />
                 <div className="flex items-center justify-between mt-1.5">
                   {st.prompt.trim() ? (

@@ -92,7 +92,7 @@ export function ExportStructureInputDialog({ isOpen, onClose, paperId, totalPage
           <span>当前选择 {count} 页</span>
           {count > 5 && <span className="text-amber-400">页数较多，外部模型上下文可能不足，建议分批导出</span>}
         </div>
-        <button onClick={() => void run()} disabled={busy} className="inline-flex w-full items-center justify-center gap-1.5 rounded bg-primary px-3 py-2 text-xs font-medium text-white disabled:opacity-50">
+        <button onClick={() => void run()} disabled={busy} className="inline-flex w-full items-center justify-center gap-1.5 rounded bg-primary px-3 py-2 text-xs font-medium text-primary-foreground disabled:opacity-50">
           {busy ? <Loader2 size={13} className="animate-spin" /> : <Download size={13} />}
           {busy ? '导出中…' : '选择导出位置并导出'}
         </button>

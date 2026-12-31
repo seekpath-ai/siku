@@ -63,7 +63,7 @@ export function ExportTurnDialog({
           </button>
           <button
             onClick={() => onConfirm(includeContext)}
-            className="px-3 py-1.5 rounded-lg bg-primary text-black text-[13px] font-medium hover:bg-primary/90"
+            className="px-3 py-1.5 rounded-lg bg-primary text-primary-foreground text-[13px] font-medium hover:bg-primary-hover"
           >
             导出
           </button>

@@ -411,7 +411,7 @@ export function E2eeSettings({ auth }: Props) {
             <button
               onClick={() => void handleBootstrap()}
               disabled={Boolean(busy)}
-              className="flex items-center gap-1.5 px-3 py-1.5 bg-primary text-white text-xs rounded-lg hover:opacity-90 disabled:opacity-50"
+              className="flex items-center gap-1.5 px-3 py-1.5 bg-primary text-primary-foreground text-xs rounded-lg hover:bg-primary-hover disabled:opacity-50"
             >
               {busy ? <Loader2 size={12} className="animate-spin" /> : <KeyRound size={12} />}
               {busy || '启用端到端加密'}
@@ -445,7 +445,7 @@ export function E2eeSettings({ auth }: Props) {
                       setRecoveryOpen(true);
                     }}
                     disabled={Boolean(busy) || !recoveryCode}
-                    className="flex items-center gap-1.5 px-3 py-1.5 bg-primary text-white text-[11px] rounded-lg hover:opacity-90 disabled:opacity-50"
+                    className="flex items-center gap-1.5 px-3 py-1.5 bg-primary text-primary-foreground text-[11px] rounded-lg hover:bg-primary-hover disabled:opacity-50"
                   >
                     {busy ? <Loader2 size={12} className="animate-spin" /> : <ShieldCheck size={12} />}
                     {busy || '确认恢复码并上传快照'}
@@ -472,7 +472,7 @@ export function E2eeSettings({ auth }: Props) {
                       onChange={(e) => setRecoveryInput(e.target.value)}
                       placeholder="粘贴恢复码"
                       rows={3}
-                      className="w-full px-2.5 py-2 bg-surface border border-surface-hover rounded-lg text-[11px] font-mono text-text-primary outline-none focus:border-primary"
+                      className="w-full px-2.5 py-2 bg-surface border border-surface-hover rounded-lg text-[11px] font-mono text-text-primary outline-none focus:border-focus"
                     />
                     <button
                       onClick={() => void handleRecover()}
@@ -504,7 +504,7 @@ export function E2eeSettings({ auth }: Props) {
                   setRecoveryOpen(true);
                 }}
                 disabled={Boolean(busy)}
-                className="flex items-center gap-1.5 px-2.5 py-1.5 bg-primary text-white text-[11px] rounded-lg hover:opacity-90 disabled:opacity-50"
+                className="flex items-center gap-1.5 px-2.5 py-1.5 bg-primary text-primary-foreground text-[11px] rounded-lg hover:bg-primary-hover disabled:opacity-50"
               >
                 {busy ? <Loader2 size={11} className="animate-spin" /> : <KeyRound size={11} />}
                 保存并提交轮换
@@ -665,7 +665,7 @@ export function E2eeSettings({ auth }: Props) {
                 <button
                   onClick={() => void handleRestore()}
                   disabled={Boolean(busy)}
-                  className="flex items-center gap-1.5 px-3 py-1.5 bg-primary text-white text-[11px] rounded-lg hover:opacity-90 disabled:opacity-50"
+                  className="flex items-center gap-1.5 px-3 py-1.5 bg-primary text-primary-foreground text-[11px] rounded-lg hover:bg-primary-hover disabled:opacity-50"
                 >
                   {busy ? <Loader2 size={12} className="animate-spin" /> : <RefreshCw size={12} />}
                   {busy || '下载云端数据'}
@@ -685,7 +685,7 @@ export function E2eeSettings({ auth }: Props) {
               <button
                 onClick={() => void handleBeginEnrollment()}
                 disabled={Boolean(busy) || Boolean(enrollment)}
-                className="flex items-center gap-1.5 px-3 py-1.5 bg-primary text-white text-[11px] rounded-lg hover:opacity-90 disabled:opacity-50"
+                className="flex items-center gap-1.5 px-3 py-1.5 bg-primary text-primary-foreground text-[11px] rounded-lg hover:bg-primary-hover disabled:opacity-50"
               >
                 {busy ? <Loader2 size={12} className="animate-spin" /> : <ShieldCheck size={12} />}
                 {busy || '请求已有设备批准'}
@@ -704,7 +704,7 @@ export function E2eeSettings({ auth }: Props) {
                   onChange={(e) => setRecoveryInput(e.target.value)}
                   placeholder="粘贴恢复码"
                   rows={3}
-                  className="w-full px-2.5 py-2 bg-surface border border-surface-hover rounded-lg text-[11px] font-mono text-text-primary outline-none focus:border-primary"
+                  className="w-full px-2.5 py-2 bg-surface border border-surface-hover rounded-lg text-[11px] font-mono text-text-primary outline-none focus:border-focus"
                 />
                 <button
                   onClick={() => void handleRecover()}
@@ -925,7 +925,7 @@ export function E2eeSettings({ auth }: Props) {
                 }
               }}
               disabled={Boolean(busy) || !recoveryConfirmed}
-              className="px-3 py-1.5 bg-primary text-white text-[11px] rounded-lg hover:opacity-90 disabled:opacity-50"
+              className="px-3 py-1.5 bg-primary text-primary-foreground text-[11px] rounded-lg hover:bg-primary-hover disabled:opacity-50"
             >
               {busy
                 ? recoveryMode === 'rotate'

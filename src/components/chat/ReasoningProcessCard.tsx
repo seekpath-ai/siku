@@ -29,27 +29,27 @@ export function ReasoningProcessCard({ phases, streaming, defaultCollapsed, anim
   const toolCount = phases.filter((p) => p.kind === 'tool_call').length;
 
   return (
-    <div className="rounded-lg border border-codex-border/70 bg-codex-surface/30 overflow-hidden mb-2">
+    <div className="rounded-lg border border-chat-border/70 bg-chat-surface/30 overflow-hidden mb-2">
       <button
         onClick={() => setExpanded(!expanded)}
-        className="flex items-center gap-2 w-full px-3 py-2 text-left hover:bg-codex-hover/40 transition-colors"
+        className="flex items-center gap-2 w-full px-3 py-2 text-left hover:bg-chat-hover/40 transition-colors"
       >
-        <Brain size={14} className="text-codex-accent" />
-        <span className="text-[12px] font-medium text-codex-secondary">
+        <Brain size={14} className="text-chat-indicator" />
+        <span className="text-[12px] font-medium text-chat-secondary">
           {streaming ? '推理过程' : `推理过程 · ${roundCount} 轮`}
           {toolCount > 0 && ` · ${toolCount} 个工具`}
         </span>
         {streaming && (
           <span className="ml-auto flex items-center gap-1.5">
-            <span className="w-1.5 h-1.5 rounded-full bg-codex-accent animate-pulse" />
-            <span className="text-[11px] text-codex-muted">进行中</span>
+            <span className="w-1.5 h-1.5 rounded-full bg-chat-accent animate-pulse" />
+            <span className="text-[11px] text-chat-muted">进行中</span>
           </span>
         )}
         <span className="ml-auto flex items-center">
           {expanded ? (
-            <ChevronDown size={14} className="text-codex-muted" />
+            <ChevronDown size={14} className="text-chat-muted" />
           ) : (
-            <ChevronRight size={14} className="text-codex-muted" />
+            <ChevronRight size={14} className="text-chat-muted" />
           )}
         </span>
       </button>
@@ -60,7 +60,7 @@ export function ReasoningProcessCard({ phases, streaming, defaultCollapsed, anim
         style={{ gridTemplateRows: expanded ? '1fr' : '0fr' }}
       >
         <div className="overflow-hidden min-h-0">
-          <div className="px-3 py-2 border-t border-codex-border/50 space-y-2">
+          <div className="px-3 py-2 border-t border-chat-border/50 space-y-2">
             {phases.map((phase, idx) => (
               <AgentPhaseCard key={`${phase.kind}-${phase.step_index}-${idx}`} phase={phase} streaming={streaming} />
             ))}

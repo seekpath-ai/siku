@@ -25,7 +25,7 @@ export function SettingsLayout({ sections }: Props) {
     <div className="h-full flex flex-col bg-background text-text-primary">
       <div className="flex-1 flex overflow-hidden">
         {/* Sidebar */}
-        <aside className="w-56 shrink-0 border-r border-surface-hover bg-background overflow-y-auto">
+        <aside className="w-56 shrink-0 border-r border-surface-hover bg-sidebar overflow-y-auto">
           <nav className="p-2 space-y-0.5">
             {sections.map((section) => (
               <button
@@ -33,7 +33,7 @@ export function SettingsLayout({ sections }: Props) {
                 onClick={() => selectSection(section.key)}
                 className={`w-full flex items-center gap-3 px-3 py-2 rounded-lg text-[13px] transition-colors text-left ${
                   active === section.key
-                    ? 'bg-surface text-text-primary'
+                    ? 'bg-surface-hover text-text-primary'
                     : 'text-text-secondary hover:bg-surface-hover hover:text-text-primary'
                 }`}
               >

@@ -35,7 +35,7 @@ function PasswordInput({
         onChange={(e) => onChange(e.target.value)}
         placeholder={placeholder}
         autoFocus={autoFocus}
-        className="w-full h-9 bg-background text-text-primary text-[13px] pl-3 pr-9 rounded border border-surface-hover focus:border-primary/50 focus:outline-none placeholder:text-text-secondary/40"
+        className="w-full h-9 bg-background text-text-primary text-[13px] pl-3 pr-9 rounded border border-surface-hover focus:border-focus focus:outline-none placeholder:text-text-secondary/40"
       />
       <button
         type="button"
@@ -205,7 +205,7 @@ export function LockedNoteCover({ note, gateIds, onUnlocked }: CoverProps) {
           value={password}
           onChange={(e) => setPassword(e.target.value)}
           placeholder="输入密码解锁"
-          className="w-full h-9 bg-surface text-text-primary text-[13px] px-3 rounded border border-surface-hover focus:border-primary/50 focus:outline-none placeholder:text-text-secondary/40 text-center"
+          className="w-full h-9 bg-surface text-text-primary text-[13px] px-3 rounded border border-surface-hover focus:border-focus focus:outline-none placeholder:text-text-secondary/40 text-center"
         />
         {error && <p className="text-[11px] text-red-400">{error}</p>}
         <button

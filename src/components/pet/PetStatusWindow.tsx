@@ -16,7 +16,7 @@ const STATE_LABEL: Record<string, string> = {
 };
 
 /** Persistent status card anchored to the pet ball while the agent is busy —
- *  the Codex-style always-visible counterpart of the hover detail card.
+ *  the always-visible counterpart of the hover detail card.
  *  Created by PetBallWindow when the aggregate state turns running/waiting,
  *  closed by it on idle. Unlike the hover card this one is INTERACTIVE:
  *  clicking the card opens the pet panel; a waiting chat activity carries
@@ -74,7 +74,7 @@ export function PetStatusWindow() {
     };
   }, []);
 
-  // Anchor ABOVE the ball (Codex-style status card over the pet's head;
+  // Anchor ABOVE the ball (status card over the pet's head;
   // placeNearBall flips below when the ball hugs the screen top), then show.
   // NOT click-through (the approval buttons need pointer events), and never
   // focused — the card appears while the user may be typing elsewhere.

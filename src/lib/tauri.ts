@@ -793,7 +793,7 @@ export async function agentGetLiveState(
 export const petGetChatLinked = () => invoke<boolean>('pet_get_chat_linked');
 export const petSetChatLinked = (linked: boolean) => invoke<void>('pet_set_chat_linked', { linked });
 
-// ── Pet skins (.codex-pet compatible) ──
+// ── Pet skins (legacy pet packs) ──
 
 export interface PetTrack {
   frames: number[];
@@ -1526,7 +1526,7 @@ export async function agentMemoryReview(sessionId: string, scope?: MemoryScope):
 }
 
 // ============================================================
-// Projects (Codex-style project folders)
+// Projects (project folders)
 // ============================================================
 
 export async function projectsList(): Promise<Project[]> {

@@ -121,9 +121,9 @@ export function ApprovalCard({ toolCallId, toolName, command, args, sessionId, c
   };
 
   return (
-    <div className={`rounded-lg border border-codex-border bg-codex-surface ${compact ? 'my-2 p-2.5' : 'my-3.5 p-3.5'}`}>
-      <div className="flex items-center gap-2 text-[13px] font-semibold text-codex-primary mb-2">
-        <Terminal size={14} className="text-codex-accent" />
+    <div className={`rounded-lg border border-chat-border bg-chat-surface ${compact ? 'my-2 p-2.5' : 'my-3.5 p-3.5'}`}>
+      <div className="flex items-center gap-2 text-[13px] font-semibold text-chat-primary mb-2">
+        <Terminal size={14} className="text-chat-indicator" />
         请求执行 · {toolName}
       </div>
       {outsideWriteBase && (
@@ -140,14 +140,14 @@ export function ApprovalCard({ toolCallId, toolName, command, args, sessionId, c
           </span>
         </div>
       )}
-      <div className={`rounded-md bg-codex-code border border-codex-border p-2.5 font-mono text-[12px] text-codex-secondary break-all whitespace-pre-wrap max-h-40 overflow-y-auto ${cmdLong ? 'mb-1' : 'mb-3'}`}>
+      <div className={`rounded-md bg-chat-code border border-chat-border p-2.5 font-mono text-[12px] text-chat-secondary break-all whitespace-pre-wrap max-h-40 overflow-y-auto ${cmdLong ? 'mb-1' : 'mb-3'}`}>
         {cmdExpanded ? command : cmdPreview}
       </div>
       {cmdLong && (
         <button
           type="button"
           onClick={() => setCmdExpanded((v) => !v)}
-          className="mb-2 text-[11px] text-codex-accent hover:underline"
+          className="mb-2 text-[11px] text-chat-indicator hover:underline"
         >
           {cmdExpanded ? '收起' : `展开全部(共 ${cmdChars.length} 字符)`}
         </button>
@@ -160,7 +160,7 @@ export function ApprovalCard({ toolCallId, toolName, command, args, sessionId, c
             onChange={(e) => setArgsText(e.target.value)}
             rows={Math.min(12, argsText.split('\n').length + 1)}
             spellCheck={false}
-            className="w-full rounded-md bg-codex-code border border-codex-border p-2.5 font-mono text-[12px] text-codex-primary outline-none focus:border-codex-accent resize-y"
+            className="w-full rounded-md bg-chat-code border border-chat-border p-2.5 font-mono text-[12px] text-chat-primary outline-none focus:border-focus resize-y"
           />
           {argsError && <p className="mt-1 text-[11px] text-danger">{argsError}</p>}
         </div>
@@ -173,7 +173,7 @@ export function ApprovalCard({ toolCallId, toolName, command, args, sessionId, c
             rows={3}
             autoFocus
             placeholder="告诉智能体接下来应该怎么做…"
-            className="w-full rounded-md bg-codex-code border border-codex-border p-2.5 text-[12px] text-codex-primary outline-none focus:border-codex-accent resize-y placeholder:text-codex-secondary/50"
+            className="w-full rounded-md bg-chat-code border border-chat-border p-2.5 text-[12px] text-chat-primary outline-none focus:border-focus resize-y placeholder:text-chat-secondary/50"
           />
         </div>
       )}
@@ -184,7 +184,7 @@ export function ApprovalCard({ toolCallId, toolName, command, args, sessionId, c
             <button
               onClick={handleApproveModified}
               disabled={isSubmitting}
-              className="flex items-center gap-1.5 px-3.5 py-1.5 rounded-md bg-codex-accent text-black text-[13px] font-medium hover:bg-codex-accent-hover transition-colors disabled:opacity-60"
+              className="flex items-center gap-1.5 px-3.5 py-1.5 rounded-md bg-primary text-primary-foreground text-[13px] font-medium hover:bg-primary-hover transition-colors disabled:opacity-60"
             >
               {isSubmitting && <Loader2 size={12} className="animate-spin" />}
               以修改后的参数执行
@@ -192,7 +192,7 @@ export function ApprovalCard({ toolCallId, toolName, command, args, sessionId, c
             <button
               onClick={() => setPanel('none')}
               disabled={isSubmitting}
-              className="px-3.5 py-1.5 rounded-md bg-transparent border border-codex-border text-codex-primary text-[13px] hover:bg-codex-hover transition-colors disabled:opacity-60"
+              className="px-3.5 py-1.5 rounded-md bg-transparent border border-chat-border text-chat-primary text-[13px] hover:bg-chat-hover transition-colors disabled:opacity-60"
             >
               返回
             </button>
@@ -205,7 +205,7 @@ export function ApprovalCard({ toolCallId, toolName, command, args, sessionId, c
                 submit('decline_guide', { guidance: guidance.trim() }, `用户拒绝并给出指引:${guidance.trim()}`)
               }
               disabled={isSubmitting || !guidance.trim()}
-              className="flex items-center gap-1.5 px-3.5 py-1.5 rounded-md bg-codex-accent text-black text-[13px] font-medium hover:bg-codex-accent-hover transition-colors disabled:opacity-60"
+              className="flex items-center gap-1.5 px-3.5 py-1.5 rounded-md border border-danger/60 text-danger text-[13px] font-medium hover:bg-danger/10 transition-colors disabled:opacity-60"
             >
               {isSubmitting && <Loader2 size={12} className="animate-spin" />}
               拒绝并发送指引
@@ -213,7 +213,7 @@ export function ApprovalCard({ toolCallId, toolName, command, args, sessionId, c
             <button
               onClick={() => setPanel('none')}
               disabled={isSubmitting}
-              className="px-3.5 py-1.5 rounded-md bg-transparent border border-codex-border text-codex-primary text-[13px] hover:bg-codex-hover transition-colors disabled:opacity-60"
+              className="px-3.5 py-1.5 rounded-md bg-transparent border border-chat-border text-chat-primary text-[13px] hover:bg-chat-hover transition-colors disabled:opacity-60"
             >
               返回
             </button>
@@ -223,7 +223,7 @@ export function ApprovalCard({ toolCallId, toolName, command, args, sessionId, c
             <button
               onClick={() => submit('approve')}
               disabled={isSubmitting}
-              className="flex items-center gap-1.5 px-3.5 py-1.5 rounded-md bg-codex-accent text-black text-[13px] font-medium hover:bg-codex-accent-hover transition-colors disabled:opacity-60"
+              className="flex items-center gap-1.5 px-3.5 py-1.5 rounded-md bg-primary text-primary-foreground text-[13px] font-medium hover:bg-primary-hover transition-colors disabled:opacity-60"
             >
               {isSubmitting && <Loader2 size={12} className="animate-spin" />}
               允许执行
@@ -231,7 +231,7 @@ export function ApprovalCard({ toolCallId, toolName, command, args, sessionId, c
             <button
               onClick={() => setPanel('modify')}
               disabled={isSubmitting}
-              className="px-3.5 py-1.5 rounded-md bg-transparent border border-codex-border text-codex-primary text-[13px] hover:bg-codex-hover transition-colors disabled:opacity-60"
+              className="px-3.5 py-1.5 rounded-md bg-transparent border border-chat-border text-chat-primary text-[13px] hover:bg-chat-hover transition-colors disabled:opacity-60"
               title="编辑工具参数后再执行"
             >
               修改参数
@@ -240,28 +240,28 @@ export function ApprovalCard({ toolCallId, toolName, command, args, sessionId, c
               <button
                 onClick={() => setDeclineOpen((o) => !o)}
                 disabled={isSubmitting}
-                className="flex items-center gap-1 px-3.5 py-1.5 rounded-md bg-transparent border border-codex-border text-codex-primary text-[13px] hover:bg-codex-hover transition-colors disabled:opacity-60"
+                className="flex items-center gap-1 px-3.5 py-1.5 rounded-md bg-transparent border border-chat-border text-chat-primary text-[13px] hover:bg-chat-hover transition-colors disabled:opacity-60"
               >
                 拒绝
                 <ChevronDown size={13} />
               </button>
               {declineOpen && (
-                <div className="absolute left-0 bottom-full z-50 mb-1 w-40 rounded-lg border border-codex-border bg-codex-surface shadow-xl py-1">
+                <div className="absolute left-0 bottom-full z-50 mb-1 w-40 rounded-lg border border-chat-border bg-chat-surface shadow-xl py-1">
                   <button
                     onClick={() => pickDecline('decline')}
-                    className="w-full text-left px-3 py-1.5 text-[12px] text-codex-primary hover:bg-codex-hover"
+                    className="w-full text-left px-3 py-1.5 text-[12px] text-chat-primary hover:bg-chat-hover"
                   >
                     拒绝并继续
                   </button>
                   <button
                     onClick={() => pickDecline('decline_guide')}
-                    className="w-full text-left px-3 py-1.5 text-[12px] text-codex-primary hover:bg-codex-hover"
+                    className="w-full text-left px-3 py-1.5 text-[12px] text-chat-primary hover:bg-chat-hover"
                   >
                     拒绝并指引
                   </button>
                   <button
                     onClick={() => pickDecline('decline_stop')}
-                    className="w-full text-left px-3 py-1.5 text-[12px] text-danger hover:bg-codex-hover"
+                    className="w-full text-left px-3 py-1.5 text-[12px] text-danger hover:bg-chat-hover"
                   >
                     拒绝并结束
                   </button>

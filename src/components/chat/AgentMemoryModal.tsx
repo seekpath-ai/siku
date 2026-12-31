@@ -373,7 +373,7 @@ export function AgentMemoryModal({ sessionId, onClose, onStateChange }: Props) {
                 </button>
                 <button
                   onClick={adoptReview}
-                  className="px-3 py-1.5 text-xs rounded-lg bg-primary text-white hover:opacity-90"
+                  className="px-3 py-1.5 text-xs rounded-lg bg-primary text-primary-foreground hover:bg-primary-hover"
                 >
                   采用修订稿
                 </button>

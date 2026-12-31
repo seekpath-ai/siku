@@ -52,7 +52,7 @@ function HeroInput() {
 
   return (
     <div className="w-full max-w-2xl px-6">
-      <div className="rounded-2xl border border-codex-border bg-codex-surface shadow-lg focus-within:border-codex-accent transition-colors">
+      <div className="rounded-2xl border border-chat-border bg-chat-surface shadow-lg focus-within:border-focus transition-colors">
         <textarea
           value={text}
           onChange={(e) => setText(e.target.value)}
@@ -65,15 +65,15 @@ function HeroInput() {
           autoFocus
           rows={3}
           placeholder="输入消息，开始新的对话…"
-          className="w-full bg-transparent resize-none px-4 pt-3.5 pb-1 text-[14px] text-codex-primary placeholder:text-codex-muted focus:outline-none"
+          className="w-full bg-transparent resize-none px-4 pt-3.5 pb-1 text-[14px] text-chat-primary placeholder:text-chat-muted focus:outline-none"
         />
         <div className="flex items-center justify-between px-3 pb-2.5">
-          <span className="text-[11px] text-codex-muted">Enter 发送 · Shift+Enter 换行</span>
+          <span className="text-[11px] text-chat-muted">Enter 发送 · Shift+Enter 换行</span>
           <button
             onClick={() => void submit()}
             disabled={!text.trim() || creating}
             aria-label="发送"
-            className="w-8 h-8 flex items-center justify-center rounded-full bg-codex-accent text-white disabled:opacity-30 hover:opacity-90 transition-opacity"
+            className="w-8 h-8 flex items-center justify-center rounded-full bg-primary text-primary-foreground disabled:opacity-30 hover:bg-primary-hover transition-colors"
           >
             {creating ? <Loader2 size={15} className="animate-spin" /> : <ArrowUp size={15} />}
           </button>
@@ -478,7 +478,7 @@ export function ChatPanel() {
     return (
       <div className="flex flex-col items-center justify-center h-full gap-8 text-text-secondary">
         <div className="flex flex-col items-center">
-          <div className="w-12 h-12 rounded-xl bg-gradient-to-br from-primary to-emerald-700 flex items-center justify-center text-black text-2xl mb-4">
+          <div className="w-12 h-12 rounded-xl bg-gradient-to-br from-primary to-chat-indicator flex items-center justify-center text-primary-foreground text-2xl mb-4">
             <Bot size={24} />
           </div>
           <p className="text-lg font-medium text-text-primary">有什么可以帮你？</p>

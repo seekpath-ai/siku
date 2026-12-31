@@ -238,12 +238,12 @@ export function ModelSetupStep() {
           }}
           placeholder="粘贴 API Key"
           spellCheck={false}
-          className="flex-1 min-w-0 px-3 py-2 rounded-lg bg-background border border-surface-hover text-xs text-text-primary outline-none focus:border-primary/50 placeholder:text-text-secondary/50"
+          className="flex-1 min-w-0 px-3 py-2 rounded-lg bg-background border border-surface-hover text-xs text-text-primary outline-none focus:border-focus placeholder:text-text-secondary/50"
         />
         <button
           onClick={handleValidate}
           disabled={!apiKey.trim() || busy}
-          className="px-3 py-2 rounded-lg bg-primary text-white text-xs font-medium hover:opacity-90 disabled:opacity-40 shrink-0"
+          className="px-3 py-2 rounded-lg bg-primary text-primary-foreground text-xs font-medium hover:bg-primary-hover disabled:opacity-40 shrink-0"
         >
           {busy && !models ? <Loader2 size={13} className="animate-spin" /> : '验证并获取模型'}
         </button>
@@ -263,7 +263,7 @@ export function ModelSetupStep() {
             <Select
               value={model}
               onChange={(e) => setModel(e.target.value)}
-              className="flex-1 min-w-0 px-3 py-2 rounded-lg bg-background border border-surface-hover text-xs text-text-primary focus:outline-none focus:border-primary/50"
+              className="flex-1 min-w-0 px-3 py-2 rounded-lg bg-background border border-surface-hover text-xs text-text-primary focus:outline-none focus:border-focus"
             >
               {models.map((m) => (
                 <option key={m} value={m}>
@@ -275,7 +275,7 @@ export function ModelSetupStep() {
             <button
               onClick={handleSave}
               disabled={!model || busy}
-              className="px-3 py-2 rounded-lg bg-primary text-white text-xs font-medium hover:opacity-90 disabled:opacity-40 shrink-0"
+              className="px-3 py-2 rounded-lg bg-primary text-primary-foreground text-xs font-medium hover:bg-primary-hover disabled:opacity-40 shrink-0"
             >
               {saved ? '✓ 已保存' : '保存为默认模型'}
             </button>

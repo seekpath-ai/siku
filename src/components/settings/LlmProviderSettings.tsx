@@ -245,7 +245,7 @@ export function LlmProviderSettings() {
             value={form.name}
             onChange={(e) => setForm((prev) => ({ ...prev, name: e.target.value }))}
             placeholder="例如：DeepSeek 主账号"
-            className="w-full bg-surface border border-surface-hover rounded-lg px-3 py-2 text-sm text-text-primary focus:outline-none focus:border-primary"
+            className="w-full bg-surface border border-surface-hover rounded-lg px-3 py-2 text-sm text-text-primary focus:outline-none focus:border-focus"
           />
         </div>
 
@@ -279,7 +279,7 @@ export function LlmProviderSettings() {
             value={form.api_key}
             onChange={(e) => setForm((prev) => ({ ...prev, api_key: e.target.value }))}
             placeholder={form.provider.toLowerCase() === 'ollama' ? '本地无需 API Key' : '输入 API Key'}
-            className="w-full bg-surface border border-surface-hover rounded-lg px-3 py-2 text-sm text-text-primary focus:outline-none focus:border-primary"
+            className="w-full bg-surface border border-surface-hover rounded-lg px-3 py-2 text-sm text-text-primary focus:outline-none focus:border-focus"
           />
         </div>
 
@@ -290,7 +290,7 @@ export function LlmProviderSettings() {
             value={form.base_url}
             onChange={(e) => setForm((prev) => ({ ...prev, base_url: e.target.value }))}
             placeholder="https://api.example.com/v1"
-            className="w-full bg-surface border border-surface-hover rounded-lg px-3 py-2 text-sm text-text-primary focus:outline-none focus:border-primary"
+            className="w-full bg-surface border border-surface-hover rounded-lg px-3 py-2 text-sm text-text-primary focus:outline-none focus:border-focus"
           />
         </div>
 
@@ -302,7 +302,7 @@ export function LlmProviderSettings() {
               value={form.proxy ?? ''}
               onChange={(e) => setForm((prev) => ({ ...prev, proxy: e.target.value }))}
               placeholder="如 http://127.0.0.1:7890"
-              className="w-full bg-surface border border-surface-hover rounded-lg px-3 py-2 text-sm text-text-primary focus:outline-none focus:border-primary"
+              className="w-full bg-surface border border-surface-hover rounded-lg px-3 py-2 text-sm text-text-primary focus:outline-none focus:border-focus"
             />
           </div>
           <div className="space-y-1.5">
@@ -311,7 +311,7 @@ export function LlmProviderSettings() {
               type="number"
               value={form.max_tokens ?? 32768}
               onChange={(e) => setForm((prev) => ({ ...prev, max_tokens: parseInt(e.target.value) || 0 }))}
-              className="w-full bg-surface border border-surface-hover rounded-lg px-3 py-2 text-sm text-text-primary focus:outline-none focus:border-primary"
+              className="w-full bg-surface border border-surface-hover rounded-lg px-3 py-2 text-sm text-text-primary focus:outline-none focus:border-focus"
             />
           </div>
         </div>
@@ -327,7 +327,7 @@ export function LlmProviderSettings() {
               max="2"
               value={form.temperature ?? 0.7}
               onChange={(e) => setForm((prev) => ({ ...prev, temperature: parseFloat(e.target.value) }))}
-              className="w-full bg-surface border border-surface-hover rounded-lg px-3 py-2 text-sm text-text-primary focus:outline-none focus:border-primary"
+              className="w-full bg-surface border border-surface-hover rounded-lg px-3 py-2 text-sm text-text-primary focus:outline-none focus:border-focus"
             />
           </div>
           <div className="space-y-1.5">
@@ -336,7 +336,7 @@ export function LlmProviderSettings() {
               value={form.extra_body ?? ''}
               onChange={(e) => setForm((prev) => ({ ...prev, extra_body: e.target.value }))}
               placeholder='{"top_p": 0.9}'
-              className="w-full bg-surface border border-surface-hover rounded-lg px-3 py-2 text-sm text-text-primary focus:outline-none focus:border-primary"
+              className="w-full bg-surface border border-surface-hover rounded-lg px-3 py-2 text-sm text-text-primary focus:outline-none focus:border-focus"
             />
           </div>
         </div>

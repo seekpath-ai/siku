@@ -61,10 +61,10 @@ export function FilePathLink({ href }: { href?: string }) {
   return (
     <>
       <span
-        className="inline-flex items-center gap-1 max-w-full align-middle px-1.5 py-0.5 mx-0.5 rounded-md bg-codex-hover/60 border border-codex-border/50 text-[12px] text-codex-primary"
+        className="inline-flex items-center gap-1 max-w-full align-middle px-1.5 py-0.5 mx-0.5 rounded-md bg-chat-hover/60 border border-chat-border/50 text-[12px] text-chat-primary"
         title={resolved}
       >
-        <FileText size={11} className="shrink-0 text-codex-muted" />
+        <FileText size={11} className="shrink-0 text-chat-muted" />
         <button
           type="button"
           onClick={() => run(() => openLocalPath(resolved), '打开文件')}
@@ -76,7 +76,7 @@ export function FilePathLink({ href }: { href?: string }) {
         <button
           type="button"
           onClick={() => run(() => revealInFileManager(resolved), '在文件夹中显示')}
-          className="shrink-0 text-codex-muted hover:text-codex-primary"
+          className="shrink-0 text-chat-muted hover:text-chat-primary"
           title="在文件夹中显示"
         >
           <FolderOpen size={11} />

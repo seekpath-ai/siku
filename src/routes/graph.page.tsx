@@ -252,7 +252,7 @@ export function GraphPage() {
             value={query}
             onChange={(e) => setQuery(e.target.value)}
             placeholder="搜索节点…"
-            className="w-44 h-7 pl-7 pr-2 rounded-md bg-surface border border-surface-hover text-xs outline-none focus:border-primary placeholder:text-text-secondary"
+            className="w-44 h-7 pl-7 pr-2 rounded-md bg-surface border border-surface-hover text-xs outline-none focus:border-focus placeholder:text-text-secondary"
           />
         </div>
         <div className="flex items-center gap-1">

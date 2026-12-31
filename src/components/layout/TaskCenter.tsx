@@ -164,7 +164,7 @@ export function TaskCenterButton() {
         {runningCount > 0 && (
           <span
             data-testid="task-center-badge"
-            className="absolute -top-1 -right-1 min-w-[14px] h-[14px] px-0.5 rounded-full bg-primary text-white text-[9px] leading-[14px] text-center"
+            className="absolute -top-1 -right-1 min-w-[14px] h-[14px] px-0.5 rounded-full bg-primary text-primary-foreground text-[9px] leading-[14px] text-center"
           >
             {runningCount}
           </span>

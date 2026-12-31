@@ -293,7 +293,7 @@ export function MessageInput({ disabled }: Props) {
     <div className="px-5 pb-5 pt-2 bg-background">
       <div className="max-w-[800px] mx-auto">
         <div
-          className={`relative rounded-xl border p-1 transition-colors focus-within:bg-surface ${
+          className={`relative rounded-xl border p-1 transition-colors bg-composer focus-within:border-focus ${
             isDragging ? 'border-primary bg-primary/5' : 'border-surface-hover'
           }`}
         >
@@ -304,7 +304,7 @@ export function MessageInput({ disabled }: Props) {
               {contexts.map((c) => (
                 <span
                   key={contextKey(c.kind, c.id)}
-                  className="inline-flex items-center gap-1 px-2 py-1 rounded-md bg-emerald-500/10 text-emerald-400 text-[11px] max-w-[220px]"
+                  className="inline-flex items-center gap-1 px-2 py-1 rounded-md bg-chat-indicator/10 text-chat-indicator text-[11px] max-w-[220px]"
                   title={c.kind === 'note' ? '笔记上下文' : '文件上下文'}
                 >
                   <BookOpen size={11} className="shrink-0" />

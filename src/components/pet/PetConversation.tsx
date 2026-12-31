@@ -144,26 +144,26 @@ function EvidenceListCard({ evidence, onCitation }: {
   const [expanded, setExpanded] = useState(false);
   const entries = [...evidence.entries()].sort((a, b) => a[0] - b[0]);
   return (
-    <div className="not-prose mt-1.5 rounded-lg border border-codex-border/70 bg-codex-surface/30 overflow-hidden">
+    <div className="not-prose mt-1.5 rounded-lg border border-chat-border/70 bg-chat-surface/30 overflow-hidden">
       <button
         type="button"
         onClick={() => setExpanded(!expanded)}
-        className="flex items-center gap-1.5 w-full px-2.5 py-1.5 text-left hover:bg-codex-hover/40 transition-colors"
+        className="flex items-center gap-1.5 w-full px-2.5 py-1.5 text-left hover:bg-chat-hover/40 transition-colors"
       >
-        <Quote size={12} className="text-codex-accent" />
-        <span className="text-[11px] font-medium text-codex-secondary">
+        <Quote size={12} className="text-chat-accent" />
+        <span className="text-[11px] font-medium text-chat-secondary">
           证据引用 · {entries.length} 条
         </span>
         <span className="ml-auto">
           {expanded ? (
-            <ChevronDown size={12} className="text-codex-muted" />
+            <ChevronDown size={12} className="text-chat-muted" />
           ) : (
-            <ChevronRight size={12} className="text-codex-muted" />
+            <ChevronRight size={12} className="text-chat-muted" />
           )}
         </span>
       </button>
       {expanded && (
-        <div className="px-2.5 py-1.5 border-t border-codex-border/50 space-y-1">
+        <div className="px-2.5 py-1.5 border-t border-chat-border/50 space-y-1">
           {entries.map(([n, ev]) => (
             <button
               key={n}
@@ -171,7 +171,7 @@ function EvidenceListCard({ evidence, onCitation }: {
               disabled={!onCitation}
               onClick={() => onCitation?.(ev)}
               title="在 PDF 中定位并高亮该证据"
-              className="flex items-start gap-1.5 w-full text-left rounded px-1 py-0.5 hover:bg-codex-hover/40 transition-colors disabled:cursor-default"
+              className="flex items-start gap-1.5 w-full text-left rounded px-1 py-0.5 hover:bg-chat-hover/40 transition-colors disabled:cursor-default"
             >
               <span className="shrink-0 inline-block px-1 rounded text-[10px] leading-4 bg-primary/15 text-primary">
                 {n}
@@ -1033,7 +1033,7 @@ export function PetConversation({ context, liveSelection = true }: PetConversati
             正在等待截图：请在屏幕上框选区域，完成后自动附加（也可直接 Ctrl+V 粘贴图片；再点截图按钮取消）
           </div>
         )}
-        <div className="relative rounded-lg border border-surface-hover bg-background transition-colors focus-within:border-primary/40">
+        <div className="relative rounded-lg border border-surface-hover bg-background transition-colors focus-within:border-focus">
           {skillMention.popover}
           {skillMention.chips}
           {(textAttachments.length > 0 || images.length > 0) && (

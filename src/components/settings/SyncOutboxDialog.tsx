@@ -222,7 +222,7 @@ export function SyncOutboxDialog({ onClose, onRetry }: Props) {
           <button
             onClick={handleRetry}
             disabled={retrying || loading || (entries?.length ?? 0) === 0}
-            className="flex items-center gap-1 px-3 py-1.5 bg-primary text-white text-xs rounded-lg hover:opacity-90 disabled:opacity-50 transition-opacity"
+            className="flex items-center gap-1 px-3 py-1.5 bg-primary text-primary-foreground text-xs rounded-lg hover:bg-primary-hover disabled:opacity-50 transition-opacity"
           >
             {retrying ? <Loader2 size={12} className="animate-spin" /> : <RefreshCw size={12} />}
             立即重试

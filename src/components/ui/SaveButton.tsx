@@ -32,7 +32,7 @@ export function SaveButton({ saving, saved, onClick, label = '保存', disabled 
         type="button"
         onClick={onClick}
         disabled={disabled || saving}
-        className="flex items-center gap-1.5 px-4 py-2 rounded-lg bg-primary text-white text-sm font-medium hover:bg-primary/90 disabled:opacity-50 disabled:pointer-events-none transition-colors"
+        className="flex items-center gap-1.5 px-4 py-2 rounded-lg bg-primary text-primary-foreground text-sm font-medium hover:bg-primary-hover disabled:opacity-50 disabled:pointer-events-none transition-colors"
       >
         {saving && <Loader2 size={14} className="animate-spin" />}
         {label}

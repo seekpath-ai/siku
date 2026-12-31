@@ -23,7 +23,7 @@ function TimeoutCountdown() {
   const mm = Math.floor(remaining / 60);
   const ss = String(remaining % 60).padStart(2, '0');
   return (
-    <span className="flex items-center gap-1 text-[11px] text-codex-muted">
+    <span className="flex items-center gap-1 text-[11px] text-chat-muted">
       <Timer size={11} />
       {mm}:{ss}
     </span>
@@ -134,11 +134,11 @@ export function AskUserQuestionsDialog({ questions, onAnswer, onDismiss }: AskUs
       zTier="elevated"
       backdropClassName="bg-black/60"
       closeOnEscape={false}
-      className="w-[480px] max-w-[92vw] max-h-[80vh] overflow-y-auto rounded-2xl bg-codex-surface border border-codex-border shadow-2xl p-5"
+      className="w-[480px] max-w-[92vw] max-h-[80vh] overflow-y-auto rounded-2xl bg-chat-surface border border-chat-border shadow-2xl p-5"
     >
         <div className="flex items-center gap-2 mb-4">
-          <Bot size={18} className="text-codex-accent" />
-          <h3 className="text-base font-semibold text-codex-primary">智能体需要确认</h3>
+          <Bot size={18} className="text-chat-indicator" />
+          <h3 className="text-base font-semibold text-chat-primary">智能体需要确认</h3>
           <span className="ml-auto">
             <TimeoutCountdown />
           </span>
@@ -146,8 +146,8 @@ export function AskUserQuestionsDialog({ questions, onAnswer, onDismiss }: AskUs
         <div className="space-y-5">
           {questions.map((q, qi) => (
             <div key={qi}>
-              {q.header && <div className="text-[11px] text-codex-muted mb-1">{q.header}</div>}
-              <div className="text-sm text-codex-primary mb-2">{q.question}</div>
+              {q.header && <div className="text-[11px] text-chat-muted mb-1">{q.header}</div>}
+              <div className="text-sm text-chat-primary mb-2">{q.question}</div>
               <div className="space-y-1">
                 {q.options.map((opt) => {
                   const selected =
@@ -158,13 +158,13 @@ export function AskUserQuestionsDialog({ questions, onAnswer, onDismiss }: AskUs
                       onClick={() => toggle(qi, opt.label)}
                       className={`w-full text-left px-3 py-2 rounded-lg text-[13px] transition-colors ${
                         selected
-                          ? 'bg-codex-accent/15 border border-codex-accent/50 text-codex-primary'
-                          : 'bg-codex-bg border border-codex-border text-codex-secondary hover:bg-codex-hover'
+                          ? 'bg-primary/15 border border-primary/50 text-chat-primary'
+                          : 'bg-chat-bg border border-chat-border text-chat-secondary hover:bg-chat-hover'
                       }`}
                     >
                       {opt.label}
                       {opt.description && (
-                        <div className="text-[11px] text-codex-muted mt-0.5">{opt.description}</div>
+                        <div className="text-[11px] text-chat-muted mt-0.5">{opt.description}</div>
                       )}
                     </button>
                   );
@@ -177,8 +177,8 @@ export function AskUserQuestionsDialog({ questions, onAnswer, onDismiss }: AskUs
                 spellCheck={false}
                 className={`mt-1.5 w-full rounded-lg px-3 py-2 text-[13px] outline-none transition-colors ${
                   customText(qi) !== ''
-                    ? 'bg-codex-accent/15 border border-codex-accent/50 text-codex-primary placeholder:text-codex-muted'
-                    : 'bg-codex-bg border border-codex-border text-codex-primary placeholder:text-codex-secondary/50 focus:border-codex-border-light'
+                    ? 'bg-primary/15 border border-primary/50 text-chat-primary placeholder:text-chat-muted'
+                    : 'bg-chat-bg border border-chat-border text-chat-primary placeholder:text-chat-secondary/50 focus:border-focus'
                 }`}
               />
             </div>
@@ -186,8 +186,8 @@ export function AskUserQuestionsDialog({ questions, onAnswer, onDismiss }: AskUs
         </div>
 
         {/* Free-form message: an answer that outranks the questions above. */}
-        <div className="mt-5 pt-4 border-t border-codex-border">
-          <div className="flex items-center gap-1.5 text-[11px] text-codex-muted mb-1.5">
+        <div className="mt-5 pt-4 border-t border-chat-border">
+          <div className="flex items-center gap-1.5 text-[11px] text-chat-muted mb-1.5">
             <MessageSquarePlus size={12} />
             想对智能体说的话（可选）
           </div>
@@ -197,31 +197,31 @@ export function AskUserQuestionsDialog({ questions, onAnswer, onDismiss }: AskUs
             rows={2}
             spellCheck={false}
             placeholder="补充说明、纠正方向，或直接说「别问了，按 X 做」——填了它就可以不逐题作答"
-            className="w-full resize-y rounded-lg bg-codex-bg border border-codex-border px-3 py-2 text-[13px] text-codex-primary outline-none focus:border-codex-border-light placeholder:text-codex-secondary/50"
+            className="w-full resize-y rounded-lg bg-chat-bg border border-chat-border px-3 py-2 text-[13px] text-chat-primary outline-none focus:border-focus placeholder:text-chat-secondary/50"
           />
         </div>
 
         <div className="flex items-center justify-end gap-2 mt-4">
           {!canSubmit && (
-            <span className="mr-auto text-[11px] text-codex-muted">
+            <span className="mr-auto text-[11px] text-chat-muted">
               每题选择或自行输入，或直接在下方留言
             </span>
           )}
           {canSubmit && !allAnswered && (
-            <span className="mr-auto text-[11px] text-codex-muted">
+            <span className="mr-auto text-[11px] text-chat-muted">
               已答 {answeredCount}/{questions.length} 题，将连同留言一起发送
             </span>
           )}
           <button
             onClick={dismiss}
-            className="px-3 py-1.5 rounded-lg border border-codex-border text-[13px] text-codex-secondary hover:bg-codex-hover"
+            className="px-3 py-1.5 rounded-lg border border-chat-border text-[13px] text-chat-secondary hover:bg-chat-hover"
           >
             暂不回答
           </button>
           <button
             onClick={handleSubmit}
             disabled={submitting || !canSubmit}
-            className="px-4 py-1.5 rounded-lg bg-codex-accent text-black text-[13px] font-semibold hover:bg-codex-accent-hover disabled:opacity-50"
+            className="px-4 py-1.5 rounded-lg bg-primary text-primary-foreground text-[13px] font-semibold hover:bg-primary-hover disabled:opacity-50"
           >
             提交
           </button>

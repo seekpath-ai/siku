@@ -170,7 +170,7 @@ export function LayoutRunSidebar({
   };
 
   return (
-    <aside className="relative flex h-full min-h-0 w-full flex-col bg-background">
+    <aside className="relative flex h-full min-h-0 w-full flex-col bg-sidebar">
       <div className="flex shrink-0 items-start justify-between gap-2 border-b border-surface-hover px-3 py-2.5">
         <div className="min-w-0">
           <div className="text-xs font-medium text-text-primary">运行详情</div>

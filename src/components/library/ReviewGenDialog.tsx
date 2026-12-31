@@ -839,7 +839,7 @@ export function ReviewGenDialog() {
                       onChange={(event) => setQuestion(event.target.value)}
                       rows={3}
                       placeholder="如：大语言模型在软件工程任务中的应用进展如何？"
-                      className="w-full bg-background border border-surface-hover rounded-lg px-3 py-2 text-[13px] text-text-primary outline-none focus:border-primary/50 resize-none"
+                      className="w-full bg-background border border-surface-hover rounded-lg px-3 py-2 text-[13px] text-text-primary outline-none focus:border-focus resize-none"
                     />
                   </div>
                   <div className="space-y-1.5">
@@ -848,7 +848,7 @@ export function ReviewGenDialog() {
                       value={scope}
                       onChange={(event) => setScope(event.target.value)}
                       placeholder="如：近五年、实证研究、中文写作"
-                      className="w-full bg-background border border-surface-hover rounded-lg px-3 py-2 text-[13px] text-text-primary outline-none focus:border-primary/50"
+                      className="w-full bg-background border border-surface-hover rounded-lg px-3 py-2 text-[13px] text-text-primary outline-none focus:border-focus"
                     />
                   </div>
                   <div className="flex gap-3">
@@ -1052,7 +1052,7 @@ export function ReviewGenDialog() {
               type="button"
               onClick={() => void startReading()}
               disabled={busy}
-              className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-primary text-black text-[13px] font-medium hover:bg-primary/90 disabled:opacity-50"
+              className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-primary text-primary-foreground text-[13px] font-medium hover:bg-primary-hover disabled:opacity-50"
             >
               {busy && <Loader2 size={13} className="animate-spin" />}
               开始阅读
@@ -1079,7 +1079,7 @@ export function ReviewGenDialog() {
                 }}
                 disabled={!canEnterOutline || busy}
                 title={canEnterOutline ? '检查或生成大纲' : '阅读、跨文献综合完成且至少有一张证据卡后才能进入大纲'}
-                className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-primary text-black text-[13px] font-medium hover:bg-primary/90 disabled:opacity-40"
+                className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-primary text-primary-foreground text-[13px] font-medium hover:bg-primary-hover disabled:opacity-40"
               >
                 进入大纲
               </button>
@@ -1109,7 +1109,7 @@ export function ReviewGenDialog() {
                 type="button"
                 onClick={() => void startGeneration()}
                 disabled={busy || outline.length === 0}
-                className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-primary text-black text-[13px] font-medium hover:bg-primary/90 disabled:opacity-40"
+                className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-primary text-primary-foreground text-[13px] font-medium hover:bg-primary-hover disabled:opacity-40"
               >
                 <Sparkles size={13} />
                 开始生成
@@ -1148,7 +1148,7 @@ export function ReviewGenDialog() {
                 <button
                   type="button"
                   onClick={openNote}
-                  className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-primary text-black text-[13px] font-medium hover:bg-primary/90"
+                  className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-primary text-primary-foreground text-[13px] font-medium hover:bg-primary-hover"
                 >
                   <BookOpen size={13} />
                   打开笔记

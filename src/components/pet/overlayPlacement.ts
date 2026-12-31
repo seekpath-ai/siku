@@ -23,7 +23,7 @@ async function ownLogicalSize(self: ReturnType<typeof getCurrentWindow>): Promis
 
 /** Position an ephemeral overlay window (bubble / menu / detail card)
  *  adjacent to the pet ball. `prefer` = 'below' (speech-bubble default, tail
- *  at the ball) or 'above' (Codex-style status card over the pet's head);
+ *  at the ball) or 'above' (status card over the pet's head);
  *  either flips when the preferred side lacks room. X is left-aligned with
  *  the ball and clamped inside the monitor. */
 export async function placeNearBall(prefer: 'above' | 'below' = 'below'): Promise<BallPlacement | null> {
@@ -67,7 +67,7 @@ export async function placeNearBall(prefer: 'above' | 'below' = 'below'): Promis
 }
 
 /** Position an overlay window at an arbitrary screen point (physical px) —
- *  e.g. the right-click cursor for the pet menu, Codex-style. Flips above
+ *  e.g. the right-click cursor for the pet menu. Flips above
  *  the point near the monitor's bottom edge and clamps inside the monitor. */
 export async function placeAtPoint(px: number, py: number): Promise<void> {
   const self = getCurrentWindow();

@@ -98,7 +98,7 @@ export function ImportFromLinkDialog({ open, onClose }: ImportFromLinkDialogProp
                   if (e.key === 'Enter' && !preview && !isBusy) handleParse();
                 }}
                 placeholder="https://doi.org/10.xxxx/xx"
-                className="flex-1 h-9 rounded-lg bg-background border border-surface-hover px-3 text-sm text-text-primary placeholder:text-text-secondary/40 focus:outline-none focus:border-primary/50"
+                className="flex-1 h-9 rounded-lg bg-background border border-surface-hover px-3 text-sm text-text-primary placeholder:text-text-secondary/40 focus:outline-none focus:border-focus"
               />
               {!preview ? (
                 <button

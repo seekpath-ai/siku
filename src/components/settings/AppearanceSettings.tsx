@@ -76,9 +76,9 @@ export function AppearanceSettings() {
                   className="flex h-9 w-14 shrink-0 overflow-hidden rounded border border-surface-hover"
                   aria-hidden
                 >
-                  <span className="h-full w-1/3" style={{ background: `rgb(${preset.vars['codex-bg']})` }} />
-                  <span className="h-full w-1/3" style={{ background: `rgb(${preset.vars['codex-surface']})` }} />
-                  <span className="h-full w-1/3" style={{ background: `rgb(${preset.vars['codex-accent']})` }} />
+                  <span className="h-full w-1/3" style={{ background: `rgb(${preset.vars['chat-bg']})` }} />
+                  <span className="h-full w-1/3" style={{ background: `rgb(${preset.vars['chat-surface']})` }} />
+                  <span className="h-full w-1/3" style={{ background: `rgb(${preset.vars['primary']})` }} />
                 </span>
                 <span className="flex-1 text-[13px] text-text-primary">{preset.name}</span>
                 {selected && <Check size={14} className="text-primary" />}

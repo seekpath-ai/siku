@@ -173,11 +173,11 @@ function ArtifactCard({ item, sessionId }: { item: DisplayArtifact; sessionId?: 
   };
 
   return (
-    <div className="group flex min-w-0 items-center gap-2 rounded-lg border border-codex-border/60 bg-codex-bg/30 px-2 py-1.5">
+    <div className="group flex min-w-0 items-center gap-2 rounded-lg border border-chat-border/60 bg-chat-bg/30 px-2 py-1.5">
       <ArtifactTypeIcon ext={item.ext} size={17} />
       <button type="button" onClick={open} className="min-w-0 flex-1 text-left" title={item.name}>
-        <div className="truncate text-[11px] leading-snug text-codex-primary">{item.name}</div>
-        <div className="mt-0.5 flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[9px] text-codex-muted">
+        <div className="truncate text-[11px] leading-snug text-chat-primary">{item.name}</div>
+        <div className="mt-0.5 flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[9px] text-chat-muted">
           <span>{formatBytes(item.size)}</span>
           <span className={item.synced ? 'text-emerald-400/80' : 'text-amber-400/80'}>
             {item.synced ? '已同步' : '仅本地'}
@@ -189,7 +189,7 @@ function ArtifactCard({ item, sessionId }: { item: DisplayArtifact; sessionId?: 
           type="button"
           onClick={() => void saveAs()}
           disabled={saving}
-          className="rounded p-0.5 text-codex-muted hover:text-codex-primary disabled:opacity-50"
+          className="rounded p-0.5 text-chat-muted hover:text-chat-primary disabled:opacity-50"
           title="另存为"
         >
           {saving ? <Loader2 size={11} className="animate-spin" /> : <Save size={11} />}
@@ -198,7 +198,7 @@ function ArtifactCard({ item, sessionId }: { item: DisplayArtifact; sessionId?: 
           <button
             type="button"
             onClick={reveal}
-            className="rounded p-0.5 text-codex-muted hover:text-codex-primary"
+            className="rounded p-0.5 text-chat-muted hover:text-chat-primary"
             title="在文件夹中显示"
           >
             <FolderOpen size={11} />
@@ -207,7 +207,7 @@ function ArtifactCard({ item, sessionId }: { item: DisplayArtifact; sessionId?: 
         <button
           type="button"
           onClick={open}
-          className="rounded p-0.5 text-codex-muted hover:text-codex-primary"
+          className="rounded p-0.5 text-chat-muted hover:text-chat-primary"
           title="打开"
         >
           <ExternalLink size={11} />
@@ -229,10 +229,10 @@ function CategoryGroup({ category, items, sessionId }: { category: Category; ite
 
   return (
     <div className="mt-2 first:mt-0">
-      <div className="mb-1 flex items-center gap-1.5 text-[10px] font-medium text-codex-muted">
+      <div className="mb-1 flex items-center gap-1.5 text-[10px] font-medium text-chat-muted">
         <Icon size={11} />
         <span>{meta.label}</span>
-        <span className="text-codex-muted/70">{items.length}</span>
+        <span className="text-chat-muted/70">{items.length}</span>
       </div>
       <div ref={gridRef} className="grid gap-1.5 [grid-template-columns:repeat(auto-fill,minmax(190px,1fr))]">
         {visible.map((item) => (
@@ -243,7 +243,7 @@ function CategoryGroup({ category, items, sessionId }: { category: Category; ite
         <button
           type="button"
           onClick={() => setExpanded((v) => !v)}
-          className="mt-1 inline-flex items-center gap-0.5 text-[10px] text-codex-muted hover:text-codex-primary"
+          className="mt-1 inline-flex items-center gap-0.5 text-[10px] text-chat-muted hover:text-chat-primary"
         >
           {expanded ? <ChevronUp size={11} /> : <ChevronDown size={11} />}
           {expanded ? '收起' : `展开余下 ${hidden} 个`}
@@ -308,11 +308,11 @@ export function ArtifactSection({ artifacts = [], sessionId, messageId }: Props)
   if (items.length === 0) return loading ? null : null;
 
   return (
-    <section className="not-prose mt-3 rounded-lg border border-codex-border/60 bg-codex-hover/15 p-2.5">
-      <div className="mb-2 flex items-center gap-1.5 text-[11px] font-medium text-codex-muted">
-        <FileText size={13} className="text-codex-muted" />
+    <section className="not-prose mt-3 rounded-lg border border-chat-border/60 bg-chat-hover/15 p-2.5">
+      <div className="mb-2 flex items-center gap-1.5 text-[11px] font-medium text-chat-muted">
+        <FileText size={13} className="text-chat-muted" />
         <span>本轮产物</span>
-        <span className="rounded-full bg-codex-hover px-1.5 py-0.5 text-[10px] leading-none text-codex-muted">
+        <span className="rounded-full bg-chat-hover px-1.5 py-0.5 text-[10px] leading-none text-chat-muted">
           {items.length}
         </span>
       </div>

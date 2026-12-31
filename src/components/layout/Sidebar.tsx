@@ -251,7 +251,7 @@ export function Sidebar() {
   // Prevent layout shift before settings load.
   if (!loaded) {
     return (
-      <aside className="flex h-full w-11 flex-col items-center bg-background border-r border-surface-hover shrink-0 py-2">
+      <aside className="flex h-full w-11 flex-col items-center bg-sidebar border-r border-surface-hover shrink-0 py-2">
         <nav className="flex flex-col items-center">
           {defaultPrimaryItems.map((item) => (
             <div
@@ -283,7 +283,7 @@ export function Sidebar() {
   }
 
   return (
-    <aside className="flex h-full w-11 flex-col items-center bg-background border-r border-surface-hover shrink-0 py-2">
+    <aside className="flex h-full w-11 flex-col items-center bg-sidebar border-r border-surface-hover shrink-0 py-2">
       <DndContext sensors={sensors} collisionDetection={closestCenter} onDragEnd={handlePrimaryDragEnd}>
         <SortableContext items={primaryItems.map((i) => i.path)} strategy={verticalListSortingStrategy}>
           <nav className="flex flex-col items-center">{primaryItems.map(renderItem)}</nav>

@@ -68,7 +68,7 @@ export function ChatSearchBar({ onClose }: { onClose: () => void }) {
           }
         }}
         placeholder="在当前对话中搜索"
-        className="w-64 bg-surface border border-surface-hover rounded-lg px-2.5 py-1 text-[12px] text-text-primary placeholder:text-text-secondary/50 outline-none focus:border-primary/50"
+        className="w-64 bg-surface border border-surface-hover rounded-lg px-2.5 py-1 text-[12px] text-text-primary placeholder:text-text-secondary/50 outline-none focus:border-focus"
       />
       <span className="text-[11px] text-text-secondary tabular-nums w-12 text-center">
         {matches.length > 0 ? `${index + 1}/${matches.length}` : '0/0'}

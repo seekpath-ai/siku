@@ -18,14 +18,14 @@ export function TerminalOutput({ output, status = 'completed', command, collapse
   const shown = truncated ? lines.slice(-COLLAPSED_TAIL_LINES) : lines;
 
   return (
-    <div className="mt-[-1px] bg-codex-code border-t border-codex-border">
-      <div className="flex items-center gap-2 px-3 py-1.5 text-[11px] text-codex-muted">
+    <div className="mt-[-1px] bg-chat-code border-t border-chat-border">
+      <div className="flex items-center gap-2 px-3 py-1.5 text-[11px] text-chat-muted">
         {isRunning ? (
-          <Loader2 size={12} className="animate-spin text-codex-accent" />
+          <Loader2 size={12} className="animate-spin text-chat-accent" />
         ) : (
           <span
             className={`w-1.5 h-1.5 rounded-full ${
-              status === 'error' || status === 'timeout' ? 'bg-danger' : 'bg-codex-accent'
+              status === 'error' || status === 'timeout' ? 'bg-danger' : 'bg-chat-accent'
             }`}
           />
         )}
@@ -33,7 +33,7 @@ export function TerminalOutput({ output, status = 'completed', command, collapse
         {truncated && <span className="ml-auto">仅显示末尾 {COLLAPSED_TAIL_LINES} 行，展开查看全部</span>}
       </div>
       <div
-        className={`relative px-3 py-2.5 font-mono text-[12px] leading-relaxed text-codex-secondary whitespace-pre-wrap ${
+        className={`relative px-3 py-2.5 font-mono text-[12px] leading-relaxed text-chat-secondary whitespace-pre-wrap ${
           collapsed ? 'overflow-hidden' : 'max-h-[400px] overflow-y-auto'
         }`}
       >
@@ -43,9 +43,9 @@ export function TerminalOutput({ output, status = 'completed', command, collapse
           shown.map((line, i) => (
             <div key={i}>
               {line.startsWith('$') ? (
-                <span className="text-codex-muted">{line}</span>
+                <span className="text-chat-muted">{line}</span>
               ) : line.startsWith('✓') || line.startsWith('✔') ? (
-                <span className="text-codex-accent">{line}</span>
+                <span className="text-chat-accent">{line}</span>
               ) : line.startsWith('✗') || line.startsWith('✖') ? (
                 <span className="text-danger">{line}</span>
               ) : (
@@ -55,7 +55,7 @@ export function TerminalOutput({ output, status = 'completed', command, collapse
           ))
         )}
         {truncated && (
-          <div className="pointer-events-none absolute inset-x-0 top-0 h-10 bg-gradient-to-b from-codex-code via-codex-code/80 to-transparent" />
+          <div className="pointer-events-none absolute inset-x-0 top-0 h-10 bg-gradient-to-b from-chat-code via-chat-code/80 to-transparent" />
         )}
       </div>
     </div>

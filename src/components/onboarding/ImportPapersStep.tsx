@@ -116,7 +116,7 @@ export function ImportPapersStep() {
           <button
             onClick={handlePickPdfs}
             disabled={pdfBusy}
-            className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-primary text-white text-xs font-medium hover:opacity-90 disabled:opacity-40"
+            className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-primary text-primary-foreground text-xs font-medium hover:bg-primary-hover disabled:opacity-40"
           >
             {pdfBusy ? <Loader2 size={12} className="animate-spin" /> : <FolderOpen size={12} />}
             {pdfBusy ? '导入中…' : '选择 PDF 文件'}
@@ -149,7 +149,7 @@ export function ImportPapersStep() {
                 <button
                   onClick={handleZoteroImport}
                   disabled={zoteroBusy}
-                  className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-primary text-white text-xs font-medium hover:opacity-90 disabled:opacity-40"
+                  className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-primary text-primary-foreground text-xs font-medium hover:bg-primary-hover disabled:opacity-40"
                 >
                   {zoteroBusy && <Loader2 size={12} className="animate-spin" />}
                   {zoteroBusy ? '导入中…' : '开始导入'}

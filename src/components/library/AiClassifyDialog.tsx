@@ -919,7 +919,7 @@ export function AiClassifyDialog() {
                     value={customDimension}
                     onChange={(e) => setCustomDimension(e.target.value)}
                     placeholder="如：理论视角、实验对象、应用场景"
-                    className="mt-2 w-full bg-background border border-surface-hover rounded px-2 py-1.5 text-[12px] text-text-primary outline-none focus:border-primary/50"
+                    className="mt-2 w-full bg-background border border-surface-hover rounded px-2 py-1.5 text-[12px] text-text-primary outline-none focus:border-focus"
                   />
                 )}
                 <p className="text-[11px] text-text-secondary/50 mt-1.5">
@@ -1046,7 +1046,7 @@ export function AiClassifyDialog() {
                       onChange={(e) =>
                         setMaxGroups(Math.max(3, Math.min(30, Number(e.target.value) || 12)))
                       }
-                      className="w-16 bg-background border border-surface-hover rounded px-1.5 py-0.5 text-[11px] text-text-primary outline-none focus:border-primary/50"
+                      className="w-16 bg-background border border-surface-hover rounded px-1.5 py-0.5 text-[11px] text-text-primary outline-none focus:border-focus"
                     />
                   </div>
                 </div>
@@ -1135,7 +1135,7 @@ export function AiClassifyDialog() {
                 <button
                   onClick={() => void start()}
                   disabled={running}
-                  className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-primary text-black text-[12px] font-medium hover:bg-primary/90 disabled:opacity-50"
+                  className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-primary text-primary-foreground text-[12px] font-medium hover:bg-primary-hover disabled:opacity-50"
                 >
                   {running ? <Loader2 size={12} className="animate-spin" /> : <Play size={12} />}
                   {running ? runningLabel : '开始起草分类'}
@@ -1456,7 +1456,7 @@ export function AiClassifyDialog() {
                 <button
                   onClick={() => void reassign(remaining > 0)}
                   disabled={running || paths.length === 0}
-                  className="w-full flex items-center justify-center gap-1.5 px-2 py-1.5 rounded-lg bg-primary text-black text-[12px] font-medium hover:bg-primary/90 disabled:opacity-50"
+                  className="w-full flex items-center justify-center gap-1.5 px-2 py-1.5 rounded-lg bg-primary text-primary-foreground text-[12px] font-medium hover:bg-primary-hover disabled:opacity-50"
                 >
                   {running ? <Loader2 size={12} className="animate-spin" /> : <RefreshCw size={12} />}
                   {running ? runningLabel : remaining > 0 ? `判定剩余 ${remaining} 篇` : '按草案重新判定'}
@@ -1623,7 +1623,7 @@ export function AiClassifyDialog() {
                                 onChange={(e) =>
                                   void moveItem(it.paperId, e.target.value ? [e.target.value] : [])
                                 }
-                                className={`w-full bg-background border rounded px-1.5 py-1 text-[11px] outline-none focus:border-primary/50 ${
+                                className={`w-full bg-background border rounded px-1.5 py-1 text-[11px] outline-none focus:border-focus ${
                                   it.labels.length
                                     ? 'border-surface-hover text-text-primary'
                                     : 'border-amber-500/40 text-amber-400'
@@ -1701,7 +1701,7 @@ export function AiClassifyDialog() {
                   <button
                     onClick={() => void apply()}
                     disabled={busy || running || target === 'preview' || accepted.length === 0}
-                    className="flex items-center gap-1 px-3 py-1.5 rounded-lg bg-primary text-black text-[12px] font-medium hover:bg-primary/90 disabled:opacity-40"
+                    className="flex items-center gap-1 px-3 py-1.5 rounded-lg bg-primary text-primary-foreground text-[12px] font-medium hover:bg-primary-hover disabled:opacity-40"
                   >
                     {busy ? <Loader2 size={12} className="animate-spin" /> : <Check size={12} />}
                     应用分类（{accepted.length} 篇）
@@ -1901,7 +1901,7 @@ export function AiClassifyDialog() {
                 </button>
                 <button
                   onClick={close}
-                  className="px-3 py-1.5 rounded-lg bg-primary text-black text-[12px] font-medium hover:bg-primary/90"
+                  className="px-3 py-1.5 rounded-lg bg-primary text-primary-foreground text-[12px] font-medium hover:bg-primary-hover"
                 >
                   完成
                 </button>
@@ -1947,7 +1947,7 @@ function GroupNameInput({
           onCommit(old, e.target.value);
         }}
         placeholder={placeholder}
-        className={`flex-1 min-w-0 bg-background border border-surface-hover rounded px-2 py-1 text-text-primary outline-none focus:border-primary/50 ${
+        className={`flex-1 min-w-0 bg-background border border-surface-hover rounded px-2 py-1 text-text-primary outline-none focus:border-focus ${
           compact ? 'text-[11px]' : 'text-[12px]'
         }`}
       />
@@ -2025,7 +2025,7 @@ function LabelChips({
           onChange={(e) => {
             if (e.target.value) onAdd(e.target.value);
           }}
-          className="w-full bg-background border border-surface-hover rounded px-1 py-0.5 text-[10px] text-text-secondary outline-none focus:border-primary/50"
+          className="w-full bg-background border border-surface-hover rounded px-1 py-0.5 text-[10px] text-text-secondary outline-none focus:border-focus"
         >
           <option value="">+ 加标签</option>
           {available.map((p) => (

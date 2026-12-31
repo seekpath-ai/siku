@@ -90,7 +90,7 @@ export function CodeBlock({ code, language = 'text', inline }: CodeBlockProps) {
       <code
         onClick={handleCopy}
         title="点击复制"
-        className="not-prose relative group box-decoration-clone rounded-[3px] px-1.5 py-1 bg-codex-primary/[0.08] text-codex-primary font-mono text-[0.9em] cursor-pointer hover:bg-codex-primary/[0.14] transition-colors"
+        className="not-prose relative group box-decoration-clone rounded-[3px] px-1.5 py-1 bg-chat-primary/[0.08] text-chat-primary font-mono text-[0.9em] cursor-pointer hover:bg-chat-primary/[0.14] transition-colors"
       >
         {code}
         <span

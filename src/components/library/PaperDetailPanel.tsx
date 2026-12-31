@@ -107,7 +107,7 @@ function Field({
           onChange={(e) => onChange(e.target.value)}
           placeholder={placeholder}
           rows={4}
-          className="mt-1 w-full rounded-lg bg-surface border border-surface-hover px-2.5 py-1.5 text-xs text-text-primary placeholder:text-text-secondary/40 focus:outline-none focus:border-primary/50 resize-none"
+          className="mt-1 w-full rounded-lg bg-surface border border-surface-hover px-2.5 py-1.5 text-xs text-text-primary placeholder:text-text-secondary/40 focus:outline-none focus:border-focus resize-none"
         />
       ) : (
         <input
@@ -115,7 +115,7 @@ function Field({
           value={value}
           onChange={(e) => onChange(e.target.value)}
           placeholder={placeholder}
-          className="mt-1 w-full h-8 rounded-lg bg-surface border border-surface-hover px-2.5 text-xs text-text-primary placeholder:text-text-secondary/40 focus:outline-none focus:border-primary/50"
+          className="mt-1 w-full h-8 rounded-lg bg-surface border border-surface-hover px-2.5 text-xs text-text-primary placeholder:text-text-secondary/40 focus:outline-none focus:border-focus"
         />
       )}
     </label>
@@ -139,7 +139,7 @@ function SelectField({
       <Select
         value={value}
         onChange={(e) => onChange(e.target.value)}
-        className="mt-1 w-full h-8 rounded-lg bg-surface border border-surface-hover px-2 text-xs text-text-primary focus:outline-none focus:border-primary/50"
+        className="mt-1 w-full h-8 rounded-lg bg-surface border border-surface-hover px-2 text-xs text-text-primary focus:outline-none focus:border-focus"
       >
         {options.map((o) => (
           <option key={o.value} value={o.value}>
@@ -204,7 +204,7 @@ function CreatorEditor({
           <Select
             value={c.role}
             onChange={(e) => update(i, { role: e.target.value })}
-            className="w-16 h-7 shrink-0 rounded-lg bg-surface border border-surface-hover text-xs text-text-primary focus:outline-none focus:border-primary/50"
+            className="w-16 h-7 shrink-0 rounded-lg bg-surface border border-surface-hover text-xs text-text-primary focus:outline-none focus:border-focus"
           >
             {CREATOR_ROLES.map((r) => (
               <option key={r.value} value={r.value}>
@@ -217,7 +217,7 @@ function CreatorEditor({
             value={display(c)}
             onChange={(e) => update(i, { name: e.target.value })}
             placeholder="姓名（如：Einstein, Albert 或 王小明）"
-            className="flex-1 min-w-0 h-7 px-2 rounded-lg bg-surface border border-surface-hover text-xs text-text-primary placeholder:text-text-secondary/40 focus:outline-none focus:border-primary/50"
+            className="flex-1 min-w-0 h-7 px-2 rounded-lg bg-surface border border-surface-hover text-xs text-text-primary placeholder:text-text-secondary/40 focus:outline-none focus:border-focus"
           />
           <button
             onClick={() => onChange(creators.filter((_, idx) => idx !== i))}

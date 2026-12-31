@@ -246,7 +246,7 @@ pub struct ChatMessage {
     pub created_at: String,
 }
 
-/// A Codex-style project: a local folder the agent works in.
+/// A project: a local folder the agent works in.
 #[derive(Debug, Clone, Serialize, Deserialize, sqlx::FromRow)]
 pub struct Project {
     pub id: String,
@@ -426,7 +426,7 @@ pub struct AgentSessionInput {
     pub agent_mode: String,
     pub tools_enabled: Option<Vec<String>>,
     pub system_prompt: Option<String>,
-    /// The project this session belongs to (Codex-style project folder).
+    /// The project this session belongs to (project folder).
     pub project_id: Option<String>,
     /// Sandbox root for file tools; None = full disk access.
     pub working_dir: Option<String>,

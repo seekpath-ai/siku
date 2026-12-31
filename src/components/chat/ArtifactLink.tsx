@@ -43,7 +43,7 @@ export function ArtifactLink({ href, children }: { href?: string; children?: Rea
   };
 
   return (
-    <span className="group inline-flex items-center gap-1 max-w-full align-middle px-1.5 py-0.5 mx-0.5 rounded-md bg-codex-hover/60 border border-codex-border/50 text-[12px] text-codex-primary">
+    <span className="group inline-flex items-center gap-1 max-w-full align-middle px-1.5 py-0.5 mx-0.5 rounded-md bg-chat-hover/60 border border-chat-border/50 text-[12px] text-chat-primary">
       <ArtifactTypeIcon ext={artifactExt(uri)} size={12} />
       <button
         type="button"
@@ -57,7 +57,7 @@ export function ArtifactLink({ href, children }: { href?: string; children?: Rea
             });
           }
         }}
-        className={`truncate max-w-[260px] hover:underline cursor-pointer ${path ? '' : 'text-codex-muted'}`}
+        className={`truncate max-w-[260px] hover:underline cursor-pointer ${path ? '' : 'text-chat-muted'}`}
         title={path ?? (failed ? '尚未同步' : '解析中…')}
       >
         {label}
@@ -66,7 +66,7 @@ export function ArtifactLink({ href, children }: { href?: string; children?: Rea
         <button
           type="button"
           onClick={() => run(() => revealInFileManager(path), '在文件夹中显示')}
-          className="shrink-0 text-codex-muted opacity-100 hover:text-codex-primary sm:opacity-0 sm:group-hover:opacity-100 sm:focus-visible:opacity-100"
+          className="shrink-0 text-chat-muted opacity-100 hover:text-chat-primary sm:opacity-0 sm:group-hover:opacity-100 sm:focus-visible:opacity-100"
           title="在文件夹中显示"
         >
           <FolderOpen size={11} />

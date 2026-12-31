@@ -22,6 +22,8 @@ const PRESET_CONTRAST: &[(&str, &str, &str)] = &[
     ("light", "#ffffff", "#18181b"),
     ("eye-care", "#161d18", "#e4ede6"),
     ("ocean", "#0b1220", "#f1f5f9"),
+    ("ink-dark", "#101113", "#fcfcfc"),
+    ("ink-light", "#feffff", "#1a1c1f"),
 ];
 
 /// Semantic color keys accepted as overrides (see THEME_SEMANTIC_VARS).
@@ -88,7 +90,7 @@ impl Tool for SetAppThemeTool {
     }
 
     fn description(&self) -> &str {
-        "Change the app's UI theme. Applies immediately. Use `preset` for a whole theme (default-dark 深色 / light 浅色 / eye-care 护眼绿 / ocean 深蓝), and/or individual color overrides like accent=\"#2b9bff\" (semantic keys: accent, accent_hover, background, surface, hover, border, text, text_secondary, muted, primary_brand, warning, danger, code_bg). `reset=true` restores the default dark theme and clears all overrides. Changes persist across restarts and sync to the user's other devices."
+        "Change the app's UI theme. Applies immediately. Use `preset` for a whole theme (default-dark 深色 / light 浅色 / eye-care 护眼绿 / ocean 深蓝 / ink-dark 玄墨 / ink-light 素白), and/or individual color overrides like accent=\"#2b9bff\" (semantic keys: accent, accent_hover, background, surface, hover, border, text, text_secondary, muted, primary_brand, warning, danger, code_bg). `reset=true` restores the default dark theme and clears all overrides. Changes persist across restarts and sync to the user's other devices."
     }
 
     fn parameters(&self) -> Vec<ToolParameter> {
@@ -120,7 +122,7 @@ impl Tool for SetAppThemeTool {
     fn param_enums(&self) -> &'static [(&'static str, &'static [&'static str])] {
         &[(
             "preset",
-            &["default-dark", "light", "eye-care", "ocean"],
+            &["default-dark", "light", "eye-care", "ocean", "ink-dark", "ink-light"],
         )]
     }
 
@@ -139,7 +141,7 @@ impl Tool for SetAppThemeTool {
             if let Some(preset) = args.get("preset").and_then(|v| v.as_str()) {
                 if !PRESET_CONTRAST.iter().any(|(id, _, _)| *id == preset) {
                     return Err(format!(
-                        "unknown preset \"{preset}\"; available: default-dark, light, eye-care, ocean"
+                        "unknown preset \"{preset}\"; available: default-dark, light, eye-care, ocean, ink-dark, ink-light"
                     ));
                 }
                 settings.theme_preset = Some(preset.to_string());

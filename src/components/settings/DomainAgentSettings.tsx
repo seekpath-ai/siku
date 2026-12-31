@@ -162,7 +162,7 @@ export function DomainAgentSettings() {
                     value={draft}
                     onChange={(e) => setBudgets((prev) => ({ ...prev, [meta.id]: e.target.value }))}
                     placeholder={`自动（约 ${meta.builtinDefault}）`}
-                    className="w-32 bg-background border border-surface-hover rounded px-2 py-1 text-[12px] text-text-primary outline-none focus:border-primary/50"
+                    className="w-32 bg-background border border-surface-hover rounded px-2 py-1 text-[12px] text-text-primary outline-none focus:border-focus"
                   />
                   <span className="text-[11px] text-text-secondary/50">
                     当前生效 {meta.effective}
@@ -205,7 +205,7 @@ export function DomainAgentSettings() {
                   onChange={(e) => setDrafts((prev) => ({ ...prev, [p.id]: e.target.value }))}
                   placeholder={p.defaultPrompt}
                   rows={Math.min(12, Math.max(4, Math.ceil(p.defaultPrompt.length / 80)))}
-                  className="w-full bg-background border border-surface-hover rounded px-3 py-2 text-[12px] leading-relaxed text-text-primary outline-none focus:border-primary/50 resize-y font-mono"
+                  className="w-full bg-background border border-surface-hover rounded px-3 py-2 text-[12px] leading-relaxed text-text-primary outline-none focus:border-focus resize-y font-mono"
                 />
 
                 {p.placeholders.length > 0 && (

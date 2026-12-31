@@ -759,7 +759,7 @@ export function PluginsDialog({ onClose }: { onClose: () => void }) {
                     ? 'border border-surface-hover text-text-secondary hover:bg-surface-hover'
                     : detailMountBlocked
                       ? 'bg-surface-hover text-text-secondary/50 cursor-not-allowed'
-                      : 'bg-primary/80 text-white hover:bg-primary'
+                      : 'bg-primary/80 text-primary-foreground hover:bg-primary-hover'
                 }`}
               >
                 {mounted.has(detail.name)

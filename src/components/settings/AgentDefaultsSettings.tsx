@@ -118,7 +118,7 @@ export function AgentDefaultsSettings() {
             type="number"
             value={maxLoops}
             onChange={(e) => setMaxLoops(parseInt(e.target.value) || 0)}
-            className="w-full bg-surface border border-surface-hover rounded-lg px-3 py-2 text-sm text-text-primary focus:outline-none focus:border-primary"
+            className="w-full bg-surface border border-surface-hover rounded-lg px-3 py-2 text-sm text-text-primary focus:outline-none focus:border-focus"
           />
         </div>
         <div className="space-y-2">
@@ -127,7 +127,7 @@ export function AgentDefaultsSettings() {
             type="number"
             value={contextBudget}
             onChange={(e) => setContextBudget(parseInt(e.target.value) || 0)}
-            className="w-full bg-surface border border-surface-hover rounded-lg px-3 py-2 text-sm text-text-primary focus:outline-none focus:border-primary"
+            className="w-full bg-surface border border-surface-hover rounded-lg px-3 py-2 text-sm text-text-primary focus:outline-none focus:border-focus"
           />
           <p className="text-xs text-text-secondary/60">0 表示不截断</p>
         </div>
@@ -137,7 +137,7 @@ export function AgentDefaultsSettings() {
             type="number"
             value={maxMemoryRounds}
             onChange={(e) => setMaxMemoryRounds(parseInt(e.target.value) || 0)}
-            className="w-full bg-surface border border-surface-hover rounded-lg px-3 py-2 text-sm text-text-primary focus:outline-none focus:border-primary"
+            className="w-full bg-surface border border-surface-hover rounded-lg px-3 py-2 text-sm text-text-primary focus:outline-none focus:border-focus"
           />
         </div>
       </div>
@@ -160,7 +160,7 @@ export function AgentDefaultsSettings() {
         <Select
           value={approval.mode}
           onChange={(e) => setApproval({ mode: e.target.value as ApprovalConfig['mode'] })}
-          className="w-full bg-surface border border-surface-hover rounded-lg px-3 py-2 text-sm text-text-primary focus:outline-none focus:border-primary"
+          className="w-full bg-surface border border-surface-hover rounded-lg px-3 py-2 text-sm text-text-primary focus:outline-none focus:border-focus"
         >
           {APPROVAL_OPTIONS.map((opt) => (
             <option key={opt.value} value={opt.value}>
@@ -175,7 +175,7 @@ export function AgentDefaultsSettings() {
               type="number"
               value={approval.expire_sec ?? 60}
               onChange={(e) => setApproval((prev) => ({ ...prev, expire_sec: parseInt(e.target.value) || 0 }))}
-              className="w-full bg-surface border border-surface-hover rounded-lg px-3 py-2 text-sm text-text-primary focus:outline-none focus:border-primary"
+              className="w-full bg-surface border border-surface-hover rounded-lg px-3 py-2 text-sm text-text-primary focus:outline-none focus:border-focus"
             />
           </div>
         )}
@@ -192,7 +192,7 @@ export function AgentDefaultsSettings() {
               }
               placeholder={`例如:\nfile_read\nnote_read\npaper_search`}
               rows={3}
-              className="w-full bg-surface border border-surface-hover rounded-lg px-3 py-2 text-sm text-text-primary focus:outline-none focus:border-primary resize-none"
+              className="w-full bg-surface border border-surface-hover rounded-lg px-3 py-2 text-sm text-text-primary focus:outline-none focus:border-focus resize-none"
             />
           </div>
         )}
@@ -228,7 +228,7 @@ function DirField({
           value={value}
           placeholder={placeholder}
           onChange={(e) => onChange(e.target.value)}
-          className="flex-1 bg-surface border border-surface-hover rounded-lg px-3 py-2 text-sm text-text-primary focus:outline-none focus:border-primary"
+          className="flex-1 bg-surface border border-surface-hover rounded-lg px-3 py-2 text-sm text-text-primary focus:outline-none focus:border-focus"
         />
         <button
           onClick={handlePick}

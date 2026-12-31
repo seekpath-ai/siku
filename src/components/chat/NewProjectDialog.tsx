@@ -90,7 +90,7 @@ export function NewProjectDialog({ open, onClose, onCreate }: NewProjectDialogPr
               value={name}
               onChange={(e) => setName(e.target.value)}
               placeholder="默认取文件夹名"
-              className="w-full h-8 px-2.5 rounded-lg bg-background border border-surface-hover text-xs text-text-primary outline-none focus:border-primary/50"
+              className="w-full h-8 px-2.5 rounded-lg bg-background border border-surface-hover text-xs text-text-primary outline-none focus:border-focus"
             />
           </div>
           <div>
@@ -100,7 +100,7 @@ export function NewProjectDialog({ open, onClose, onCreate }: NewProjectDialogPr
                 value={path}
                 onChange={(e) => setPath(e.target.value)}
                 placeholder="/path/to/project"
-                className="flex-1 h-8 px-2.5 rounded-lg bg-background border border-surface-hover text-xs text-text-primary outline-none focus:border-primary/50"
+                className="flex-1 h-8 px-2.5 rounded-lg bg-background border border-surface-hover text-xs text-text-primary outline-none focus:border-focus"
               />
               <button
                 onClick={handleBrowse}

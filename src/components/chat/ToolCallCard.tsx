@@ -27,7 +27,7 @@ function ApprovalCountdown() {
   const mm = Math.floor(remaining / 60);
   const ss = String(remaining % 60).padStart(2, '0');
   return (
-    <span className="flex items-center gap-1 text-[11px] text-codex-muted">
+    <span className="flex items-center gap-1 text-[11px] text-chat-muted">
       <Timer size={11} />
       {mm}:{ss}
     </span>
@@ -36,8 +36,8 @@ function ApprovalCountdown() {
 
 const statusConfig: Record<string, { icon: React.ReactNode; label: string; color: string }> = {
   pending: { icon: <Clock size={14} />, label: '等待确认', color: 'text-warning' },
-  running: { icon: <Loader2 size={14} className="animate-spin" />, label: '执行中', color: 'text-codex-accent' },
-  completed: { icon: <CheckCircle2 size={14} />, label: '已完成', color: 'text-codex-accent' },
+  running: { icon: <Loader2 size={14} className="animate-spin" />, label: '执行中', color: 'text-chat-accent' },
+  completed: { icon: <CheckCircle2 size={14} />, label: '已完成', color: 'text-chat-accent' },
   error: { icon: <XCircle size={14} />, label: '错误', color: 'text-danger' },
   timeout: { icon: <Clock size={14} />, label: '超时', color: 'text-warning' },
 };
@@ -68,7 +68,7 @@ export function ToolCallCard({ toolCall }: Props) {
         <AgentAvatar name={agentName} color={agentColor} size={32} className="mt-0.5" />
         <div className="flex-1 min-w-0 pt-1">
           <div className="flex items-center gap-2 mb-1">
-            <span className="text-[13px] font-semibold text-codex-primary">{agentName}</span>
+            <span className="text-[13px] font-semibold text-chat-primary">{agentName}</span>
             <ApprovalCountdown />
           </div>
           <ApprovalCard
@@ -89,31 +89,31 @@ export function ToolCallCard({ toolCall }: Props) {
       <AgentAvatar name={agentName} color={agentColor} size={32} className="mt-0.5" />
       <div className="flex-1 min-w-0 pt-1">
         <div className="flex items-center gap-2 mb-1">
-          <span className="text-[13px] font-semibold text-codex-primary">{agentName}</span>
+          <span className="text-[13px] font-semibold text-chat-primary">{agentName}</span>
           <span className={`flex items-center gap-1 text-[11px] ${status.color}`}>
             {status.icon}
             <span>{status.label}</span>
           </span>
           {toolCall.duration_ms && (
-            <span className="text-[11px] text-codex-muted">{toolCall.duration_ms}ms</span>
+            <span className="text-[11px] text-chat-muted">{toolCall.duration_ms}ms</span>
           )}
         </div>
 
-        <div className="rounded-lg border border-codex-border bg-codex-surface overflow-hidden">
+        <div className="rounded-lg border border-chat-border bg-chat-surface overflow-hidden">
           <button
             onClick={() => setExpanded(!expanded)}
-            className="flex items-center gap-2 px-3 py-2 w-full text-left hover:bg-codex-hover transition-colors"
+            className="flex items-center gap-2 px-3 py-2 w-full text-left hover:bg-chat-hover transition-colors"
           >
-            <Wrench size={14} className="text-codex-secondary" />
-            <span className="text-[13px] font-medium text-codex-primary">{toolCall.name}</span>
-            {expanded ? <ChevronDown size={14} className="ml-auto text-codex-muted" /> : <ChevronRight size={14} className="ml-auto text-codex-muted" />}
+            <Wrench size={14} className="text-chat-secondary" />
+            <span className="text-[13px] font-medium text-chat-primary">{toolCall.name}</span>
+            {expanded ? <ChevronDown size={14} className="ml-auto text-chat-muted" /> : <ChevronRight size={14} className="ml-auto text-chat-muted" />}
           </button>
 
           {expanded && (
-            <div className="px-3 py-2 border-t border-codex-border space-y-2">
+            <div className="px-3 py-2 border-t border-chat-border space-y-2">
               <div>
-                <p className="text-[11px] text-codex-muted mb-1">参数:</p>
-                <pre className="rounded-md bg-codex-code border border-codex-border p-2 text-[12px] text-codex-primary overflow-x-auto font-mono">
+                <p className="text-[11px] text-chat-muted mb-1">参数:</p>
+                <pre className="rounded-md bg-chat-code border border-chat-border p-2 text-[12px] text-chat-primary overflow-x-auto font-mono">
                   {JSON.stringify(toolCall.arguments, null, 2)}
                 </pre>
               </div>

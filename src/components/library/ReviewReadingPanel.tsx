@@ -61,7 +61,7 @@ function CardTextField({
         value={value}
         onChange={(e) => onChange(e.target.value)}
         rows={rows}
-        className="w-full bg-background border border-surface-hover rounded px-2 py-1.5 text-[12px] leading-relaxed text-text-primary outline-none focus:border-primary/50 resize-y"
+        className="w-full bg-background border border-surface-hover rounded px-2 py-1.5 text-[12px] leading-relaxed text-text-primary outline-none focus:border-focus resize-y"
       />
     </label>
   );
@@ -260,7 +260,7 @@ export function ReviewReadingPanel({
                                 })
                               }
                               rows={2}
-                              className="w-full bg-background border border-surface-hover rounded px-2 py-1.5 text-[12px] text-text-primary outline-none focus:border-primary/50 resize-y"
+                              className="w-full bg-background border border-surface-hover rounded px-2 py-1.5 text-[12px] text-text-primary outline-none focus:border-focus resize-y"
                             />
                             <p className="text-[10px] text-text-secondary/45">
                               关联证据：{finding.evidenceIds.length > 0 ? finding.evidenceIds.join('、') : '无'}

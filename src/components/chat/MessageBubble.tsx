@@ -114,14 +114,14 @@ function UserText({ content }: { content: string }) {
       <button
         type="button"
         onClick={() => setExpanded((v) => !v)}
-        className="inline-flex items-center gap-1.5 max-w-full px-2 py-1 mb-1.5 rounded-md bg-codex-hover/60 text-codex-muted text-[11px] hover:text-codex-primary transition-colors"
+        className="inline-flex items-center gap-1.5 max-w-full px-2 py-1 mb-1.5 rounded-md bg-chat-hover/60 text-chat-muted text-[11px] hover:text-chat-primary transition-colors"
       >
         <Paperclip size={11} className="shrink-0" />
         <span className="truncate">{blocks.map((b) => b.label).join(' · ')}</span>
         {expanded ? <ChevronUp size={11} className="shrink-0" /> : <ChevronDown size={11} className="shrink-0" />}
       </button>
       {expanded && (
-        <pre className="whitespace-pre-wrap font-mono text-[11px] leading-relaxed text-codex-muted bg-codex-bg/60 border border-codex-border/50 rounded-md p-2.5 mb-1.5 max-h-[320px] overflow-y-auto">
+        <pre className="whitespace-pre-wrap font-mono text-[11px] leading-relaxed text-chat-muted bg-chat-bg/60 border border-chat-border/50 rounded-md p-2.5 mb-1.5 max-h-[320px] overflow-y-auto">
           {blocks.map((b) => b.text).join('\n\n')}
         </pre>
       )}
@@ -285,7 +285,7 @@ function MessageBubbleInner({ message, agentSteps = [], prevUserMessage, highlig
         setCtxMenu({ x: e.clientX, y: e.clientY });
       }}
       title="右键查看本轮上下文"
-      className="w-8 h-8 rounded-full shrink-0 flex items-center justify-center text-[14px] font-semibold bg-codex-surface border border-codex-border text-codex-primary cursor-context-menu"
+      className="w-8 h-8 rounded-full shrink-0 flex items-center justify-center text-[14px] font-semibold bg-chat-surface border border-chat-border text-chat-primary cursor-context-menu"
     >
       <User size={16} />
     </div>
@@ -296,38 +296,38 @@ function MessageBubbleInner({ message, agentSteps = [], prevUserMessage, highlig
   const content = (
     <div className={`flex-1 min-w-0 pt-1 ${isUser ? 'text-right' : 'text-left'}`}>
       {isUser && (
-        <div className="flex items-center justify-end gap-1 text-[11px] text-codex-muted mb-1">
+        <div className="flex items-center justify-end gap-1 text-[11px] text-chat-muted mb-1">
           <span>{formatTime(message.created_at)}</span>
           <button
             onClick={handleCopy}
-            className="opacity-0 group-hover/bubble:opacity-100 transition-opacity p-0.5 rounded hover:bg-codex-hover text-codex-muted hover:text-codex-primary"
+            className="opacity-0 group-hover/bubble:opacity-100 transition-opacity p-0.5 rounded hover:bg-chat-hover text-chat-muted hover:text-chat-primary"
             title="复制"
           >
-            {copied ? <Check size={11} className="text-codex-accent" /> : <Copy size={11} />}
+            {copied ? <Check size={11} className="text-chat-accent" /> : <Copy size={11} />}
           </button>
         </div>
       )}
 
       {!isUser && (
         <div className="flex items-center gap-2 mb-1 flex-wrap">
-          <span className="text-[13px] font-semibold text-codex-primary">{agentName}</span>
+          <span className="text-[13px] font-semibold text-chat-primary">{agentName}</span>
           {message.model && (
-            <span className="text-[10px] px-1 py-px rounded bg-codex-surface border border-codex-border text-codex-muted truncate max-w-[200px]">
+            <span className="text-[10px] px-1 py-px rounded bg-chat-surface border border-chat-border text-chat-muted truncate max-w-[200px]">
               {message.model}
             </span>
           )}
-          <span className="text-[11px] text-codex-muted">{formatTime(message.created_at)}</span>
+          <span className="text-[11px] text-chat-muted">{formatTime(message.created_at)}</span>
           {message.user_tag && (
-            <span className="text-[10px] px-1.5 py-px rounded-full bg-codex-accent/15 text-codex-accent border border-codex-accent/30">
+            <span className="text-[10px] px-1.5 py-px rounded-full bg-chat-indicator/15 text-chat-indicator border border-chat-indicator/30">
               {TAG_LABELS[message.user_tag] ?? message.user_tag}
             </span>
           )}
           <button
             onClick={handleCopy}
-            className="opacity-0 group-hover/bubble:opacity-100 transition-opacity p-0.5 rounded hover:bg-codex-hover text-codex-muted hover:text-codex-primary"
+            className="opacity-0 group-hover/bubble:opacity-100 transition-opacity p-0.5 rounded hover:bg-chat-hover text-chat-muted hover:text-chat-primary"
             title="复制"
           >
-            {copied ? <Check size={11} className="text-codex-accent" /> : <Copy size={11} />}
+            {copied ? <Check size={11} className="text-chat-accent" /> : <Copy size={11} />}
           </button>
         </div>
       )}
@@ -347,12 +347,12 @@ function MessageBubbleInner({ message, agentSteps = [], prevUserMessage, highlig
           isUser
             ? // User: tinted pill (ChatGPT-style), no border/tail — the bubble
               // exists to let the user scan for their own turns. bg uses the
-              // hover token: codex-surface sits only ~Δ7 from codex-bg in
+              // hover token: chat-surface sits only ~Δ7 from chat-bg in
               // every theme, too faint to read as a pill without a border.
-              'relative inline-block text-left max-w-[85%] rounded-2xl px-4 py-2.5 text-[14px] leading-relaxed bg-codex-hover text-codex-primary'
+              'relative inline-block text-left max-w-[85%] rounded-2xl px-4 py-2.5 text-[14px] leading-relaxed bg-chat-hover text-chat-primary'
             : // Assistant: plain full-width text column aligned with the
               // reasoning card above (no bubble — content is the container).
-              'relative w-full text-[14px] leading-relaxed text-codex-primary'
+              'relative w-full text-[14px] leading-relaxed text-chat-primary'
         }
       >
         {isUser ? (
@@ -360,8 +360,8 @@ function MessageBubbleInner({ message, agentSteps = [], prevUserMessage, highlig
             {displayContent.trim() && (
               <CollapsibleText
                 maxHeight={240}
-                gradientFrom="from-codex-hover"
-                buttonClassName="mt-1 inline-flex items-center gap-0.5 text-[11px] text-codex-muted hover:text-codex-primary transition-colors"
+                gradientFrom="from-chat-hover"
+                buttonClassName="mt-1 inline-flex items-center gap-0.5 text-[11px] text-chat-muted hover:text-chat-primary transition-colors"
               >
                 <UserText content={displayContent} />
               </CollapsibleText>
@@ -375,7 +375,7 @@ function MessageBubbleInner({ message, agentSteps = [], prevUserMessage, highlig
                     alt={att.name || `图片 ${idx + 1}`}
                     slides={inlineImageSlides}
                     index={idx}
-                    className="max-w-[120px] max-h-[120px] object-cover rounded-lg border border-codex-border/50"
+                    className="max-w-[120px] max-h-[120px] object-cover rounded-lg border border-chat-border/50"
                   />
                 ))}
                 {userFiles.map((att, idx) => (
@@ -423,7 +423,7 @@ function MessageBubbleInner({ message, agentSteps = [], prevUserMessage, highlig
         )}
 
         {!isUser && (message.tokens_in != null || message.tokens_out != null || message.tokens_used != null) && (
-          <div className="text-right mt-2 text-[10px] text-codex-muted select-none">
+          <div className="text-right mt-2 text-[10px] text-chat-muted select-none">
             {formatTokenUsage(message)}
           </div>
         )}
@@ -434,15 +434,15 @@ function MessageBubbleInner({ message, agentSteps = [], prevUserMessage, highlig
         <div className="flex items-center gap-1 mt-1 opacity-0 group-hover/bubble:opacity-100 transition-opacity">
           <button
             onClick={handleCopy}
-            className="p-0.5 rounded hover:bg-codex-hover text-codex-muted hover:text-codex-primary"
+            className="p-0.5 rounded hover:bg-chat-hover text-chat-muted hover:text-chat-primary"
             title="复制"
           >
-            {copied ? <Check size={11} className="text-codex-accent" /> : <Copy size={11} />}
+            {copied ? <Check size={11} className="text-chat-accent" /> : <Copy size={11} />}
           </button>
           <button
             onClick={handleExportClick}
             disabled={exporting}
-            className="p-0.5 rounded hover:bg-codex-hover text-codex-muted hover:text-codex-primary disabled:opacity-40"
+            className="p-0.5 rounded hover:bg-chat-hover text-chat-muted hover:text-chat-primary disabled:opacity-40"
             title="导出本轮（用户消息 + 推理过程 + 回复）为 Markdown"
           >
             <Download size={11} />
@@ -451,13 +451,13 @@ function MessageBubbleInner({ message, agentSteps = [], prevUserMessage, highlig
             <button
               onClick={() => setTagMenuOpen((v) => !v)}
               disabled={tagBusy}
-              className="p-0.5 rounded hover:bg-codex-hover text-codex-muted hover:text-codex-primary disabled:opacity-40"
+              className="p-0.5 rounded hover:bg-chat-hover text-chat-muted hover:text-chat-primary disabled:opacity-40"
               title="打标（经验/私域知识会搬运到对应存储）"
             >
               <Tag size={11} />
             </button>
             {tagMenuOpen && (
-              <div className="absolute left-0 bottom-full mb-1 z-50 min-w-[150px] py-1 rounded-lg border border-codex-border bg-codex-surface shadow-xl">
+              <div className="absolute left-0 bottom-full mb-1 z-50 min-w-[150px] py-1 rounded-lg border border-chat-border bg-chat-surface shadow-xl">
                 {(
                   [
                     ['experience', '标记为经验', '追加到本会话长期记忆'],
@@ -468,21 +468,21 @@ function MessageBubbleInner({ message, agentSteps = [], prevUserMessage, highlig
                   <button
                     key={key}
                     onClick={() => handleTag(key)}
-                    className="w-full px-3 py-1.5 text-left hover:bg-codex-hover"
+                    className="w-full px-3 py-1.5 text-left hover:bg-chat-hover"
                   >
-                    <div className="text-[12px] text-codex-primary flex items-center gap-1.5">
-                      {message.user_tag === key && <Check size={11} className="text-codex-accent" />}
+                    <div className="text-[12px] text-chat-primary flex items-center gap-1.5">
+                      {message.user_tag === key && <Check size={11} className="text-chat-indicator" />}
                       {label}
                     </div>
-                    <div className="text-[10px] text-codex-muted">{hint}</div>
+                    <div className="text-[10px] text-chat-muted">{hint}</div>
                   </button>
                 ))}
                 {message.user_tag && (
                   <>
-                    <div className="my-1 border-t border-codex-border" />
+                    <div className="my-1 border-t border-chat-border" />
                     <button
                       onClick={() => handleTag(null)}
-                      className="w-full px-3 py-1.5 text-left text-[12px] text-codex-secondary hover:bg-codex-hover hover:text-codex-primary"
+                      className="w-full px-3 py-1.5 text-left text-[12px] text-chat-secondary hover:bg-chat-hover hover:text-chat-primary"
                     >
                       取消标记
                     </button>
@@ -509,7 +509,7 @@ function MessageBubbleInner({ message, agentSteps = [], prevUserMessage, highlig
       data-msg-id={message.id}
       className={`flex gap-3 group/bubble animate-in fade-in slide-in-from-bottom-1.5 duration-200 rounded-lg transition-shadow ${
         isUser ? 'flex-row-reverse' : 'flex-row'
-      } ${highlighted ? 'ring-2 ring-codex-accent/70 bg-codex-accent/5' : ''}`}
+      } ${highlighted ? 'ring-2 ring-chat-indicator/70 bg-chat-indicator/5' : ''}`}
     >
       {avatar}
       {content}

@@ -191,7 +191,7 @@ export function AdvancedSettings() {
               min={field.min}
               value={settings[field.key] as number}
               onChange={(e) => updateField(field.key, parseInt(e.target.value) || field.min)}
-              className="flex-1 bg-surface border border-surface-hover rounded-lg px-3 py-2 text-sm text-text-primary focus:outline-none focus:border-primary"
+              className="flex-1 bg-surface border border-surface-hover rounded-lg px-3 py-2 text-sm text-text-primary focus:outline-none focus:border-focus"
             />
             <span className="text-xs text-text-secondary w-10 shrink-0">{field.unit}</span>
           </div>
@@ -279,7 +279,7 @@ export function AdvancedSettings() {
               value={settings.embedding_base_url || ''}
               onChange={(e) => updateText('embedding_base_url', e.target.value)}
               placeholder="http://127.0.0.1:8899/v1"
-              className="w-full bg-surface border border-surface-hover rounded-lg px-3 py-2 text-sm text-text-primary focus:outline-none focus:border-primary"
+              className="w-full bg-surface border border-surface-hover rounded-lg px-3 py-2 text-sm text-text-primary focus:outline-none focus:border-focus"
             />
           </div>
           <div className="space-y-1.5">
@@ -289,7 +289,7 @@ export function AdvancedSettings() {
               value={settings.embedding_model || ''}
               onChange={(e) => updateText('embedding_model', e.target.value)}
               placeholder="BAAI/bge-small-zh-v1.5"
-              className="w-full bg-surface border border-surface-hover rounded-lg px-3 py-2 text-sm text-text-primary focus:outline-none focus:border-primary"
+              className="w-full bg-surface border border-surface-hover rounded-lg px-3 py-2 text-sm text-text-primary focus:outline-none focus:border-focus"
             />
           </div>
         </div>
@@ -303,7 +303,7 @@ export function AdvancedSettings() {
                 value={settings.embedding_api_key || ''}
                 onChange={(e) => updateText('embedding_api_key', e.target.value)}
                 placeholder="如有"
-                className="w-full bg-surface border border-surface-hover rounded-lg px-3 py-2 text-sm text-text-primary focus:outline-none focus:border-primary"
+                className="w-full bg-surface border border-surface-hover rounded-lg px-3 py-2 text-sm text-text-primary focus:outline-none focus:border-focus"
               />
             </div>
 

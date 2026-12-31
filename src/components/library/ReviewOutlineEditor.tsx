@@ -97,7 +97,7 @@ export function ReviewOutlineEditor({ outline, synthesis, sources, onChange }: R
                   onChange(outline.map((item, index) => (index === sectionIndex ? { ...item, title: e.target.value } : item)))
                 }
                 placeholder="章节标题"
-                className="flex-1 min-w-0 bg-background border border-surface-hover rounded px-2 py-1 text-[12px] text-text-primary outline-none focus:border-primary/50"
+                className="flex-1 min-w-0 bg-background border border-surface-hover rounded px-2 py-1 text-[12px] text-text-primary outline-none focus:border-focus"
               />
               <button
                 type="button"
@@ -136,7 +136,7 @@ export function ReviewOutlineEditor({ outline, synthesis, sources, onChange }: R
               }
               rows={2}
               placeholder="本节要点"
-              className="w-full bg-background border border-surface-hover rounded px-2 py-1 text-[11px] text-text-primary outline-none focus:border-primary/50 resize-none"
+              className="w-full bg-background border border-surface-hover rounded px-2 py-1 text-[11px] text-text-primary outline-none focus:border-focus resize-none"
             />
             {section.subsections.map((subsection, subsectionIndex) => (
               <div key={subsectionIndex} className="flex items-center gap-1.5 pl-5">
@@ -158,7 +158,7 @@ export function ReviewOutlineEditor({ outline, synthesis, sources, onChange }: R
                     )
                   }
                   placeholder="小节标题"
-                  className="flex-1 min-w-0 bg-background border border-surface-hover rounded px-2 py-0.5 text-[11px] text-text-primary outline-none focus:border-primary/50"
+                  className="flex-1 min-w-0 bg-background border border-surface-hover rounded px-2 py-0.5 text-[11px] text-text-primary outline-none focus:border-focus"
                 />
                 <button
                   type="button"

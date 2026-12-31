@@ -2571,7 +2571,7 @@ function ReaderView({ paperId }: { paperId: string }) {
                 e.currentTarget.blur();
               }
             }}
-            className="w-9 text-center bg-transparent border border-transparent rounded outline-none text-xs text-text-secondary tabular-nums hover:border-surface-hover focus:border-primary/50 focus:text-text-primary transition-colors"
+            className="w-9 text-center bg-transparent border border-transparent rounded outline-none text-xs text-text-secondary tabular-nums hover:border-surface-hover focus:border-focus focus:text-text-primary transition-colors"
             title="输入页码后回车跳转"
           />
           <span>/ {effectiveTotalPages > 0 ? effectiveTotalPages : '?'}</span>

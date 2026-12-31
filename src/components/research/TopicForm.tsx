@@ -60,7 +60,7 @@ export function TopicForm({ initial, submitLabel = '创建', onSubmit, onCancel 
           type="text" value={blurb} onChange={(e) => setBlurb(e.target.value)}
           onKeyDown={(e) => e.key === 'Enter' && (e.preventDefault(), handleGenerate())}
           placeholder="用一句话描述研究方向，AI 帮你生成课题…"
-          className="flex-1 bg-background border border-surface-hover rounded-lg px-3 py-2 text-sm text-text-primary focus:outline-none focus:border-primary"
+          className="flex-1 bg-background border border-surface-hover rounded-lg px-3 py-2 text-sm text-text-primary focus:outline-none focus:border-focus"
         />
         <button
           onClick={handleGenerate}
@@ -77,19 +77,19 @@ export function TopicForm({ initial, submitLabel = '创建', onSubmit, onCancel 
       <input
         type="text" value={name} onChange={(e) => setName(e.target.value)}
         placeholder="课题名称"
-        className="w-full bg-background border border-surface-hover rounded-lg px-3 py-2 text-sm text-text-primary focus:outline-none focus:border-primary"
+        className="w-full bg-background border border-surface-hover rounded-lg px-3 py-2 text-sm text-text-primary focus:outline-none focus:border-focus"
       />
       <textarea
         value={description} onChange={(e) => setDescription(e.target.value)}
         placeholder="描述（可选）" rows={2}
-        className="w-full bg-background border border-surface-hover rounded-lg px-3 py-2 text-sm text-text-primary focus:outline-none focus:border-primary resize-none"
+        className="w-full bg-background border border-surface-hover rounded-lg px-3 py-2 text-sm text-text-primary focus:outline-none focus:border-focus resize-none"
       />
       <div className="flex gap-2">
         <input
           type="text" value={kwInput} onChange={(e) => setKwInput(e.target.value)}
           onKeyDown={(e) => e.key === 'Enter' && (e.preventDefault(), handleAddKeyword())}
           placeholder="添加关键词（英文检索词效果更好）"
-          className="flex-1 bg-background border border-surface-hover rounded-lg px-3 py-2 text-sm text-text-primary focus:outline-none focus:border-primary"
+          className="flex-1 bg-background border border-surface-hover rounded-lg px-3 py-2 text-sm text-text-primary focus:outline-none focus:border-focus"
         />
         <button onClick={handleAddKeyword} className="px-3 py-2 rounded-lg bg-surface-hover text-text-primary text-sm"><Plus size={16} /></button>
       </div>
@@ -104,7 +104,7 @@ export function TopicForm({ initial, submitLabel = '创建', onSubmit, onCancel 
         </div>
       )}
       <div className="flex gap-2">
-        <button onClick={handleSubmit} className="px-4 py-2 rounded-lg bg-primary text-white text-sm">{submitLabel}</button>
+        <button onClick={handleSubmit} className="px-4 py-2 rounded-lg bg-primary text-primary-foreground text-sm">{submitLabel}</button>
         <button onClick={onCancel} className="px-4 py-2 rounded-lg bg-surface-hover text-text-secondary text-sm">取消</button>
       </div>
     </div>

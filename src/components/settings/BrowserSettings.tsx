@@ -161,7 +161,7 @@ export function BrowserSettings() {
           <button
             onClick={() => void openSetup()}
             disabled={opening}
-            className="h-9 px-4 bg-primary text-white rounded-lg text-xs disabled:opacity-40 hover:bg-primary/90 transition-colors flex items-center gap-1.5"
+            className="h-9 px-4 bg-primary text-primary-foreground rounded-lg text-xs disabled:opacity-40 hover:bg-primary-hover transition-colors flex items-center gap-1.5"
           >
             {opening ? <Loader2 size={13} className="animate-spin" /> : null}
             {opening ? '正在启动…' : '打开浏览器登录'}
@@ -218,7 +218,7 @@ export function BrowserSettings() {
                   onChange={(e) => setPath(e.target.value)}
                   onBlur={() => void persist({ path })}
                   placeholder={detected ?? '自动检测 Chrome / Edge'}
-                  className="flex-1 h-8 rounded-lg bg-background border border-surface-hover text-xs text-text-primary px-2 font-mono focus:outline-none focus:border-primary/50"
+                  className="flex-1 h-8 rounded-lg bg-background border border-surface-hover text-xs text-text-primary px-2 font-mono focus:outline-none focus:border-focus"
                 />
                 <button
                   onClick={() => {
@@ -280,7 +280,7 @@ export function BrowserSettings() {
                 onChange={(e) => setLaunchArgs(e.target.value)}
                 onBlur={() => void persist({ args: launchArgs })}
                 placeholder="例如 --proxy-server=http://127.0.0.1:7890"
-                className="w-full h-8 rounded-lg bg-background border border-surface-hover text-xs text-text-primary px-2 font-mono focus:outline-none focus:border-primary/50"
+                className="w-full h-8 rounded-lg bg-background border border-surface-hover text-xs text-text-primary px-2 font-mono focus:outline-none focus:border-focus"
               />
             </div>
           </div>

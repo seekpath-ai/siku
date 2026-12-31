@@ -128,7 +128,7 @@ export function GeneralSettings() {
                 saveHomepage(next);
               }}
               disabled={homepageSaving}
-              className="flex-1 min-w-0 px-3 py-2 bg-background border border-surface-hover rounded-lg text-xs text-text-primary focus:outline-none focus:border-primary/50 disabled:opacity-50"
+              className="flex-1 min-w-0 px-3 py-2 bg-background border border-surface-hover rounded-lg text-xs text-text-primary focus:outline-none focus:border-focus disabled:opacity-50"
             >
               {HOME_OPTIONS.map((opt) => (
                 <option key={opt.value} value={opt.value}>

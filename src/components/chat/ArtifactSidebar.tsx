@@ -316,12 +316,12 @@ export function ArtifactSidebar({ sessionId, refreshToken, onClose, onChanged }:
   };
 
   return (
-    <aside className="flex h-full w-[340px] max-w-[82vw] shrink-0 flex-col border-l border-codex-border bg-codex-surface">
-      <div className="flex shrink-0 items-center gap-2 border-b border-codex-border px-3 py-2.5">
-        <Package size={15} className="text-codex-muted" />
+    <aside className="flex h-full w-[340px] max-w-[82vw] shrink-0 flex-col border-l border-chat-border bg-chat-surface">
+      <div className="flex shrink-0 items-center gap-2 border-b border-chat-border px-3 py-2.5">
+        <Package size={15} className="text-chat-muted" />
         <div className="min-w-0 flex-1">
-          <div className="text-[12px] font-medium text-codex-primary">会话产物</div>
-          <div className="text-[10px] text-codex-muted">
+          <div className="text-[12px] font-medium text-chat-primary">会话产物</div>
+          <div className="text-[10px] text-chat-muted">
             {items.length} 个 · {formatBytes(totalBytes)}
             {items.some((item) => !item.synced) ? ' · 仅本地文件不同步' : ''}
           </div>
@@ -330,7 +330,7 @@ export function ArtifactSidebar({ sessionId, refreshToken, onClose, onChanged }:
           type="button"
           onClick={() => void load()}
           disabled={loading}
-          className="rounded p-1 text-codex-muted hover:bg-codex-hover hover:text-codex-primary disabled:opacity-50"
+          className="rounded p-1 text-chat-muted hover:bg-chat-hover hover:text-chat-primary disabled:opacity-50"
           title="刷新产物"
         >
           <RefreshCw size={13} className={loading ? 'animate-spin' : ''} />
@@ -338,14 +338,14 @@ export function ArtifactSidebar({ sessionId, refreshToken, onClose, onChanged }:
         <button
           type="button"
           onClick={onClose}
-          className="rounded p-1 text-codex-muted hover:bg-codex-hover hover:text-codex-primary"
+          className="rounded p-1 text-chat-muted hover:bg-chat-hover hover:text-chat-primary"
           title="关闭产物侧栏"
         >
           <X size={14} />
         </button>
       </div>
 
-      <div className="shrink-0 space-y-2 border-b border-codex-border px-3 py-2">
+      <div className="shrink-0 space-y-2 border-b border-chat-border px-3 py-2">
         <div className="flex flex-wrap gap-1">
           {([
             ['all', '全部'],
@@ -361,23 +361,23 @@ export function ArtifactSidebar({ sessionId, refreshToken, onClose, onChanged }:
               onClick={() => setTypeFilter(key)}
               className={`rounded px-2 py-1 text-[10px] ${
                 typeFilter === key
-                  ? 'bg-codex-hover text-codex-primary'
-                  : 'text-codex-muted hover:text-codex-primary'
+                  ? 'bg-chat-hover text-chat-primary'
+                  : 'text-chat-muted hover:text-chat-primary'
               }`}
             >
               {label}
             </button>
           ))}
         </div>
-        <label className="flex items-center gap-1.5 text-[10px] text-codex-muted">
+        <label className="flex items-center gap-1.5 text-[10px] text-chat-muted">
           <input
             type="checkbox"
             checked={localOnly}
             onChange={(e) => setLocalOnly(e.target.checked)}
-            className="h-3 w-3 accent-codex-accent"
+            className="h-3 w-3 accent-chat-indicator"
           />
           仅本地
-          <span className="text-codex-muted/70">
+          <span className="text-chat-muted/70">
             {items.filter((item) => !item.synced).length}
           </span>
         </label>
@@ -385,19 +385,19 @@ export function ArtifactSidebar({ sessionId, refreshToken, onClose, onChanged }:
           value={query}
           onChange={(e) => setQuery(e.target.value)}
           placeholder="搜索文件名…"
-          className="w-full rounded-md border border-codex-border bg-codex-bg/40 px-2 py-1 text-[11px] text-codex-primary outline-none placeholder:text-codex-muted focus:border-codex-accent/60"
+          className="w-full rounded-md border border-chat-border bg-chat-bg/40 px-2 py-1 text-[11px] text-chat-primary outline-none placeholder:text-chat-muted focus:border-focus"
         />
       </div>
 
       <div className="min-h-0 flex-1 overflow-y-auto px-2 py-2">
         {error && <div className="m-2 rounded border border-red-500/30 bg-red-500/10 p-2 text-[10px] text-red-300">{error}</div>}
         {loading && items.length === 0 && (
-          <div className="flex items-center justify-center py-8 text-codex-muted">
+          <div className="flex items-center justify-center py-8 text-chat-muted">
             <Loader2 size={15} className="animate-spin" />
           </div>
         )}
         {!loading && filtered.length === 0 && (
-          <div className="py-8 text-center text-[11px] text-codex-muted">没有可显示的产物</div>
+          <div className="py-8 text-center text-[11px] text-chat-muted">没有可显示的产物</div>
         )}
         {groups.map(({ category, items: groupItems }) => {
           const meta = CATEGORY_META[category];
@@ -408,12 +408,12 @@ export function ArtifactSidebar({ sessionId, refreshToken, onClose, onChanged }:
               <button
                 type="button"
                 onClick={() => toggleCategory(category)}
-                className="flex w-full items-center gap-1 rounded px-1 py-1 text-[10px] font-medium text-codex-muted hover:bg-codex-hover/60"
+                className="flex w-full items-center gap-1 rounded px-1 py-1 text-[10px] font-medium text-chat-muted hover:bg-chat-hover/60"
               >
                 {isCollapsed ? <ChevronRight size={11} /> : <ChevronDown size={11} />}
                 <Icon size={11} />
                 <span>{meta.label}</span>
-                <span className="text-codex-muted/70">{groupItems.length}</span>
+                <span className="text-chat-muted/70">{groupItems.length}</span>
               </button>
               {!isCollapsed && (
                 <div className="space-y-0.5">
@@ -423,23 +423,23 @@ export function ArtifactSidebar({ sessionId, refreshToken, onClose, onChanged }:
                     return (
                       <div
                         key={key}
-                        className={`group flex items-center gap-1.5 rounded-md px-1.5 py-1 hover:bg-codex-hover/70 ${
-                          checked ? 'bg-codex-hover/50' : ''
+                        className={`group flex items-center gap-1.5 rounded-md px-1.5 py-1 hover:bg-chat-hover/70 ${
+                          checked ? 'bg-chat-hover/50' : ''
                         }`}
                       >
                         <input
                           type="checkbox"
                           checked={checked}
                           onChange={() => toggleOne(item)}
-                          className="h-3 w-3 shrink-0 accent-codex-accent"
+                          className="h-3 w-3 shrink-0 accent-chat-indicator"
                           aria-label={`选择 ${item.name}`}
                         />
                         <ArtifactTypeIcon ext={item.ext} size={12} />
                         <div className="min-w-0 flex-1">
-                          <div className="truncate text-[11px] text-codex-primary" title={item.name}>
+                          <div className="truncate text-[11px] text-chat-primary" title={item.name}>
                             {item.name}
                           </div>
-                          <div className="flex items-center gap-1 text-[9px] text-codex-muted">
+                          <div className="flex items-center gap-1 text-[9px] text-chat-muted">
                             <span>{formatBytes(item.size)}</span>
                             {formatTime(item) && <span>· {formatTime(item)}</span>}
                             <span className={item.synced ? 'text-emerald-400/80' : 'text-amber-400/80'}>
@@ -451,7 +451,7 @@ export function ArtifactSidebar({ sessionId, refreshToken, onClose, onChanged }:
                           <button
                             type="button"
                             onClick={() => void openItem(item)}
-                            className="rounded p-0.5 text-codex-muted hover:text-codex-primary"
+                            className="rounded p-0.5 text-chat-muted hover:text-chat-primary"
                             title="打开"
                           >
                             <ExternalLink size={11} />
@@ -460,7 +460,7 @@ export function ArtifactSidebar({ sessionId, refreshToken, onClose, onChanged }:
                             <button
                               type="button"
                               onClick={() => void saveItem(item)}
-                              className="rounded p-0.5 text-codex-muted hover:text-codex-primary"
+                              className="rounded p-0.5 text-chat-muted hover:text-chat-primary"
                               title="另存为"
                             >
                               <Save size={11} />
@@ -469,7 +469,7 @@ export function ArtifactSidebar({ sessionId, refreshToken, onClose, onChanged }:
                           <button
                             type="button"
                             onClick={() => void revealItem(item)}
-                            className="rounded p-0.5 text-codex-muted hover:text-codex-primary"
+                            className="rounded p-0.5 text-chat-muted hover:text-chat-primary"
                             title="在文件夹中显示"
                           >
                             <FolderOpen size={11} />
@@ -485,18 +485,18 @@ export function ArtifactSidebar({ sessionId, refreshToken, onClose, onChanged }:
         })}
       </div>
 
-      <div className="flex shrink-0 items-center gap-2 border-t border-codex-border px-3 py-2">
-        <label className="flex items-center gap-1 text-[10px] text-codex-muted">
+      <div className="flex shrink-0 items-center gap-2 border-t border-chat-border px-3 py-2">
+        <label className="flex items-center gap-1 text-[10px] text-chat-muted">
           <input
             type="checkbox"
             checked={allFilteredSelected}
             onChange={toggleAll}
             disabled={filtered.length === 0}
-            className="h-3 w-3 accent-codex-accent"
+            className="h-3 w-3 accent-chat-indicator"
           />
           全选
         </label>
-        <span className="text-[10px] text-codex-muted">已选 {selected.size}</span>
+        <span className="text-[10px] text-chat-muted">已选 {selected.size}</span>
         <button
           type="button"
           onClick={() => void syncSelected()}

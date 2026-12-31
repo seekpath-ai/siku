@@ -205,7 +205,7 @@ export interface LlmConfigBlock {
   reasoning_passthrough?: boolean | null;
 }
 
-/** A Codex-style project: a local folder the agent works in. */
+/** A project: a local folder the agent works in. */
 export interface Project {
   id: string;
   name: string;

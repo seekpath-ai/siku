@@ -612,7 +612,7 @@ export function SyncSettings() {
                     pairing_payload: '',
                   });
                 }}
-                className="flex items-center gap-2 px-4 py-2 bg-primary text-white text-sm rounded-lg hover:opacity-90 transition-opacity"
+                className="flex items-center gap-2 px-4 py-2 bg-primary text-primary-foreground text-sm rounded-lg hover:bg-primary-hover transition-opacity"
               >
                 {lanHosting ? <X size={14} /> : <Network size={14} />}
                 {lanHosting ? '停止等待' : '开始等待连接'}
@@ -685,7 +685,7 @@ export function SyncSettings() {
             value={seedPassword}
             onChange={(e) => setSeedPassword(e.target.value)}
             placeholder="设置/输入加密密码"
-            className="w-full px-3 py-2 bg-surface border border-surface-hover rounded-lg text-sm text-text-primary outline-none focus:border-primary"
+            className="w-full px-3 py-2 bg-surface border border-surface-hover rounded-lg text-sm text-text-primary outline-none focus:border-focus"
           />
           <div className="flex gap-2">
             <button

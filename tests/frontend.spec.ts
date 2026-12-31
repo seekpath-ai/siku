@@ -153,6 +153,36 @@ test.describe('思库 E2E', () => {
     expect(primary).toBe('43 155 255');
   });
 
+  // ===== 中性双模式主题 =====
+  test('玄墨 / 素白主题的 CSS 变量正确', async ({ page }) => {
+    const themes = [
+      { preset: 'ink-dark', bg: '16 17 19', primary: '252 252 252', fg: '16 18 22', sidebar: '21 25 33', indicator: '2 133 255', avatar: '0.15', scheme: 'dark' },
+      { preset: 'ink-light', bg: '254 255 255', primary: '26 28 31', fg: '255 255 255', sidebar: '247 249 252', indicator: '1 105 204', avatar: '0.15', scheme: 'light' },
+    ];
+
+    for (const theme of themes) {
+      await page.addInitScript((preset) => {
+        try { localStorage.setItem('siku-theme', JSON.stringify({ preset, overrides: null })); } catch { /* ignore */ }
+      }, theme.preset);
+      await page.goto(BASE_URL, { waitUntil: 'networkidle' });
+      const actual = await page.evaluate(() => {
+        const style = getComputedStyle(document.documentElement);
+        const vars = ['background', 'sidebar', 'primary', 'primary-foreground', 'chat-indicator', 'avatar-saturation'];
+        return {
+          ...Object.fromEntries(vars.map((name) => [name, style.getPropertyValue(`--${name}`).trim()])),
+          scheme: style.colorScheme,
+        };
+      });
+      expect(actual.background).toBe(theme.bg);
+      expect(actual.sidebar).toBe(theme.sidebar);
+      expect(actual.primary).toBe(theme.primary);
+      expect(actual['primary-foreground']).toBe(theme.fg);
+      expect(actual['chat-indicator']).toBe(theme.indicator);
+      expect(actual['avatar-saturation']).toBe(theme.avatar);
+      expect(actual.scheme).toBe(theme.scheme);
+    }
+  });
+
   // ===== 截图 =====
   test('各页面截图', async ({ page }) => {
     const pages = ['/library', '/chat', '/knowledge', '/notes', '/graph', '/files', '/settings'];

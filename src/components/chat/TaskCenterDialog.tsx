@@ -252,7 +252,7 @@ export function TaskCenterDialog({ sessionId, onClose }: Props) {
   };
 
   const inputCls =
-    'bg-background border border-surface-hover rounded-lg px-2 py-1.5 text-[12px] text-text-primary outline-none focus:border-primary/50';
+    'bg-background border border-surface-hover rounded-lg px-2 py-1.5 text-[12px] text-text-primary outline-none focus:border-focus';
 
   return (
     <Modal
@@ -439,7 +439,7 @@ export function TaskCenterDialog({ sessionId, onClose }: Props) {
                 onChange={(e) => setPrompt(e.target.value)}
                 rows={2}
                 placeholder="到点发送给当前会话的提示词…"
-                className="w-full bg-background border border-surface-hover rounded-lg px-2.5 py-1.5 text-[12px] text-text-primary outline-none focus:border-primary/50 resize-none placeholder:text-text-secondary/50"
+                className="w-full bg-background border border-surface-hover rounded-lg px-2.5 py-1.5 text-[12px] text-text-primary outline-none focus:border-focus resize-none placeholder:text-text-secondary/50"
               />
               {manualApproval && (
                 <div className="flex items-center gap-1.5 text-[11px] text-amber-400/90">
@@ -452,7 +452,7 @@ export function TaskCenterDialog({ sessionId, onClose }: Props) {
                 <button
                   onClick={handleCreate}
                   disabled={submitting}
-                  className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-[12px] bg-primary text-white hover:opacity-90 disabled:opacity-40 transition-opacity"
+                  className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-[12px] bg-primary text-primary-foreground hover:bg-primary-hover disabled:opacity-40 transition-opacity"
                 >
                   {submitting ? <Loader2 size={13} className="animate-spin" /> : <Plus size={13} />}
                   创建任务

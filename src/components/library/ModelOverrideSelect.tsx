@@ -29,7 +29,7 @@ export function ModelOverrideSelect({
       onChange={(e) => onChange(e.target.value)}
       disabled={disabled}
       title="选择本次任务使用的模型，默认跟随设置中的星标模型"
-      className={`bg-background border border-surface-hover rounded-lg px-2 py-1.5 text-[12px] text-text-primary outline-none focus:border-primary/50 disabled:opacity-50 ${className}`}
+      className={`bg-background border border-surface-hover rounded-lg px-2 py-1.5 text-[12px] text-text-primary outline-none focus:border-focus disabled:opacity-50 ${className}`}
     >
       <option value="">跟随默认{starred ? `（${starred.name}）` : ''}</option>
       {providers.map((p) => (

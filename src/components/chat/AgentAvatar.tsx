@@ -39,6 +39,7 @@ export function AgentAvatar({ name, color, size = 28, className = '' }: Props) {
         height: size,
         fontSize: size * 0.45,
         backgroundColor: bg,
+        filter: 'saturate(var(--avatar-saturation, 1))',
       }}
       title={name}
     >

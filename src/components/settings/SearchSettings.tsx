@@ -148,7 +148,7 @@ export function SearchSettings() {
                     value={e.apiKey ?? ''}
                     onChange={(ev) => patch(e.id, 'apiKey', ev.target.value)}
                     placeholder={meta.keyPlaceholder ?? `${meta.name} API Key`}
-                    className="mt-2 w-full px-3 py-1.5 bg-background border border-surface-hover rounded-lg text-xs text-text-primary focus:outline-none focus:border-primary/50"
+                    className="mt-2 w-full px-3 py-1.5 bg-background border border-surface-hover rounded-lg text-xs text-text-primary focus:outline-none focus:border-focus"
                   />
                 )}
                 {e.enabled && meta.url && (
@@ -157,7 +157,7 @@ export function SearchSettings() {
                     value={e.baseUrl ?? ''}
                     onChange={(ev) => patch(e.id, 'baseUrl', ev.target.value)}
                     placeholder="实例地址，如 https://searx.example.com"
-                    className="mt-2 w-full px-3 py-1.5 bg-background border border-surface-hover rounded-lg text-xs text-text-primary focus:outline-none focus:border-primary/50"
+                    className="mt-2 w-full px-3 py-1.5 bg-background border border-surface-hover rounded-lg text-xs text-text-primary focus:outline-none focus:border-focus"
                   />
                 )}
               </div>

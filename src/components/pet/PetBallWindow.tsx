@@ -52,7 +52,7 @@ export function PetBallWindow() {
       const { WebviewWindow } = await import('@tauri-apps/api/webviewWindow');
       const existing = await WebviewWindow.getByLabel('pet-menu');
       if (existing) await existing.close().catch(() => {});
-      // Codex-style: the menu opens AT the cursor. clientX/Y are logical px
+      // The menu opens AT the cursor. clientX/Y are logical px
       // inside the ball window; convert to physical screen coords and pass
       // them via URL (PetMenuWindow falls back to ball-anchored without them).
       let anchor = '';
@@ -102,7 +102,7 @@ export function PetBallWindow() {
   // brief flashes that decay back to idle on a timer.
   const [agentState, setAgentState] = useState<'idle' | 'running' | 'waiting' | 'done' | 'failed'>('idle');
   const decayTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  // Custom .codex-pet skin (null = the built-in CSS ball) + click interaction
+  // Custom pet-pack skin (null = the built-in CSS ball) + click interaction
   // nonce for the sprite's wave/bounce track.
   const [skin, setSkin] = useState<PetSkinDetail | null>(null);
   const [interactNonce, setInteractNonce] = useState(0);
@@ -243,7 +243,7 @@ export function PetBallWindow() {
     };
   }, [petVisible]);
 
-  // Status card lifecycle (Codex-style): while the aggregate agent state is
+  // Status card lifecycle: while the aggregate agent state is
   // running/waiting, the interactive status card floats next to the ball;
   // done/failed keep it up until the decay below flips back to idle, which
   // closes it. The card window renders and positions itself.

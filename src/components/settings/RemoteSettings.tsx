@@ -303,7 +303,7 @@ export function RemoteSettings() {
                     disabled={switchingMode || modeInfo.mode === 'local'}
                     className={`h-7 px-3 rounded-md text-xs font-medium transition-colors disabled:cursor-default ${
                       modeInfo.mode === 'local'
-                        ? 'bg-primary text-white'
+                        ? 'bg-primary text-primary-foreground'
                         : 'text-text-secondary hover:text-text-primary'
                     }`}
                   >
@@ -314,7 +314,7 @@ export function RemoteSettings() {
                     disabled={switchingMode || modeInfo.mode === 'auto'}
                     className={`h-7 px-3 rounded-md text-xs font-medium transition-colors disabled:cursor-default ${
                       modeInfo.mode === 'auto'
-                        ? 'bg-primary text-white'
+                        ? 'bg-primary text-primary-foreground'
                         : 'text-text-secondary hover:text-text-primary'
                     }`}
                   >
@@ -384,7 +384,7 @@ export function RemoteSettings() {
           <button
             onClick={takeover}
             disabled={takingOver}
-            className="h-8 px-3 rounded-lg bg-primary text-white text-sm disabled:opacity-40 flex items-center gap-1.5 shrink-0"
+            className="h-8 px-3 rounded-lg bg-primary text-primary-foreground text-sm disabled:opacity-40 flex items-center gap-1.5 shrink-0"
           >
             {takingOver && <Loader2 size={13} className="animate-spin" />}
             在本机接管
@@ -565,7 +565,7 @@ export function RemoteSettings() {
             {!loginBusy && (
               <button
                 onClick={startWeixinLogin}
-                className="h-8 px-3 rounded-lg bg-primary text-white text-sm"
+                className="h-8 px-3 rounded-lg bg-primary text-primary-foreground text-sm"
               >
                 扫码连接微信
               </button>
@@ -581,7 +581,7 @@ export function RemoteSettings() {
                   value={verifyCode}
                   onChange={(e) => setVerifyCode(e.target.value)}
                   placeholder="微信中显示的数字"
-                  className="w-40 h-8 rounded-lg bg-background border border-surface-hover text-sm text-text-primary px-3 focus:outline-none focus:border-primary/50"
+                  className="w-40 h-8 rounded-lg bg-background border border-surface-hover text-sm text-text-primary px-3 focus:outline-none focus:border-focus"
                 />
                 <button
                   onClick={() => {
@@ -589,7 +589,7 @@ export function RemoteSettings() {
                     setVerifyCode('');
                   }}
                   disabled={!verifyCode.trim()}
-                  className="h-8 px-3 rounded-lg bg-primary text-white text-sm disabled:opacity-40"
+                  className="h-8 px-3 rounded-lg bg-primary text-primary-foreground text-sm disabled:opacity-40"
                 >
                   提交
                 </button>
@@ -627,7 +627,7 @@ export function RemoteSettings() {
                       .then(() => remotePairingSet(p.channel, p.chat_id, p.user_id, true))
                       .then(loadPairings)
                   }
-                  className="h-7 px-2.5 rounded-lg bg-primary text-white text-xs"
+                  className="h-7 px-2.5 rounded-lg bg-primary text-primary-foreground text-xs"
                 >
                   允许·全部
                 </button>
@@ -686,7 +686,7 @@ export function RemoteSettings() {
                       }
                       className={`h-7 px-2.5 ${
                         (p.grant_level || 'full') === g
-                          ? 'bg-primary text-white'
+                          ? 'bg-primary text-primary-foreground'
                           : 'text-text-secondary hover:text-text-primary'
                       }`}
                     >
@@ -742,28 +742,28 @@ function BotForm({
         value={name}
         onChange={(e) => onName(e.target.value)}
         placeholder="名称（可选，便于区分多个机器人）"
-        className="w-full h-8 rounded-lg bg-background border border-surface-hover text-sm text-text-primary px-3 focus:outline-none focus:border-primary/50"
+        className="w-full h-8 rounded-lg bg-background border border-surface-hover text-sm text-text-primary px-3 focus:outline-none focus:border-focus"
       />
       <input
         value={appId}
         onChange={(e) => onAppId(e.target.value)}
         placeholder="App ID（cli_ 开头）"
         disabled={appIdLocked}
-        className="w-full h-8 rounded-lg bg-background border border-surface-hover text-sm text-text-primary px-3 focus:outline-none focus:border-primary/50 disabled:opacity-50"
+        className="w-full h-8 rounded-lg bg-background border border-surface-hover text-sm text-text-primary px-3 focus:outline-none focus:border-focus disabled:opacity-50"
       />
       <input
         type="password"
         value={secret}
         onChange={(e) => onSecret(e.target.value)}
         placeholder={appIdLocked ? 'App Secret（留空保持不变）' : 'App Secret'}
-        className="w-full h-8 rounded-lg bg-background border border-surface-hover text-sm text-text-primary px-3 focus:outline-none focus:border-primary/50"
+        className="w-full h-8 rounded-lg bg-background border border-surface-hover text-sm text-text-primary px-3 focus:outline-none focus:border-focus"
       />
       {error && <div className="text-xs text-red-400">{error}</div>}
       <div className="flex items-center gap-2">
         <button
           onClick={onSave}
           disabled={saving || !appId.trim() || (!appIdLocked && !secret.trim())}
-          className="h-8 px-3 rounded-lg bg-primary text-white text-sm disabled:opacity-40 flex items-center gap-1.5"
+          className="h-8 px-3 rounded-lg bg-primary text-primary-foreground text-sm disabled:opacity-40 flex items-center gap-1.5"
         >
           {saving ? <Loader2 size={13} className="animate-spin" /> : <Check size={13} />}
           保存

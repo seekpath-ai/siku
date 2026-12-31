@@ -59,7 +59,7 @@ const COLORS: Record<ArtifactKind, string> = {
   sheet: 'text-lime-400',
   code: 'text-amber-400',
   archive: 'text-purple-400',
-  other: 'text-codex-muted',
+  other: 'text-chat-muted',
 };
 
 export function artworkIcon(ext: string): LucideIcon {

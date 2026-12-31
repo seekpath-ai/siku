@@ -572,7 +572,7 @@ export function AccountSettings({ onLoggedIn }: Props) {
           value={serverUrl}
           onChange={(e) => setServerUrl(e.target.value)}
           placeholder="服务器地址，如 wss://relay.example.com"
-          className="w-full px-3 py-2 bg-surface border border-surface-hover rounded-lg text-sm text-text-primary outline-none focus:border-primary"
+          className="w-full px-3 py-2 bg-surface border border-surface-hover rounded-lg text-sm text-text-primary outline-none focus:border-focus"
         />
         <div className="text-[11px] text-text-secondary/60 space-y-1">
           <div>
@@ -603,7 +603,7 @@ export function AccountSettings({ onLoggedIn }: Props) {
               value={email}
               onChange={(e) => setEmail(e.target.value)}
               placeholder="邮箱"
-              className="w-full px-3 py-2 bg-surface border border-surface-hover rounded-lg text-sm text-text-primary outline-none focus:border-primary"
+              className="w-full px-3 py-2 bg-surface border border-surface-hover rounded-lg text-sm text-text-primary outline-none focus:border-focus"
             />
             {passwordMode ? (
               <input
@@ -611,7 +611,7 @@ export function AccountSettings({ onLoggedIn }: Props) {
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
                 placeholder="密码"
-                className="w-full px-3 py-2 bg-surface border border-surface-hover rounded-lg text-sm text-text-primary outline-none focus:border-primary"
+                className="w-full px-3 py-2 bg-surface border border-surface-hover rounded-lg text-sm text-text-primary outline-none focus:border-focus"
               />
             ) : (
               <div className="flex gap-2">
@@ -621,7 +621,7 @@ export function AccountSettings({ onLoggedIn }: Props) {
                   onChange={(e) => setCode(e.target.value)}
                   placeholder="邮箱验证码"
                   maxLength={8}
-                  className="flex-1 min-w-0 px-3 py-2 bg-surface border border-surface-hover rounded-lg text-sm text-text-primary outline-none focus:border-primary"
+                  className="flex-1 min-w-0 px-3 py-2 bg-surface border border-surface-hover rounded-lg text-sm text-text-primary outline-none focus:border-focus"
                 />
                 <button
                   onClick={handleSendCode}
@@ -635,7 +635,7 @@ export function AccountSettings({ onLoggedIn }: Props) {
             <button
               onClick={() => doLogin(false)}
               disabled={busy || !email.trim() || !serverUrl.trim() || (passwordMode ? !password : !code.trim())}
-              className="flex items-center gap-2 px-4 py-2 bg-primary text-white text-sm rounded-lg hover:opacity-90 disabled:opacity-50 transition-opacity"
+              className="flex items-center gap-2 px-4 py-2 bg-primary text-primary-foreground text-sm rounded-lg hover:bg-primary-hover disabled:opacity-50 transition-opacity"
             >
               {busy ? <Loader2 size={14} className="animate-spin" /> : <User size={14} />}
               登录 / 注册
@@ -1019,7 +1019,7 @@ export function AccountSettings({ onLoggedIn }: Props) {
                     </button>
                     <button
                       onClick={() => setPlanModalOpen(false)}
-                      className="flex-1 px-4 py-2 bg-primary text-white text-sm rounded-lg hover:opacity-90 transition-opacity"
+                      className="flex-1 px-4 py-2 bg-primary text-primary-foreground text-sm rounded-lg hover:bg-primary-hover transition-opacity"
                     >
                       完成
                     </button>
@@ -1044,7 +1044,7 @@ export function AccountSettings({ onLoggedIn }: Props) {
                 </div>
                 <button
                   onClick={() => setPlanModalOpen(false)}
-                  className="w-full px-4 py-2 bg-primary text-white text-sm rounded-lg hover:opacity-90 transition-opacity"
+                  className="w-full px-4 py-2 bg-primary text-primary-foreground text-sm rounded-lg hover:bg-primary-hover transition-opacity"
                 >
                   完成
                 </button>
@@ -1106,7 +1106,7 @@ export function AccountSettings({ onLoggedIn }: Props) {
                 <button
                   onClick={handleCreateOrder}
                   disabled={!selectedPlan || ordering}
-                  className="w-full flex items-center justify-center gap-2 px-4 py-2 bg-primary text-white text-sm rounded-lg hover:opacity-90 disabled:opacity-50 transition-opacity"
+                  className="w-full flex items-center justify-center gap-2 px-4 py-2 bg-primary text-primary-foreground text-sm rounded-lg hover:bg-primary-hover disabled:opacity-50 transition-opacity"
                 >
                   {ordering ? <Loader2 size={14} className="animate-spin" /> : <Zap size={14} />}
                   {selectedPlan
@@ -1153,7 +1153,7 @@ export function AccountSettings({ onLoggedIn }: Props) {
             {paymentOrder.pay_url && (
               <button
                 onClick={() => openInBrowser(paymentOrder.pay_url!)}
-                className="w-full flex items-center justify-center gap-2 px-4 py-2 bg-primary text-white text-sm rounded-lg hover:opacity-90 transition-opacity"
+                className="w-full flex items-center justify-center gap-2 px-4 py-2 bg-primary text-primary-foreground text-sm rounded-lg hover:bg-primary-hover transition-opacity"
               >
                 <Zap size={14} /> 在线支付（支付宝）
               </button>
@@ -1165,7 +1165,7 @@ export function AccountSettings({ onLoggedIn }: Props) {
             </div>
             <button
               onClick={() => setPaymentOrder(null)}
-              className="w-full px-4 py-2 bg-primary text-white text-sm rounded-lg hover:opacity-90 transition-opacity"
+              className="w-full px-4 py-2 bg-primary text-primary-foreground text-sm rounded-lg hover:bg-primary-hover transition-opacity"
             >
               完成
             </button>

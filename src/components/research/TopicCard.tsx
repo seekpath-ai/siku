@@ -39,7 +39,7 @@ export function TopicCard({ topic, isActive, unread = 0, onSelect, onDiscover, o
           <h3 className="font-medium text-text-primary text-sm">{topic.name}</h3>
           {unread > 0 && (
             <span
-              className="min-w-[18px] h-[18px] px-1 rounded-full bg-primary text-white text-[10px] flex items-center justify-center"
+              className="min-w-[18px] h-[18px] px-1 rounded-full bg-primary text-primary-foreground text-[10px] flex items-center justify-center"
               title={`${unread} 篇待读`}
             >
               {unread > 99 ? '99+' : unread}

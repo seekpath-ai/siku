@@ -23,13 +23,13 @@ function CategoryCheckbox({
     if (ref.current) ref.current.indeterminate = indeterminate && !checked;
   }, [indeterminate, checked]);
   return (
-    <label className="flex items-center gap-2 text-xs font-medium text-codex-secondary cursor-pointer select-none">
+    <label className="flex items-center gap-2 text-xs font-medium text-chat-secondary cursor-pointer select-none">
       <input
         ref={ref}
         type="checkbox"
         checked={checked}
         onChange={onChange}
-        className="rounded border-codex-border bg-codex-bg text-codex-accent"
+        className="rounded border-chat-border bg-chat-bg text-chat-indicator"
       />
       {label}
     </label>
@@ -70,13 +70,13 @@ export function ToolPicker({ value, onChange }: ToolPickerProps) {
               {cat.tools.map((t) => (
                 <label
                   key={t.key}
-                  className="flex items-center gap-1.5 text-xs text-codex-secondary cursor-pointer select-none"
+                  className="flex items-center gap-1.5 text-xs text-chat-secondary cursor-pointer select-none"
                 >
                   <input
                     type="checkbox"
                     checked={value.includes(t.key)}
                     onChange={() => toggleTool(t.key)}
-                    className="rounded border-codex-border bg-codex-bg text-codex-accent shrink-0"
+                    className="rounded border-chat-border bg-chat-bg text-chat-indicator shrink-0"
                   />
                   <span className="truncate" title={t.label}>
                     {t.label}

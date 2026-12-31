@@ -125,13 +125,13 @@ function MenuRow({
     <button
       onClick={onClick}
       className={`w-full flex items-center gap-2.5 px-2 py-1.5 rounded-md text-[13px] transition-colors ${
-        primary ? 'text-codex-primary' : 'text-codex-secondary'
-      } hover:bg-codex-hover hover:text-codex-primary`}
+        primary ? 'text-chat-primary' : 'text-chat-secondary'
+      } hover:bg-chat-hover hover:text-chat-primary`}
     >
-      <span className="text-codex-muted shrink-0">{icon}</span>
+      <span className="text-chat-muted shrink-0">{icon}</span>
       {label}
       {shortcut && (
-        <span className="ml-auto text-[10px] text-codex-muted/70">{shortcut}</span>
+        <span className="ml-auto text-[10px] text-chat-muted/70">{shortcut}</span>
       )}
     </button>
   );
@@ -188,7 +188,7 @@ export function AgentList() {
   /** Collapsed-state toggles for the archived sections. */
   const [showArchivedChats, setShowArchivedChats] = useState(false);
   const [showArchivedProjects, setShowArchivedProjects] = useState(false);
-  /** Projects expanded to show their sessions inline (Codex workspace style). */
+  /** Projects expanded to show their sessions inline. */
   const [expandedProjects, setExpandedProjects] = useState<Set<string>>(new Set());
   const organizeRef = useRef<HTMLDivElement>(null);
 
@@ -702,37 +702,37 @@ export function AgentList() {
       onContextMenu={(e) => handleContextMenu(e, session.id)}
       className={`group flex items-center gap-2 px-2 py-1.5 rounded-md cursor-pointer text-[13px] transition-colors ${
         activeSessionId === session.id
-          ? 'bg-codex-hover text-codex-primary'
-          : 'text-codex-secondary hover:bg-codex-hover hover:text-codex-primary'
+          ? 'bg-chat-hover text-chat-primary'
+          : 'text-chat-secondary hover:bg-chat-hover hover:text-chat-primary'
       }`}
     >
       <AgentAvatar name={session.title} color={session.color} size={22} />
       <span className="flex-1 truncate">{session.title}</span>
-      {session.is_pinned && <Pin size={12} className="shrink-0 text-codex-accent" />}
+      {session.is_pinned && <Pin size={12} className="shrink-0 text-chat-indicator" />}
       {activeSessionId === session.id && (
-        <span className="w-1.5 h-1.5 rounded-full bg-codex-accent shrink-0" />
+        <span className="w-1.5 h-1.5 rounded-full bg-chat-indicator shrink-0" />
       )}
     </div>
   );
 
   return (
-    <aside className="w-full bg-background flex flex-col h-full">
+    <aside className="w-full bg-sidebar flex flex-col h-full">
       {/* Conversation search: title matches + message-content hits */}
       <div className="px-2 pt-2">
         <div className="relative">
-          <Search size={13} className="absolute left-2.5 top-1/2 -translate-y-1/2 text-codex-muted pointer-events-none" />
+          <Search size={13} className="absolute left-2.5 top-1/2 -translate-y-1/2 text-chat-muted pointer-events-none" />
           <input
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
             onKeyDown={(e) => e.key === 'Escape' && setSearchQuery('')}
             placeholder="搜索对话"
-            className="w-full bg-codex-surface border border-codex-border rounded-lg pl-7 pr-7 py-1.5 text-[12px] text-codex-primary placeholder:text-codex-muted/70 outline-none focus:border-codex-accent/50"
+            className="w-full bg-chat-surface border border-chat-border rounded-lg pl-7 pr-7 py-1.5 text-[12px] text-chat-primary placeholder:text-chat-muted/70 outline-none focus:border-focus"
           />
           {searchQuery && (
             <button
               onClick={() => setSearchQuery('')}
               aria-label="清空搜索"
-              className="absolute right-1.5 top-1/2 -translate-y-1/2 p-0.5 rounded text-codex-muted hover:text-codex-primary"
+              className="absolute right-1.5 top-1/2 -translate-y-1/2 p-0.5 rounded text-chat-muted hover:text-chat-primary"
             >
               <X size={12} />
             </button>
@@ -779,14 +779,14 @@ export function AgentList() {
         <section className="flex-1 min-h-0 overflow-y-auto px-2 pb-3 mt-2 space-y-0.5">
           {searchTitleMatches.length > 0 && (
             <>
-              <div className="px-3 pt-1 pb-0.5 text-[11px] font-semibold text-codex-muted uppercase tracking-wide">
+              <div className="px-3 pt-1 pb-0.5 text-[11px] font-semibold text-chat-muted uppercase tracking-wide">
                 会话
               </div>
               {searchTitleMatches.map((s) => (
                 <div
                   key={s.id}
                   onClick={() => setActiveSession(s.id)}
-                  className="flex items-center gap-2 px-2 py-1.5 rounded-md cursor-pointer text-[13px] text-codex-secondary hover:bg-codex-hover hover:text-codex-primary transition-colors"
+                  className="flex items-center gap-2 px-2 py-1.5 rounded-md cursor-pointer text-[13px] text-chat-secondary hover:bg-chat-hover hover:text-chat-primary transition-colors"
                 >
                   <AgentAvatar name={s.title} color={s.color} size={22} />
                   <span className="flex-1 truncate">{s.title}</span>
@@ -796,22 +796,22 @@ export function AgentList() {
           )}
           {searchHits.length > 0 && (
             <>
-              <div className="px-3 pt-2 pb-0.5 text-[11px] font-semibold text-codex-muted uppercase tracking-wide">
+              <div className="px-3 pt-2 pb-0.5 text-[11px] font-semibold text-chat-muted uppercase tracking-wide">
                 消息
               </div>
               {searchHits.map((h) => (
                 <button
                   key={h.message_id}
                   onClick={() => openSearchHit(h)}
-                  className="w-full text-left px-2 py-1.5 rounded-md hover:bg-codex-hover transition-colors"
+                  className="w-full text-left px-2 py-1.5 rounded-md hover:bg-chat-hover transition-colors"
                 >
-                  <div className="flex items-center gap-1.5 text-[12px] text-codex-primary">
+                  <div className="flex items-center gap-1.5 text-[12px] text-chat-primary">
                     <span className="truncate font-medium">{h.session_title}</span>
-                    <span className="shrink-0 text-[10px] text-codex-muted">
+                    <span className="shrink-0 text-[10px] text-chat-muted">
                       {h.created_at.slice(5, 16).replace('T', ' ')}
                     </span>
                   </div>
-                  <div className="mt-0.5 text-[11px] text-codex-muted leading-snug line-clamp-2">
+                  <div className="mt-0.5 text-[11px] text-chat-muted leading-snug line-clamp-2">
                     {h.snippet}
                   </div>
                 </button>
@@ -819,13 +819,13 @@ export function AgentList() {
             </>
           )}
           {searching && (
-            <div className="flex items-center gap-1.5 px-2 py-2 text-[12px] text-codex-muted">
+            <div className="flex items-center gap-1.5 px-2 py-2 text-[12px] text-chat-muted">
               <Loader2 size={12} className="animate-spin" />
               搜索中…
             </div>
           )}
           {!searching && searchTitleMatches.length === 0 && searchHits.length === 0 && (
-            <div className="px-2 py-2 text-[12px] text-codex-muted">无匹配结果</div>
+            <div className="px-2 py-2 text-[12px] text-chat-muted">无匹配结果</div>
           )}
         </section>
       ) : (
@@ -835,13 +835,13 @@ export function AgentList() {
       <section className="mt-4">
         <div className="relative" ref={organizeRef}>
           <div className="flex items-center justify-between px-3 mb-1">
-            <span className="text-[11px] font-semibold text-codex-muted uppercase tracking-wide">
+            <span className="text-[11px] font-semibold text-chat-muted uppercase tracking-wide">
               项目
             </span>
             <div className="flex items-center gap-0.5">
               <button
                 onClick={() => setOrganizeOpen((v) => !v)}
-                className="w-6 h-6 flex items-center justify-center rounded-md text-codex-muted hover:bg-codex-hover hover:text-codex-primary"
+                className="w-6 h-6 flex items-center justify-center rounded-md text-chat-muted hover:bg-chat-hover hover:text-chat-primary"
                 title="组织侧边栏"
                 aria-label="组织侧边栏"
               >
@@ -849,7 +849,7 @@ export function AgentList() {
               </button>
               <button
                 onClick={handleAddProject}
-                className="w-6 h-6 flex items-center justify-center rounded-md text-codex-muted hover:bg-codex-hover hover:text-codex-primary"
+                className="w-6 h-6 flex items-center justify-center rounded-md text-chat-muted hover:bg-chat-hover hover:text-chat-primary"
                 title="新建项目"
                 aria-label="新建项目"
               >
@@ -859,11 +859,11 @@ export function AgentList() {
           </div>
 
           {organizeOpen && (
-            <div className="absolute left-2 right-2 top-6 z-40 rounded-lg border border-codex-border bg-codex-surface shadow-xl py-1.5">
-              <div className="px-3 pb-1 text-[11px] font-medium text-codex-muted">
+            <div className="absolute left-2 right-2 top-6 z-40 rounded-lg border border-chat-border bg-chat-surface shadow-xl py-1.5">
+              <div className="px-3 pb-1 text-[11px] font-medium text-chat-muted">
                 组织侧边栏
               </div>
-              <div className="px-3 pb-0.5 text-[10px] text-codex-muted">排序聊天依据</div>
+              <div className="px-3 pb-0.5 text-[10px] text-chat-muted">排序聊天依据</div>
               {(
                 [
                   ['priority', '优先级'],
@@ -873,14 +873,14 @@ export function AgentList() {
               ).map(([value, label]) => (
                 <label
                   key={value}
-                  className="flex items-center gap-2 px-3 py-1 text-[13px] text-codex-primary hover:bg-codex-hover cursor-pointer"
+                  className="flex items-center gap-2 px-3 py-1 text-[13px] text-chat-primary hover:bg-chat-hover cursor-pointer"
                 >
                   <input
                     type="radio"
                     name="sidebarSort"
                     checked={sortBy === value}
                     onChange={() => setSortBy(value)}
-                    className="accent-codex-accent"
+                    className="accent-chat-indicator"
                   />
                   {label}
                 </label>
@@ -891,12 +891,12 @@ export function AgentList() {
 
         <div className="px-2 space-y-0.5">
           {projectsLoading ? (
-            <div className="flex items-center gap-1.5 px-2 py-1 text-[12px] text-codex-muted">
+            <div className="flex items-center gap-1.5 px-2 py-1 text-[12px] text-chat-muted">
               <Loader2 size={12} className="animate-spin" />
               加载中…
             </div>
           ) : visibleProjects.length === 0 && archivedProjects.length === 0 ? (
-            <div className="px-2 py-1 text-[12px] text-codex-muted">无项目</div>
+            <div className="px-2 py-1 text-[12px] text-chat-muted">无项目</div>
           ) : (
             <>
               {visibleProjects.map((p) => {
@@ -910,8 +910,8 @@ export function AgentList() {
                       onContextMenu={(e) => handleProjectContextMenu(e, p.id)}
                       className={`group flex items-center gap-1.5 px-2 py-1.5 rounded-md cursor-pointer text-[13px] transition-colors ${
                         active
-                          ? 'bg-codex-hover text-codex-primary'
-                          : 'text-codex-secondary hover:bg-codex-hover hover:text-codex-primary'
+                          ? 'bg-chat-hover text-chat-primary'
+                          : 'text-chat-secondary hover:bg-chat-hover hover:text-chat-primary'
                       }`}
                       title={p.path}
                     >
@@ -922,15 +922,15 @@ export function AgentList() {
                           toggleProjectExpanded(p.id);
                         }}
                         aria-label={expanded ? '收起' : '展开'}
-                        className={`shrink-0 -ml-1 p-0.5 rounded text-codex-muted hover:text-codex-primary transition-opacity ${
+                        className={`shrink-0 -ml-1 p-0.5 rounded text-chat-muted hover:text-chat-primary transition-opacity ${
                           expanded ? 'opacity-100' : 'opacity-0 group-hover:opacity-100'
                         }`}
                       >
                         {expanded ? <ChevronDown size={12} /> : <ChevronRight size={12} />}
                       </button>
-                      <FolderOpen size={14} className="shrink-0 text-codex-muted" />
+                      <FolderOpen size={14} className="shrink-0 text-chat-muted" />
                       <span className="flex-1 truncate">{p.name}</span>
-                      <span className="text-[11px] text-codex-muted shrink-0 group-hover:hidden">
+                      <span className="text-[11px] text-chat-muted shrink-0 group-hover:hidden">
                         {projectSessions.length}
                       </span>
                       <button
@@ -940,7 +940,7 @@ export function AgentList() {
                         }}
                         title="在该项目下新建对话"
                         aria-label="在该项目下新建对话"
-                        className="hidden group-hover:block shrink-0 p-0.5 rounded text-codex-muted hover:text-codex-primary hover:bg-codex-bg"
+                        className="hidden group-hover:block shrink-0 p-0.5 rounded text-chat-muted hover:text-chat-primary hover:bg-chat-bg"
                       >
                         <Plus size={13} />
                       </button>
@@ -948,7 +948,7 @@ export function AgentList() {
                     {expanded && (
                       <div className="ml-5 space-y-0.5">
                         {projectSessions.length === 0 ? (
-                          <div className="px-2 py-1 text-[12px] text-codex-muted">暂无对话</div>
+                          <div className="px-2 py-1 text-[12px] text-chat-muted">暂无对话</div>
                         ) : (
                           projectSessions.map((s) => renderChatRow(s))
                         )}
@@ -961,7 +961,7 @@ export function AgentList() {
                 <div>
                   <button
                     onClick={() => setShowArchivedProjects((v) => !v)}
-                    className="w-full flex items-center gap-1.5 px-2 py-1 text-[12px] text-codex-muted hover:text-codex-primary"
+                    className="w-full flex items-center gap-1.5 px-2 py-1 text-[12px] text-chat-muted hover:text-chat-primary"
                   >
                     {showArchivedProjects ? <ChevronDown size={12} /> : <ChevronRight size={12} />}
                     已归档（{archivedProjects.length}）
@@ -971,7 +971,7 @@ export function AgentList() {
                       <div
                         key={p.id}
                         onContextMenu={(e) => handleProjectContextMenu(e, p.id)}
-                        className="flex items-center gap-2 px-2 py-1.5 rounded-md text-[13px] text-codex-muted hover:bg-codex-hover cursor-default"
+                        className="flex items-center gap-2 px-2 py-1.5 rounded-md text-[13px] text-chat-muted hover:bg-chat-hover cursor-default"
                         title={p.path}
                       >
                         <Archive size={14} className="shrink-0" />
@@ -987,12 +987,12 @@ export function AgentList() {
 
       {/* Unbound conversations */}
       <section className="flex-1 min-h-0 flex flex-col mt-4">
-        <div className="px-3 mb-1 text-[11px] font-semibold text-codex-muted uppercase tracking-wide">
+        <div className="px-3 mb-1 text-[11px] font-semibold text-chat-muted uppercase tracking-wide">
           对话
         </div>
         <div className="flex-1 overflow-y-auto px-2 pb-3 space-y-0.5">
           {(sessionsByProject.get('') ?? []).length === 0 ? (
-            <div className="px-2 py-1 text-[12px] text-codex-muted">暂无对话</div>
+            <div className="px-2 py-1 text-[12px] text-chat-muted">暂无对话</div>
           ) : (
             (sessionsByProject.get('') ?? []).map((s) => renderChatRow(s))
           )}
@@ -1000,7 +1000,7 @@ export function AgentList() {
             <div className="pt-1">
               <button
                 onClick={() => setShowArchivedChats((v) => !v)}
-                className="w-full flex items-center gap-1.5 px-2 py-1 text-[12px] text-codex-muted hover:text-codex-primary"
+                className="w-full flex items-center gap-1.5 px-2 py-1 text-[12px] text-chat-muted hover:text-chat-primary"
               >
                 {showArchivedChats ? <ChevronDown size={12} /> : <ChevronRight size={12} />}
                 已归档（{archivedSessions.length}）

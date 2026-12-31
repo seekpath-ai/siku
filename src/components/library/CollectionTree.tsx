@@ -290,7 +290,7 @@ function CollectionTreeItem({
               if (e.key === 'Escape') setEditing(false);
             }}
             onClick={(e) => e.stopPropagation()}
-            className="flex-1 min-w-0 h-6 px-1.5 text-xs rounded bg-surface border border-surface-hover text-text-primary focus:outline-none focus:border-primary/50"
+            className="flex-1 min-w-0 h-6 px-1.5 text-xs rounded bg-surface border border-surface-hover text-text-primary focus:outline-none focus:border-focus"
           />
         ) : (
           <span className="truncate text-xs">{node.collection.name}</span>

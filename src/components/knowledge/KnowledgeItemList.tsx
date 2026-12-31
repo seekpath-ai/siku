@@ -62,18 +62,18 @@ export function KnowledgeItemList({
         <Search size={16} className="absolute left-3 top-1/2 -translate-y-1/2 text-text-secondary" />
         <input type="text" placeholder="搜索条目..."
           onChange={(e) => onSearch(e.target.value)}
-          className="w-full bg-surface border border-surface-hover rounded-lg pl-10 pr-3 py-2 text-sm text-text-primary focus:outline-none focus:border-primary" />
+          className="w-full bg-surface border border-surface-hover rounded-lg pl-10 pr-3 py-2 text-sm text-text-primary focus:outline-none focus:border-focus" />
       </div>
 
       {showNew && (
         <div className="space-y-2 p-4 bg-surface border border-surface-hover rounded-xl">
           <input type="text" value={newTitle} onChange={(e) => setNewTitle(e.target.value)} placeholder="标题"
-            className="w-full bg-background border border-surface-hover rounded-lg px-3 py-2 text-sm text-text-primary focus:outline-none focus:border-primary" />
+            className="w-full bg-background border border-surface-hover rounded-lg px-3 py-2 text-sm text-text-primary focus:outline-none focus:border-focus" />
           <div className="h-[240px] rounded-lg border border-surface-hover overflow-hidden bg-background">
             <MarkdownEditor value={newContent} onChange={setNewContent} />
           </div>
           <div className="flex gap-2">
-            <button onClick={handleCreate} className="px-3 py-1.5 bg-primary text-white rounded-lg text-sm">创建</button>
+            <button onClick={handleCreate} className="px-3 py-1.5 bg-primary text-primary-foreground rounded-lg text-sm">创建</button>
             <button onClick={() => setShowNew(false)} className="px-3 py-1.5 bg-surface-hover text-text-secondary rounded-lg text-sm">取消</button>
           </div>
         </div>
@@ -94,12 +94,12 @@ export function KnowledgeItemList({
                 {isEditing ? (
                   <div className="space-y-2">
                     <input type="text" value={editTitle} onChange={(e) => setEditTitle(e.target.value)}
-                      className="w-full bg-background border border-surface-hover rounded px-2 py-1 text-sm text-text-primary focus:outline-none focus:border-primary" />
+                      className="w-full bg-background border border-surface-hover rounded px-2 py-1 text-sm text-text-primary focus:outline-none focus:border-focus" />
                     <div className="h-[240px] rounded border border-surface-hover overflow-hidden bg-background">
                       <MarkdownEditor value={editContent} onChange={setEditContent} />
                     </div>
                     <div className="flex gap-1">
-                      <button onClick={handleSaveEdit} className="px-2 py-1 bg-primary text-white rounded text-xs">保存</button>
+                      <button onClick={handleSaveEdit} className="px-2 py-1 bg-primary text-primary-foreground rounded text-xs">保存</button>
                       <button onClick={() => setEditingId(null)} className="px-2 py-1 bg-surface-hover rounded text-xs">取消</button>
                     </div>
                   </div>

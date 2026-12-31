@@ -268,7 +268,7 @@ export function AgentConfigPanel({ agent, onClose, onSave }: Props) {
   if (loading) {
     return (
       <Modal backdropClassName="bg-black/60">
-        <div className="p-6 rounded-2xl bg-codex-surface border border-codex-border text-codex-secondary text-sm">
+        <div className="p-6 rounded-2xl bg-chat-surface border border-chat-border text-chat-secondary text-sm">
           加载中...
         </div>
       </Modal>
@@ -277,49 +277,49 @@ export function AgentConfigPanel({ agent, onClose, onSave }: Props) {
 
   return (
     <Modal onClose={onClose} backdropClassName="bg-black/60">
-      <div className="w-[520px] max-w-[95vw] max-h-[85vh] flex flex-col rounded-2xl bg-codex-surface border border-codex-border shadow-2xl">
-        <div className="flex items-center justify-between px-6 py-4 border-b border-codex-border">
+      <div className="w-[520px] max-w-[95vw] max-h-[85vh] flex flex-col rounded-2xl bg-chat-surface border border-chat-border shadow-2xl">
+        <div className="flex items-center justify-between px-6 py-4 border-b border-chat-border">
           <div className="flex items-center gap-2">
-            <Bot size={18} className="text-codex-accent" />
-            <h3 className="text-base font-semibold text-codex-primary">
+            <Bot size={18} className="text-chat-indicator" />
+            <h3 className="text-base font-semibold text-chat-primary">
               智能体配置: {agent.title}
             </h3>
           </div>
-          <button onClick={onClose} className="text-codex-muted hover:text-codex-primary">
+          <button onClick={onClose} className="text-chat-muted hover:text-chat-primary">
             <X size={18} />
           </button>
         </div>
 
         <div className="flex-1 overflow-y-auto px-6 py-4 space-y-4">
           <div className="space-y-1.5">
-            <label className="text-xs text-codex-muted">智能体名称</label>
+            <label className="text-xs text-chat-muted">智能体名称</label>
             <input
               value={name}
               onChange={(e) => setName(e.target.value)}
-              className="w-full bg-codex-bg border border-codex-border rounded-lg px-3 py-2 text-sm text-codex-primary outline-none focus:border-codex-border-light"
+              className="w-full bg-chat-bg border border-chat-border rounded-lg px-3 py-2 text-sm text-chat-primary outline-none focus:border-focus"
             />
           </div>
 
           <div className="space-y-1.5">
-            <label className="text-xs text-codex-muted">系统提示词</label>
+            <label className="text-xs text-chat-muted">系统提示词</label>
             <textarea
               value={persona}
               onChange={(e) => setPersona(e.target.value)}
               placeholder="留空使用角色设定/默认值"
               rows={3}
-              className="w-full bg-codex-bg border border-codex-border rounded-lg px-3 py-2 text-sm text-codex-primary outline-none focus:border-codex-border-light resize-none"
+              className="w-full bg-chat-bg border border-chat-border rounded-lg px-3 py-2 text-sm text-chat-primary outline-none focus:border-focus resize-none"
             />
           </div>
 
-          <div className="space-y-2 border-t border-codex-border pt-3">
+          <div className="space-y-2 border-t border-chat-border pt-3">
             <div className="flex items-center justify-between">
-              <h4 className="text-xs font-semibold text-codex-muted uppercase tracking-wide">LLM 模型</h4>
-              <label className="flex items-center gap-1.5 text-xs text-codex-secondary cursor-pointer">
+              <h4 className="text-xs font-semibold text-chat-muted uppercase tracking-wide">LLM 模型</h4>
+              <label className="flex items-center gap-1.5 text-xs text-chat-secondary cursor-pointer">
                 <input
                   type="checkbox"
                   checked={useCustomLlm}
                   onChange={(e) => setUseCustomLlm(e.target.checked)}
-                  className="rounded border-codex-border bg-codex-bg text-codex-accent"
+                  className="rounded border-chat-border bg-chat-bg text-chat-indicator"
                 />
                 自定义
               </label>
@@ -329,7 +329,7 @@ export function AgentConfigPanel({ agent, onClose, onSave }: Props) {
               <Select
                 value={selectedProviderId}
                 onChange={(e) => setSelectedProviderId(e.target.value)}
-                className="w-full bg-codex-bg border border-codex-border rounded-lg px-3 py-2 text-sm text-codex-primary outline-none focus:border-codex-border-light"
+                className="w-full bg-chat-bg border border-chat-border rounded-lg px-3 py-2 text-sm text-chat-primary outline-none focus:border-focus"
               >
                 {providers.map((p) => (
                   <option key={p.id} value={p.id}>
@@ -347,12 +347,12 @@ export function AgentConfigPanel({ agent, onClose, onSave }: Props) {
           </div>
 
           <div className="space-y-1.5">
-            <label className="text-xs text-codex-muted">工具</label>
+            <label className="text-xs text-chat-muted">工具</label>
             <ToolPicker value={tools} onChange={setTools} />
           </div>
 
           <div className="space-y-1.5">
-            <label className="text-xs text-codex-muted">所属项目</label>
+            <label className="text-xs text-chat-muted">所属项目</label>
             <Select
               value={projectId}
               onChange={(e) => {
@@ -362,7 +362,7 @@ export function AgentConfigPanel({ agent, onClose, onSave }: Props) {
                 // unbinding leaves the current working-dir mode untouched.
                 if (pid) setWorkingDirMode('project');
               }}
-              className="w-full bg-codex-bg border border-codex-border rounded-lg px-3 py-2 text-sm text-codex-primary outline-none focus:border-codex-border-light"
+              className="w-full bg-chat-bg border border-chat-border rounded-lg px-3 py-2 text-sm text-chat-primary outline-none focus:border-focus"
             >
               <option value="">不绑定项目</option>
               {projects.map((p) => (
@@ -374,11 +374,11 @@ export function AgentConfigPanel({ agent, onClose, onSave }: Props) {
           </div>
 
           <div className="space-y-1.5">
-            <label className="text-xs text-codex-muted">写入目录（相对路径默认落点）</label>
+            <label className="text-xs text-chat-muted">写入目录（相对路径默认落点）</label>
             <Select
               value={workingDirMode}
               onChange={(e) => setWorkingDirMode(e.target.value as 'project' | 'full')}
-              className="w-full bg-codex-bg border border-codex-border rounded-lg px-3 py-2 text-sm text-codex-primary outline-none focus:border-codex-border-light"
+              className="w-full bg-chat-bg border border-chat-border rounded-lg px-3 py-2 text-sm text-chat-primary outline-none focus:border-focus"
             >
               <option value="project" disabled={!boundProjectPath && !agent.working_dir}>
                 项目目录：{boundProjectPath ?? agent.working_dir ?? '未绑定项目'}
@@ -386,16 +386,16 @@ export function AgentConfigPanel({ agent, onClose, onSave }: Props) {
               <option value="full">不指定（用会话工作区）</option>
             </Select>
             {workingDirMode === 'full' && (
-              <div className="rounded-lg border border-codex-border bg-codex-bg px-3 py-2 space-y-1.5">
+              <div className="rounded-lg border border-chat-border bg-chat-bg px-3 py-2 space-y-1.5">
                 <div className="flex items-center justify-between gap-2">
-                  <span className="text-[11px] text-codex-muted shrink-0">会话工作区</span>
+                  <span className="text-[11px] text-chat-muted shrink-0">会话工作区</span>
                   <div className="flex items-center gap-1.5">
                     <button
                       type="button"
                       onClick={handleOpenWorkspace}
                       disabled={!workspacePath}
                       title="在文件管理器中打开该目录"
-                      className="flex items-center gap-1 px-2 py-1 rounded-md border border-codex-border text-[11px] text-codex-secondary hover:bg-codex-hover hover:text-codex-primary transition-colors disabled:opacity-50 disabled:hover:bg-transparent"
+                      className="flex items-center gap-1 px-2 py-1 rounded-md border border-chat-border text-[11px] text-chat-secondary hover:bg-chat-hover hover:text-chat-primary transition-colors disabled:opacity-50 disabled:hover:bg-transparent"
                     >
                       <FolderOpen size={11} />
                       打开
@@ -405,9 +405,9 @@ export function AgentConfigPanel({ agent, onClose, onSave }: Props) {
                       onClick={handleCopyWorkspace}
                       disabled={!workspacePath}
                       title="复制绝对路径"
-                      className="flex items-center gap-1 px-2 py-1 rounded-md border border-codex-border text-[11px] text-codex-secondary hover:bg-codex-hover hover:text-codex-primary transition-colors disabled:opacity-50 disabled:hover:bg-transparent"
+                      className="flex items-center gap-1 px-2 py-1 rounded-md border border-chat-border text-[11px] text-chat-secondary hover:bg-chat-hover hover:text-chat-primary transition-colors disabled:opacity-50 disabled:hover:bg-transparent"
                     >
-                      {copied ? <Check size={11} className="text-codex-accent" /> : <Copy size={11} />}
+                      {copied ? <Check size={11} className="text-chat-accent" /> : <Copy size={11} />}
                       {copied ? '已复制' : '复制'}
                     </button>
                     <button
@@ -415,30 +415,30 @@ export function AgentConfigPanel({ agent, onClose, onSave }: Props) {
                       onClick={handleClearWorkspace}
                       disabled={!workspacePath}
                       title="删除该会话工作区里的文件"
-                      className="flex items-center gap-1 px-2 py-1 rounded-md border border-codex-border text-[11px] text-danger hover:bg-codex-hover transition-colors disabled:opacity-50 disabled:hover:bg-transparent"
+                      className="flex items-center gap-1 px-2 py-1 rounded-md border border-chat-border text-[11px] text-danger hover:bg-chat-hover transition-colors disabled:opacity-50 disabled:hover:bg-transparent"
                     >
                       <Trash2 size={11} />
                       清空
                     </button>
                   </div>
                 </div>
-                <p className="font-mono text-[11px] text-codex-secondary break-all">
+                <p className="font-mono text-[11px] text-chat-secondary break-all">
                   {workspacePath ?? '（正在获取…）'}
                 </p>
                 {workspaceError && <p className="text-[11px] text-danger">{workspaceError}</p>}
               </div>
             )}
-            <p className="text-[11px] text-codex-muted">
+            <p className="text-[11px] text-chat-muted">
               写入目录只是相对路径的默认落点，不是沙箱：绝对路径可以指向任意位置；落在该目录之外的写入会在审批卡上高亮提醒。
             </p>
           </div>
 
           <div className="space-y-1.5">
-            <label className="text-xs text-codex-muted">多模态模型（可选）</label>
+            <label className="text-xs text-chat-muted">多模态模型（可选）</label>
             <Select
               value={visionProviderId}
               onChange={(e) => setVisionProviderId(e.target.value)}
-              className="w-full bg-codex-bg border border-codex-border rounded-lg px-3 py-2 text-sm text-codex-primary outline-none focus:border-codex-border-light"
+              className="w-full bg-chat-bg border border-chat-border rounded-lg px-3 py-2 text-sm text-chat-primary outline-none focus:border-focus"
             >
               <option value="">无（不启用图片理解）</option>
               {providers
@@ -452,23 +452,23 @@ export function AgentConfigPanel({ agent, onClose, onSave }: Props) {
           </div>
 
           <div className="space-y-1.5">
-            <label className="text-xs text-codex-muted">网络代理（可选，留空用全局）</label>
+            <label className="text-xs text-chat-muted">网络代理（可选，留空用全局）</label>
             <input
               type="text"
               value={webProxy}
               onChange={(e) => setWebProxy(e.target.value)}
               placeholder="如 http://127.0.0.1:7890"
-              className="w-full bg-codex-bg border border-codex-border rounded-lg px-3 py-2 text-sm text-codex-primary outline-none focus:border-codex-border-light"
+              className="w-full bg-chat-bg border border-chat-border rounded-lg px-3 py-2 text-sm text-chat-primary outline-none focus:border-focus"
             />
-            <p className="text-[11px] text-codex-muted">仅用于本智能体的 web_search / web_fetch，不影响全局设置。</p>
+            <p className="text-[11px] text-chat-muted">仅用于本智能体的 web_search / web_fetch，不影响全局设置。</p>
           </div>
 
-          <div className="space-y-2 border-t border-codex-border pt-3">
-            <h4 className="text-xs font-semibold text-codex-muted uppercase tracking-wide">审批策略</h4>
+          <div className="space-y-2 border-t border-chat-border pt-3">
+            <h4 className="text-xs font-semibold text-chat-muted uppercase tracking-wide">审批策略</h4>
             <Select
               value={approvalMode}
               onChange={(e) => setApprovalMode(e.target.value as ApprovalConfig['mode'])}
-              className="w-full bg-codex-bg border border-codex-border rounded-lg px-3 py-2 text-sm text-codex-primary outline-none focus:border-codex-border-light"
+              className="w-full bg-chat-bg border border-chat-border rounded-lg px-3 py-2 text-sm text-chat-primary outline-none focus:border-focus"
             >
               {APPROVAL_OPTIONS.map((opt) => (
                 <option key={opt.value} value={opt.value}>
@@ -478,73 +478,73 @@ export function AgentConfigPanel({ agent, onClose, onSave }: Props) {
             </Select>
             {approvalMode === 'auto_expire_time' && (
               <div className="space-y-1">
-                <label className="text-xs text-codex-muted">过期秒数</label>
+                <label className="text-xs text-chat-muted">过期秒数</label>
                 <input
                   type="number"
                   value={expireSec}
                   onChange={(e) => setExpireSec(parseInt(e.target.value) || 0)}
-                  className="w-full bg-codex-bg border border-codex-border rounded-lg px-3 py-2 text-sm text-codex-primary outline-none focus:border-codex-border-light"
+                  className="w-full bg-chat-bg border border-chat-border rounded-lg px-3 py-2 text-sm text-chat-primary outline-none focus:border-focus"
                 />
               </div>
             )}
             {approvalMode === 'auto_by_rules' && (
               <div className="space-y-1">
-                <label className="text-xs text-codex-muted">白名单（逗号或换行分隔）</label>
+                <label className="text-xs text-chat-muted">白名单（逗号或换行分隔）</label>
                 <textarea
                   value={whitelist}
                   onChange={(e) => setWhitelist(e.target.value)}
                   placeholder={`例如:\nfile_read\nnote_read\npaper_search`}
                   rows={3}
-                  className="w-full bg-codex-bg border border-codex-border rounded-lg px-3 py-2 text-sm text-codex-primary outline-none focus:border-codex-border-light resize-none"
+                  className="w-full bg-chat-bg border border-chat-border rounded-lg px-3 py-2 text-sm text-chat-primary outline-none focus:border-focus resize-none"
                 />
               </div>
             )}
           </div>
 
-          <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 border-t border-codex-border pt-3">
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 border-t border-chat-border pt-3">
             <div className="space-y-1">
-              <label className="text-xs text-codex-muted">最大推理轮次</label>
+              <label className="text-xs text-chat-muted">最大推理轮次</label>
               <input
                 type="number"
                 value={maxLoops}
                 onChange={(e) => setMaxLoops(parseInt(e.target.value) || 0)}
-                className="w-full bg-codex-bg border border-codex-border rounded-lg px-3 py-2 text-sm text-codex-primary outline-none focus:border-codex-border-light"
+                className="w-full bg-chat-bg border border-chat-border rounded-lg px-3 py-2 text-sm text-chat-primary outline-none focus:border-focus"
               />
             </div>
             <div className="space-y-1">
-              <label className="text-xs text-codex-muted">单轮词元输出上限</label>
+              <label className="text-xs text-chat-muted">单轮词元输出上限</label>
               <input
                 type="number"
                 value={maxTokens}
                 placeholder="跟随模型"
                 onChange={(e) => setMaxTokens(e.target.value)}
-                className="w-full bg-codex-bg border border-codex-border rounded-lg px-3 py-2 text-sm text-codex-primary outline-none focus:border-codex-border-light"
+                className="w-full bg-chat-bg border border-chat-border rounded-lg px-3 py-2 text-sm text-chat-primary outline-none focus:border-focus"
               />
             </div>
             <div className="space-y-1">
-              <label className="text-xs text-codex-muted">上下文限制</label>
+              <label className="text-xs text-chat-muted">上下文限制</label>
               <input
                 type="number"
                 value={contextBudget}
                 onChange={(e) => setContextBudget(parseInt(e.target.value) || 0)}
-                className="w-full bg-codex-bg border border-codex-border rounded-lg px-3 py-2 text-sm text-codex-primary outline-none focus:border-codex-border-light"
+                className="w-full bg-chat-bg border border-chat-border rounded-lg px-3 py-2 text-sm text-chat-primary outline-none focus:border-focus"
               />
             </div>
             <div className="space-y-1">
-              <label className="text-xs text-codex-muted">最大记忆轮数</label>
+              <label className="text-xs text-chat-muted">最大记忆轮数</label>
               <input
                 type="number"
                 value={maxMemoryRounds}
                 onChange={(e) => setMaxMemoryRounds(parseInt(e.target.value) || 0)}
-                className="w-full bg-codex-bg border border-codex-border rounded-lg px-3 py-2 text-sm text-codex-primary outline-none focus:border-codex-border-light"
+                className="w-full bg-chat-bg border border-chat-border rounded-lg px-3 py-2 text-sm text-chat-primary outline-none focus:border-focus"
               />
             </div>
           </div>
 
-          <div className="space-y-3 border-t border-codex-border pt-3">
-            <h4 className="text-xs font-semibold text-codex-muted uppercase tracking-wide">技能挂载</h4>
+          <div className="space-y-3 border-t border-chat-border pt-3">
+            <h4 className="text-xs font-semibold text-chat-muted uppercase tracking-wide">技能挂载</h4>
             {availableSkills.length === 0 ? (
-              <p className="text-[11px] text-codex-muted leading-relaxed">
+              <p className="text-[11px] text-chat-muted leading-relaxed">
                 还没有安装技能。在对话页左侧「插件」中通过文件夹或压缩包导入后，即可在此挂载到本会话。
               </p>
             ) : (
@@ -552,7 +552,7 @@ export function AgentConfigPanel({ agent, onClose, onSave }: Props) {
                 {availableSkills.map((s) => (
                   <label
                     key={s.name}
-                    className="flex items-start gap-2 px-2 py-1.5 rounded-md hover:bg-codex-hover cursor-pointer"
+                    className="flex items-start gap-2 px-2 py-1.5 rounded-md hover:bg-chat-hover cursor-pointer"
                   >
                     <input
                       type="checkbox"
@@ -564,12 +564,12 @@ export function AgentConfigPanel({ agent, onClose, onSave }: Props) {
                             : selectedSkills.filter((n) => n !== s.name)
                         )
                       }
-                      className="mt-0.5 accent-codex-accent"
+                      className="mt-0.5 accent-chat-indicator"
                     />
                     <span className="min-w-0">
-                      <span className="block text-[13px] text-codex-primary font-mono">{s.name}</span>
+                      <span className="block text-[13px] text-chat-primary font-mono">{s.name}</span>
                       {s.description && (
-                        <span className="block text-[11px] text-codex-muted truncate">{s.description}</span>
+                        <span className="block text-[11px] text-chat-muted truncate">{s.description}</span>
                       )}
                     </span>
                   </label>
@@ -578,8 +578,8 @@ export function AgentConfigPanel({ agent, onClose, onSave }: Props) {
             )}
           </div>
 
-          <div className="space-y-3 border-t border-codex-border pt-3">
-            <h4 className="text-xs font-semibold text-codex-muted uppercase tracking-wide">存储路径</h4>
+          <div className="space-y-3 border-t border-chat-border pt-3">
+            <h4 className="text-xs font-semibold text-chat-muted uppercase tracking-wide">存储路径</h4>
             <DirField
               label="记忆目录"
               value={memoryDir || defaultMemoryDir}
@@ -595,17 +595,17 @@ export function AgentConfigPanel({ agent, onClose, onSave }: Props) {
           </div>
         </div>
 
-        <div className="flex justify-end gap-3 px-6 py-4 border-t border-codex-border">
+        <div className="flex justify-end gap-3 px-6 py-4 border-t border-chat-border">
           <button
             onClick={onClose}
-            className="px-4 py-2 rounded-lg border border-codex-border text-sm text-codex-secondary hover:bg-codex-hover"
+            className="px-4 py-2 rounded-lg border border-chat-border text-sm text-chat-secondary hover:bg-chat-hover"
           >
             取消
           </button>
           <button
             onClick={handleSave}
             disabled={saving || !name.trim()}
-            className="px-4 py-2 rounded-lg bg-codex-accent text-black text-sm font-semibold hover:bg-codex-accent-hover disabled:opacity-50"
+            className="px-4 py-2 rounded-lg bg-primary text-primary-foreground text-sm font-semibold hover:bg-primary-hover disabled:opacity-50"
           >
             {saving ? '保存中...' : '保存'}
           </button>
@@ -645,18 +645,18 @@ function DirField({
 
   return (
     <div className="space-y-1.5">
-      <label className="text-xs text-codex-muted">{label}</label>
+      <label className="text-xs text-chat-muted">{label}</label>
       <div className="flex items-center gap-2">
         <input
           type="text"
           value={value}
           placeholder={placeholder}
           onChange={(e) => onChange(e.target.value)}
-          className="flex-1 bg-codex-bg border border-codex-border rounded-lg px-3 py-2 text-sm text-codex-primary outline-none focus:border-codex-border-light"
+          className="flex-1 bg-chat-bg border border-chat-border rounded-lg px-3 py-2 text-sm text-chat-primary outline-none focus:border-focus"
         />
         <button
           onClick={handlePick}
-          className="flex items-center gap-1 px-2.5 py-2 rounded-lg border border-codex-border text-codex-secondary hover:bg-codex-hover"
+          className="flex items-center gap-1 px-2.5 py-2 rounded-lg border border-chat-border text-chat-secondary hover:bg-chat-hover"
           title="选择文件夹"
         >
           <FolderOpen size={14} />

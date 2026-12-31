@@ -1265,7 +1265,7 @@ pub async fn init(app_handle: &tauri::AppHandle) -> anyhow::Result<Db> {
         .await
         .map_err(|e| anyhow::anyhow!("migration failed creating translation_cache index: {}", e))?;
 
-    // Migration: Codex-style projects (added 2026-08-09)
+    // Migration: project folders (added 2026-08-09)
     add_column_if_missing(&db, "chat_sessions", "project_id", "TEXT")
         .await
         .map_err(|e| anyhow::anyhow!("migration failed for chat_sessions.project_id: {}", e))?;

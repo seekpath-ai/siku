@@ -1142,7 +1142,7 @@ export function PaperList() {
             value={searchInput}
             onChange={(e) => setSearchInput(e.target.value)}
             placeholder="搜索标题、作者、PDF 全文..."
-            className="w-full h-8 pl-8 pr-3 rounded-lg bg-surface border border-surface-hover text-sm text-text-primary placeholder:text-text-secondary/40 focus:outline-none focus:border-primary/50"
+            className="w-full h-8 pl-8 pr-3 rounded-lg bg-surface border border-surface-hover text-sm text-text-primary placeholder:text-text-secondary/40 focus:outline-none focus:border-focus"
           />
         </div>
 
@@ -1243,7 +1243,7 @@ export function PaperList() {
             value={yearFrom}
             onChange={(e) => setYearFrom(e.target.value)}
             placeholder="年份从"
-            className="w-20 h-7 px-2 rounded-lg bg-surface border border-surface-hover text-xs text-text-primary focus:outline-none focus:border-primary/50"
+            className="w-20 h-7 px-2 rounded-lg bg-surface border border-surface-hover text-xs text-text-primary focus:outline-none focus:border-focus"
           />
           <span className="text-xs text-text-secondary/50">—</span>
           <input
@@ -1251,14 +1251,14 @@ export function PaperList() {
             value={yearTo}
             onChange={(e) => setYearTo(e.target.value)}
             placeholder="年份至"
-            className="w-20 h-7 px-2 rounded-lg bg-surface border border-surface-hover text-xs text-text-primary focus:outline-none focus:border-primary/50"
+            className="w-20 h-7 px-2 rounded-lg bg-surface border border-surface-hover text-xs text-text-primary focus:outline-none focus:border-focus"
           />
           <input
             type="text"
             value={journalFilter}
             onChange={(e) => setJournalFilter(e.target.value)}
             placeholder="期刊（包含）"
-            className="w-36 h-7 px-2 rounded-lg bg-surface border border-surface-hover text-xs text-text-primary focus:outline-none focus:border-primary/50"
+            className="w-36 h-7 px-2 rounded-lg bg-surface border border-surface-hover text-xs text-text-primary focus:outline-none focus:border-focus"
           />
           <div className="flex items-center border border-surface-hover rounded-lg overflow-hidden h-7">
             {(['all', 'favorites', 'unread'] as const).map((s) => (

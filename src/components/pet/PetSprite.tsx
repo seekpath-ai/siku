@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import type { PetManifest, PetTrack } from '@/lib/tauri';
 
-/** Agent states the ball mirrors → codex pet track names. */
+/** Agent states the ball mirrors → pet track names. */
 const STATE_TRACK: Record<string, string> = {
   idle: 'idle',
   running: 'running',
@@ -10,7 +10,7 @@ const STATE_TRACK: Record<string, string> = {
   failed: 'failed',
 };
 
-/** Interaction tracks tried in order on click (codex convention). */
+/** Interaction tracks tried in order on click. */
 const INTERACT_TRACKS = ['wave', 'bounce', 'jumping', 'waving'];
 
 interface Props {
@@ -20,7 +20,7 @@ interface Props {
   /** Bumped on click: play the first interaction track once. */
   interactNonce: number;
   /** Drag direction while the ball is being moved (null when stationary):
-   *  plays running-right / running-left, like codex pets do when walking. */
+   *  plays running-right / running-left while walking. */
   moveDir?: 'left' | 'right' | null;
   /** Edge length of the square the sprite is scaled into (window px). */
   boxSize: number;
@@ -28,14 +28,14 @@ interface Props {
   onError?: () => void;
 }
 
-/** Spritesheet renderer for `.codex-pet` pets. Frames are row-major sprite
+/** Spritesheet renderer for pet packs. Frames are row-major sprite
  *  indices over a grid computed from the sheet's natural size ÷ frame size;
  *  a missing state track falls back through `fallback` to `idle`, and
  *  non-loop tracks return to the state track when finished. */
-/** Standard codex atlas row → state (v1: rows 0-8; v2 adds look-direction
+/** Standard pet atlas row → state (v1: rows 0-8; v2 adds look-direction
  *  rows 9-10, unused here). When a manifest omits `animations`, tracks are
  *  derived from this fixed layout. */
-const CODEX_ROWS: Record<string, number> = {
+const PET_ROWS: Record<string, number> = {
   idle: 0,
   'running-right': 1,
   'running-left': 2,
@@ -67,7 +67,7 @@ export function PetSprite({ manifest, sheetDataUrl, state, interactNonce, moveDi
     img.onload = () => {
       setSheetSize({ w: img.naturalWidth, h: img.naturalHeight });
       if (Object.keys(manifest.animations).length > 0) return;
-      // Derive tracks from the standard codex row layout, dropping fully
+      // Derive tracks from the standard pet row layout, dropping fully
       // transparent padding cells (rows are padded to 8 columns; playback
       // uses only the non-empty frames).
       const cols = Math.max(1, Math.floor(img.naturalWidth / fw));
@@ -89,7 +89,7 @@ export function PetSprite({ manifest, sheetDataUrl, state, interactNonce, moveDi
         return true;
       };
       const tracks: Record<string, PetTrack> = {};
-      for (const [name, row] of Object.entries(CODEX_ROWS)) {
+      for (const [name, row] of Object.entries(PET_ROWS)) {
         if (row >= rows) continue;
         const frames: number[] = [];
         for (let c = 0; c < cols; c++) {
@@ -105,7 +105,7 @@ export function PetSprite({ manifest, sheetDataUrl, state, interactNonce, moveDi
     img.src = sheetDataUrl;
   }, [sheetDataUrl, manifest, fw, fh, onError]);
 
-  // Manifests may omit `animations` entirely (the codex norm): tracks then
+  // Manifests may omit `animations` entirely (the pet norm): tracks then
   // come from the standard row layout derived above.
   const anims = useMemo<Record<string, PetTrack>>(() => {
     if (Object.keys(manifest.animations).length > 0) return manifest.animations;

@@ -1316,7 +1316,7 @@ async fn run_agent_turn_inner(
     }
     let device_settings = settings_service::load_device_settings(&state.db).await?;
 
-    // Resolve the session's project directory (Codex-style project context).
+    // Resolve the session's project directory (project context).
     let project_dir = match &session.project_id {
         Some(pid) => crate::core::project_service::get_path(&state.db, pid).await?,
         None => None,

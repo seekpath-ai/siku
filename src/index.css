@@ -8,7 +8,7 @@
 
    两套调色板，都由 theme.ts 的预设整组重写：
    - 主系（--background 等）：应用外壳/面板/设置等全局表面；
-   - --codex-*：对话与工作区表面（chat/pet 对话/MarkdownEditor），刻意更深；
+   - --chat-*：对话与工作区表面（chat/pet 对话/MarkdownEditor），刻意更深；
    - --warning/--danger：全局语义色（浅色预设有自己的取值，仍由预设重写）。 */
 :root {
   /* Native form controls (notably <select> popups on Linux/WebKitGTK) follow
@@ -18,7 +18,12 @@
   --background: 26 26 30;
   --surface: 36 36 43;
   --surface-hover: 46 46 54;
+  --composer: 26 26 30;
+  --sidebar: 26 26 30;
   --primary: 43 155 255;
+  --primary-foreground: 255 255 255;
+  --primary-hover: 41 142 233;
+  --focus: 43 155 255;
   --accent: 39 174 96;
   --text-primary: 245 245 245;
   --text-secondary: 156 163 175;
@@ -26,17 +31,19 @@
   --warning: 245 158 11;
   --danger: 239 68 68;
 
-  --codex-bg: 13 13 13;
-  --codex-surface: 20 20 20;
-  --codex-hover: 26 26 26;
-  --codex-border: 38 38 38;
-  --codex-border-light: 51 51 51;
-  --codex-primary: 245 245 245;
-  --codex-secondary: 163 163 163;
-  --codex-muted: 115 115 115;
-  --codex-accent: 25 195 125;
-  --codex-accent-hover: 21 167 106;
-  --codex-code: 10 10 10;
+  --chat-bg: 13 13 13;
+  --chat-surface: 20 20 20;
+  --chat-hover: 26 26 26;
+  --chat-border: 38 38 38;
+  --chat-border-light: 51 51 51;
+  --chat-primary: 245 245 245;
+  --chat-secondary: 163 163 163;
+  --chat-muted: 115 115 115;
+  --chat-accent: 25 195 125;
+  --chat-accent-hover: 21 167 106;
+  --chat-indicator: 25 195 125;
+  --avatar-saturation: 1;
+  --chat-code: 10 10 10;
 }
 
 body {
@@ -241,13 +248,13 @@ select option {
 .cm-live-code {
   font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
   font-size: 0.9em;
-  background: rgb(var(--codex-primary) / 0.08);
+  background: rgb(var(--chat-primary) / 0.08);
   border-radius: 3px;
   padding: 0 2px;
 }
 .cm-live-quote {
   color: rgb(var(--text-secondary));
-  border-left: 2px solid rgb(var(--codex-primary) / 0.15);
+  border-left: 2px solid rgb(var(--chat-primary) / 0.15);
   padding-left: 8px;
 }
 .cm-live-link.cm-live-link { color: rgb(var(--primary)); text-decoration: underline; cursor: pointer; }
@@ -265,7 +272,7 @@ select option {
   gap: 2px;
   padding: 0 3px;
   border-radius: 3px;
-  background: rgb(var(--codex-primary) / 0.08);
+  background: rgb(var(--chat-primary) / 0.08);
   font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
   font-size: 0.9em;
   user-select: none;
@@ -358,7 +365,7 @@ select option {
   display: inline-flex;
   align-items: center;
   padding: 1px;
-  border: 1px solid rgb(var(--codex-primary) / 0.14);
+  border: 1px solid rgb(var(--chat-primary) / 0.14);
   border-radius: 4px;
   background: rgb(var(--surface));
   color: rgb(var(--text-secondary));
@@ -373,7 +380,7 @@ select option {
 .cm-live-table td:hover .cm-live-table-cellcopy,
 .cm-live-table th:hover .cm-live-table-cellcopy { opacity: 1; }
 .cm-live-table-copy:hover,
-.cm-live-table-cellcopy:hover { color: rgb(var(--text-primary)); border-color: rgb(var(--codex-primary) / 0.3); }
+.cm-live-table-cellcopy:hover { color: rgb(var(--text-primary)); border-color: rgb(var(--chat-primary) / 0.3); }
 .cm-live-table-copy.copied,
 .cm-live-table-cellcopy.copied { color: #27AE60; opacity: 1; }
 .cm-live-table th,
@@ -391,7 +398,7 @@ select option {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  border: 1px solid rgb(var(--codex-primary) / 0.14);
+  border: 1px solid rgb(var(--chat-primary) / 0.14);
   border-radius: 4px;
   background: rgb(var(--surface));
   color: rgb(var(--text-secondary));
@@ -434,7 +441,7 @@ select option {
 .cm-live-table-addrow:hover,
 .cm-live-table-addcol:hover {
   color: rgb(var(--text-primary));
-  border-color: rgb(var(--codex-primary) / 0.3);
+  border-color: rgb(var(--chat-primary) / 0.3);
 }
 .cm-live-table-delrow:hover,
 .cm-live-table-delcol:hover {
@@ -552,7 +559,7 @@ select option {
   font-size: 0;
   line-height: 4px;
   padding-top: 10px;
-  border-top: 1px solid rgb(var(--codex-primary) / 0.2);
+  border-top: 1px solid rgb(var(--chat-primary) / 0.2);
   background-clip: padding-box;
 }
 .cm-live-image {
@@ -593,7 +600,7 @@ select option {
 }
 .cm-live-table th,
 .cm-live-table td {
-  border: 1px solid rgb(var(--codex-border-light));
+  border: 1px solid rgb(var(--chat-border-light));
   padding: 4px 12px;
   /* height acts as a MINIMUM on table cells: keeps newly added empty rows
      the same height as rows with a line of text (line-height 1.65). */
@@ -602,12 +609,12 @@ select option {
   vertical-align: top;
 }
 .cm-live-table th {
-  background: rgb(var(--codex-primary) / 0.05);
+  background: rgb(var(--chat-primary) / 0.05);
   font-weight: 600;
   color: rgb(var(--text-primary));
 }
 .cm-live-table tr:nth-child(even) td {
-  background: rgb(var(--codex-primary) / 0.02);
+  background: rgb(var(--chat-primary) / 0.02);
 }
 
 /* Reading-mode selection: match the CodeMirror editor's blue selection so
@@ -631,9 +638,9 @@ select option {
   --tw-prose-bold: rgb(var(--text-primary));
   --tw-prose-counters: rgb(var(--text-secondary));
   --tw-prose-bullets: rgb(var(--text-secondary));
-  --tw-prose-hr: rgb(var(--codex-border-light));
+  --tw-prose-hr: rgb(var(--chat-border-light));
   --tw-prose-quotes: rgb(var(--text-primary));
-  --tw-prose-quote-borders: rgb(var(--codex-primary) / 0.18);
+  --tw-prose-quote-borders: rgb(var(--chat-primary) / 0.18);
   --tw-prose-captions: rgb(var(--text-secondary));
   /* Inline code hue: pink reads well on dark; the light preset overrides
      --prose-code with a darker pink (src/lib/theme.ts). */
@@ -642,11 +649,11 @@ select option {
      tuned for a dark surface, matching the editor's live preview. */
   --tw-prose-pre-code: #E5E7EB;
   --tw-prose-pre-bg: #20202A;
-  --tw-prose-th-borders: color-mix(in srgb, rgb(var(--codex-border-light)) 75%, white);
-  --tw-prose-td-borders: rgb(var(--codex-border-light));
+  --tw-prose-th-borders: color-mix(in srgb, rgb(var(--chat-border-light)) 75%, white);
+  --tw-prose-td-borders: rgb(var(--chat-border-light));
 }
 .prose.prose-invert :where(pre):not(:where([class~="not-prose"] *)) {
-  border: 1px solid rgb(var(--codex-border-light));
+  border: 1px solid rgb(var(--chat-border-light));
   border-radius: 8px;
 }
 .prose.prose-invert :where(table):not(:where([class~="not-prose"] *)) {
@@ -660,18 +667,18 @@ select option {
 }
 .prose.prose-invert :where(th):not(:where([class~="not-prose"] *)),
 .prose.prose-invert :where(td):not(:where([class~="not-prose"] *)) {
-  border: 1px solid rgb(var(--codex-border-light));
+  border: 1px solid rgb(var(--chat-border-light));
   padding: 4px 12px;
   text-align: left;
   vertical-align: top;
 }
 .prose.prose-invert :where(th):not(:where([class~="not-prose"] *)) {
-  background: rgb(var(--codex-primary) / 0.05);
+  background: rgb(var(--chat-primary) / 0.05);
   font-weight: 600;
   color: rgb(var(--text-primary));
 }
 .prose.prose-invert :where(tr):not(:where([class~="not-prose"] *)):nth-child(even) :where(td) {
-  background: rgb(var(--codex-primary) / 0.02);
+  background: rgb(var(--chat-primary) / 0.02);
 }
 
 /* Explicit heading sizes as a fallback — typography's generated rules can be

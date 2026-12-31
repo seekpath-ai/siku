@@ -134,7 +134,7 @@ export function LayoutGenerateScopeDialog({ isOpen, onClose, paperId, totalPages
         {note && <div className="mt-2 text-[10px] text-amber-400">{note}</div>}
         <div className="mt-4 flex justify-end gap-2">
           <button onClick={onClose} className="rounded border border-surface-hover px-3 py-1.5 text-xs text-text-secondary hover:bg-surface-hover">取消</button>
-          <button onClick={() => void run()} disabled={busy} className="inline-flex items-center gap-1.5 rounded bg-primary px-3 py-1.5 text-xs text-white disabled:opacity-40">
+          <button onClick={() => void run()} disabled={busy} className="inline-flex items-center gap-1.5 rounded bg-primary px-3 py-1.5 text-xs text-primary-foreground disabled:opacity-40">
             {busy ? <Loader2 size={12} className="animate-spin" /> : <Sparkles size={12} />}
             {busy ? '检测中…' : '开始生成'}
           </button>

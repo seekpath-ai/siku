@@ -132,7 +132,7 @@ export function CreatePrDialog({ projectId, projectName, onClose }: CreatePrDial
                       value={tokenInput}
                       onChange={(e) => setTokenInput(e.target.value)}
                       placeholder="粘贴 PAT"
-                      className="flex-1 h-8 px-2.5 rounded-lg bg-background border border-surface-hover text-xs text-text-primary outline-none focus:border-primary/50"
+                      className="flex-1 h-8 px-2.5 rounded-lg bg-background border border-surface-hover text-xs text-text-primary outline-none focus:border-focus"
                     />
                     <button
                       onClick={saveToken}
@@ -161,7 +161,7 @@ export function CreatePrDialog({ projectId, projectName, onClose }: CreatePrDial
                     <input
                       value={title}
                       onChange={(e) => setTitle(e.target.value)}
-                      className="w-full h-8 px-2.5 rounded-lg bg-background border border-surface-hover text-xs text-text-primary outline-none focus:border-primary/50"
+                      className="w-full h-8 px-2.5 rounded-lg bg-background border border-surface-hover text-xs text-text-primary outline-none focus:border-focus"
                     />
                   </div>
                   <div>
@@ -170,7 +170,7 @@ export function CreatePrDialog({ projectId, projectName, onClose }: CreatePrDial
                       value={body}
                       onChange={(e) => setBody(e.target.value)}
                       rows={3}
-                      className="w-full px-2.5 py-2 rounded-lg bg-background border border-surface-hover text-xs text-text-primary outline-none focus:border-primary/50 resize-none"
+                      className="w-full px-2.5 py-2 rounded-lg bg-background border border-surface-hover text-xs text-text-primary outline-none focus:border-focus resize-none"
                     />
                   </div>
                   <div>
@@ -178,7 +178,7 @@ export function CreatePrDialog({ projectId, projectName, onClose }: CreatePrDial
                     <input
                       value={base}
                       onChange={(e) => setBase(e.target.value)}
-                      className="w-full h-8 px-2.5 rounded-lg bg-background border border-surface-hover text-xs text-text-primary outline-none focus:border-primary/50"
+                      className="w-full h-8 px-2.5 rounded-lg bg-background border border-surface-hover text-xs text-text-primary outline-none focus:border-focus"
                     />
                   </div>
                 </>

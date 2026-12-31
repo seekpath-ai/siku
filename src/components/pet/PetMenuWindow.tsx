@@ -14,7 +14,7 @@ import './pet-window.css';
  *  behave. */
 export function PetMenuWindow() {
   // Anchor at the right-click cursor when coordinates were passed in the URL
-  // (Codex-style); otherwise fall back to the ball. Then show focused
+  // when coordinates were supplied; otherwise fall back to the ball. Then show focused
   // (needed for blur/Esc semantics).
   useEffect(() => {
     (async () => {

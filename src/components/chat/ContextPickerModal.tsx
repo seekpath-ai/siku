@@ -291,7 +291,7 @@ export function ContextPickerModal({ initialSelected, onClose, onConfirm }: Prop
             <button
               onClick={handleConfirm}
               disabled={resolving}
-              className="px-3 py-1.5 rounded-lg text-[12px] bg-primary text-white hover:opacity-90 disabled:opacity-40 transition-opacity"
+              className="px-3 py-1.5 rounded-lg text-[12px] bg-primary text-primary-foreground hover:bg-primary-hover disabled:opacity-40 transition-opacity"
             >
               {resolving ? '读取中…' : '附加到消息'}
             </button>

@@ -15,12 +15,12 @@ export function AgentPhaseCard({ phase, streaming }: Props) {
   // 想让用户看到的话，只是不属于最终回复。
   if (phase.kind === 'narration') {
     return (
-      <div className="rounded-lg border border-codex-border/50 bg-codex-surface/20 px-3 py-2 mb-2">
+      <div className="rounded-lg border border-chat-border/50 bg-chat-surface/20 px-3 py-2 mb-2">
         <div className="flex items-center gap-2 mb-1">
-          <MessageSquareText size={12} className="text-codex-muted" />
-          <span className="text-[11px] text-codex-muted">第 {phase.step_index} 轮 · 过程叙述</span>
+          <MessageSquareText size={12} className="text-chat-muted" />
+          <span className="text-[11px] text-chat-muted">第 {phase.step_index} 轮 · 过程叙述</span>
         </div>
-        <p className="text-[12px] leading-relaxed text-codex-secondary whitespace-pre-wrap [overflow-wrap:anywhere]">
+        <p className="text-[12px] leading-relaxed text-chat-secondary whitespace-pre-wrap [overflow-wrap:anywhere]">
           {phase.content}
         </p>
       </div>
@@ -29,34 +29,34 @@ export function AgentPhaseCard({ phase, streaming }: Props) {
 
   if (phase.kind === 'reasoning') {
     return (
-      <div className="rounded-lg border border-codex-border/70 bg-codex-surface/30 overflow-hidden mb-2">
+      <div className="rounded-lg border border-chat-border/70 bg-chat-surface/30 overflow-hidden mb-2">
         <button
           onClick={() => setExpanded(!expanded)}
-          className="flex items-center gap-2 w-full px-3 py-2 text-left hover:bg-codex-hover/40 transition-colors"
+          className="flex items-center gap-2 w-full px-3 py-2 text-left hover:bg-chat-hover/40 transition-colors"
         >
-          <span className="flex items-center justify-center w-5 h-5 rounded-md bg-codex-surface border border-codex-border text-[11px] font-medium text-codex-secondary">
+          <span className="flex items-center justify-center w-5 h-5 rounded-md bg-chat-surface border border-chat-border text-[11px] font-medium text-chat-secondary">
             {phase.step_index}
           </span>
-          <Brain size={14} className="text-codex-accent" />
-          <span className="text-[12px] font-medium text-codex-secondary">思考过程</span>
+          <Brain size={14} className="text-chat-indicator" />
+          <span className="text-[12px] font-medium text-chat-secondary">思考过程</span>
           {streaming && (
             <span className="ml-auto flex items-center gap-1.5">
-              <span className="w-1.5 h-1.5 rounded-full bg-codex-accent animate-pulse" />
-              <span className="text-[11px] text-codex-muted">进行中</span>
+              <span className="w-1.5 h-1.5 rounded-full bg-chat-accent animate-pulse" />
+              <span className="text-[11px] text-chat-muted">进行中</span>
             </span>
           )}
           <span className="ml-auto flex items-center">
             {expanded ? (
-              <ChevronDown size={14} className="text-codex-muted" />
+              <ChevronDown size={14} className="text-chat-muted" />
             ) : (
-              <ChevronRight size={14} className="text-codex-muted" />
+              <ChevronRight size={14} className="text-chat-muted" />
             )}
           </span>
         </button>
 
         {expanded && (
-          <div className="px-3 py-2 border-t border-codex-border/50">
-            <pre className="text-[12px] leading-relaxed whitespace-pre-wrap text-codex-secondary font-mono bg-codex-surface/50 rounded-md p-2 border border-codex-border/50">
+          <div className="px-3 py-2 border-t border-chat-border/50">
+            <pre className="text-[12px] leading-relaxed whitespace-pre-wrap text-chat-secondary font-mono bg-chat-surface/50 rounded-md p-2 border border-chat-border/50">
               {phase.content}
             </pre>
           </div>
@@ -66,35 +66,35 @@ export function AgentPhaseCard({ phase, streaming }: Props) {
   }
 
   return (
-    <div className="rounded-lg border border-codex-border/70 bg-codex-surface/30 overflow-hidden mb-2">
+    <div className="rounded-lg border border-chat-border/70 bg-chat-surface/30 overflow-hidden mb-2">
       <button
         onClick={() => setExpanded(!expanded)}
-        className="flex items-center gap-2 w-full px-3 py-2 text-left hover:bg-codex-hover/40 transition-colors"
+        className="flex items-center gap-2 w-full px-3 py-2 text-left hover:bg-chat-hover/40 transition-colors"
       >
-        <span className="flex items-center justify-center w-5 h-5 rounded-md bg-codex-surface border border-codex-border text-[11px] font-medium text-codex-secondary">
+        <span className="flex items-center justify-center w-5 h-5 rounded-md bg-chat-surface border border-chat-border text-[11px] font-medium text-chat-secondary">
           {phase.step_index}
         </span>
-        <Wrench size={14} className="text-codex-accent" />
-        <span className="text-[12px] font-medium text-codex-secondary">
+        <Wrench size={14} className="text-chat-indicator" />
+        <span className="text-[12px] font-medium text-chat-secondary">
           调用工具: {phase.toolCall.name}
         </span>
         {streaming && phase.toolCall.status !== 'completed' && phase.toolCall.status !== 'error' && (
           <span className="ml-auto flex items-center gap-1.5">
-            <span className="w-1.5 h-1.5 rounded-full bg-codex-accent animate-pulse" />
-            <span className="text-[11px] text-codex-muted">进行中</span>
+            <span className="w-1.5 h-1.5 rounded-full bg-chat-accent animate-pulse" />
+            <span className="text-[11px] text-chat-muted">进行中</span>
           </span>
         )}
         <span className="ml-auto flex items-center">
           {expanded ? (
-            <ChevronDown size={14} className="text-codex-muted" />
+            <ChevronDown size={14} className="text-chat-muted" />
           ) : (
-            <ChevronRight size={14} className="text-codex-muted" />
+            <ChevronRight size={14} className="text-chat-muted" />
           )}
         </span>
       </button>
 
       {expanded && (
-        <div className="px-3 py-2 border-t border-codex-border/50">
+        <div className="px-3 py-2 border-t border-chat-border/50">
           <ToolCallCard toolCall={phase.toolCall} />
         </div>
       )}

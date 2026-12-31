@@ -75,7 +75,7 @@ function StreamingBubble() {
       <AgentAvatar name={agentName} color={agentColor} size={32} className="mt-0.5" />
       <div className="flex-1 min-w-0 pt-1">
         <div className="flex items-center gap-2 mb-1">
-          <span className="text-[13px] font-semibold text-codex-primary">{agentName}</span>
+          <span className="text-[13px] font-semibold text-chat-primary">{agentName}</span>
         </div>
 
         {streamingToPhases(streamingSteps, currentStreamingStep).length > 0 && (
@@ -88,19 +88,19 @@ function StreamingBubble() {
         {streamContent && (
           // Same plain full-width column as the finished assistant bubble in
           // MessageBubble — otherwise the reply visibly restyles on done.
-          <div className="mt-2 w-full text-[14px] leading-relaxed text-codex-primary">
+          <div className="mt-2 w-full text-[14px] leading-relaxed text-chat-primary">
             <StreamingContent content={streamContent} />
           </div>
         )}
 
         {!streamContent && streamingSteps.length === 0 && !currentStreamingStep && (
-          <div className="inline-flex items-center gap-2.5 rounded-xl px-3.5 py-2 bg-codex-surface border border-codex-border text-[13px] text-codex-secondary">
-            <Brain size={14} className="text-codex-accent animate-pulse" />
+          <div className="inline-flex items-center gap-2.5 rounded-xl px-3.5 py-2 bg-chat-surface border border-chat-border text-[13px] text-chat-secondary">
+            <Brain size={14} className="text-chat-indicator animate-pulse" />
             <span>正在思考…</span>
             <span className="flex gap-1 ml-1">
-              <span className="w-1.5 h-1.5 rounded-full bg-codex-accent animate-bounce" />
-              <span className="w-1.5 h-1.5 rounded-full bg-codex-accent animate-bounce" style={{ animationDelay: '0.15s' }} />
-              <span className="w-1.5 h-1.5 rounded-full bg-codex-accent animate-bounce" style={{ animationDelay: '0.3s' }} />
+              <span className="w-1.5 h-1.5 rounded-full bg-chat-accent animate-bounce" />
+              <span className="w-1.5 h-1.5 rounded-full bg-chat-accent animate-bounce" style={{ animationDelay: '0.15s' }} />
+              <span className="w-1.5 h-1.5 rounded-full bg-chat-accent animate-bounce" style={{ animationDelay: '0.3s' }} />
             </span>
           </div>
         )}
@@ -270,7 +270,7 @@ export function MessageList({
       <div className="max-w-[800px] mx-auto space-y-7">
         {hasMoreMessages && (
           <div className="flex justify-center">
-            <span className="text-[11px] text-codex-muted">
+            <span className="text-[11px] text-chat-muted">
               {loadingOlder ? '加载更早的消息…' : '向上滚动加载更早的消息'}
             </span>
           </div>

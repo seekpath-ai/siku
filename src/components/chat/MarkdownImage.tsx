@@ -67,7 +67,7 @@ export function MarkdownImage({ src, alt }: { src?: string; alt?: string }) {
   if (!src) return null;
   if (artifact && !resolved && !failed) {
     return (
-      <span className="inline-flex items-center gap-1 px-2 py-1 rounded-md border border-codex-border/50 text-[11px] text-codex-muted">
+      <span className="inline-flex items-center gap-1 px-2 py-1 rounded-md border border-chat-border/50 text-[11px] text-chat-muted">
         <Loader2 size={11} className="shrink-0 animate-spin" />
         产物同步中…
       </span>
@@ -75,7 +75,7 @@ export function MarkdownImage({ src, alt }: { src?: string; alt?: string }) {
   }
   if (failed) {
     return (
-      <span className="inline-flex items-center gap-1 px-2 py-1 rounded-md border border-codex-border/50 text-[11px] text-codex-muted">
+      <span className="inline-flex items-center gap-1 px-2 py-1 rounded-md border border-chat-border/50 text-[11px] text-chat-muted">
         <ImageOff size={11} className="shrink-0" />
         图片不可用：{src}
       </span>
@@ -89,7 +89,7 @@ export function MarkdownImage({ src, alt }: { src?: string; alt?: string }) {
           src={resolved}
           alt={alt ?? ''}
           onError={() => setFailed(true)}
-          className="max-w-[240px] max-h-[180px] object-cover rounded-lg border border-codex-border/50"
+          className="max-w-[240px] max-h-[180px] object-cover rounded-lg border border-chat-border/50"
         />
       </button>
       {open && <ImageLightbox src={resolved} alt={alt} onClose={() => setOpen(false)} />}

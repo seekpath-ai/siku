@@ -150,7 +150,7 @@ export function TurnContextDialog({ message, onClose }: Props) {
                     <div className="space-y-1.5 p-1.5">
                       {g.items.map((m, i) => (
                         <div key={i} className="rounded-lg bg-black/20 px-3 py-1.5 text-xs">
-                          <span className={m.role === 'user' ? 'text-primary' : 'text-emerald-400'}>
+                          <span className={m.role === 'user' ? 'text-primary' : 'text-chat-indicator'}>
                             {m.role === 'user' ? '用户' : '助手'}
                           </span>
                           {m.time && (

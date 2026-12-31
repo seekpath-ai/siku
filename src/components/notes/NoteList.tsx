@@ -1350,7 +1350,7 @@ export function NoteList({
             value={search}
             onChange={(e) => setSearch(e.target.value)}
             placeholder="搜索..."
-            className="w-full bg-background text-text-primary text-xs pl-7 pr-2 py-1.5 rounded border border-surface-hover focus:border-primary/30 focus:outline-none placeholder:text-text-secondary/40"
+            className="w-full bg-background text-text-primary text-xs pl-7 pr-2 py-1.5 rounded border border-surface-hover focus:border-focus focus:outline-none placeholder:text-text-secondary/40"
           />
         </div>
         <div className="flex flex-wrap gap-1 mt-1.5">

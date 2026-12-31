@@ -182,7 +182,7 @@ export function AiClassifyRulesDialog() {
                   value={name}
                   onChange={(e) => setName(e.target.value)}
                   placeholder={`${dimension} 自动归类`}
-                  className="w-full bg-background border border-surface-hover rounded px-2 py-1 text-[12px] text-text-primary outline-none focus:border-primary/50"
+                  className="w-full bg-background border border-surface-hover rounded px-2 py-1 text-[12px] text-text-primary outline-none focus:border-focus"
                 />
               </label>
               <label className="block">
@@ -190,7 +190,7 @@ export function AiClassifyRulesDialog() {
                 <input
                   value={dimension}
                   onChange={(e) => setDimension(e.target.value)}
-                  className="w-full bg-background border border-surface-hover rounded px-2 py-1 text-[12px] text-text-primary outline-none focus:border-primary/50"
+                  className="w-full bg-background border border-surface-hover rounded px-2 py-1 text-[12px] text-text-primary outline-none focus:border-focus"
                 />
               </label>
             </div>
@@ -254,7 +254,7 @@ export function AiClassifyRulesDialog() {
             <div className="flex items-center gap-2">
               <button
                 onClick={() => void create()}
-                className="px-3 py-1.5 rounded-lg bg-primary text-black text-[12px] font-medium hover:bg-primary/90"
+                className="px-3 py-1.5 rounded-lg bg-primary text-primary-foreground text-[12px] font-medium hover:bg-primary-hover"
               >
                 创建
               </button>

@@ -96,7 +96,7 @@ export function ZoteroImportDialog({ open, onClose }: ZoteroImportDialogProps) {
               onChange={(e) => setPath(e.target.value)}
               onBlur={() => path.trim() && scan(path.trim())}
               placeholder="Zotero 数据目录，如 /home/you/Zotero"
-              className="flex-1 h-8 px-2.5 rounded-lg bg-background border border-surface-hover text-xs text-text-primary outline-none focus:border-primary/50"
+              className="flex-1 h-8 px-2.5 rounded-lg bg-background border border-surface-hover text-xs text-text-primary outline-none focus:border-focus"
             />
             <button
               onClick={handleBrowse}

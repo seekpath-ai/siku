@@ -161,16 +161,16 @@ cargo clippy
 
 多设备同步不依赖官方中继。开发者和私有部署用户可以直接自建：
 
-- 部署说明、环境变量、Docker Compose、Caddy TLS、账户/邮箱数据库配置：
+- 部署说明、环境变量、当前生产使用的 systemd + nginx 拓扑、E2EE 运维和对象存储迁移：
   [siku-sync-relay README](src-tauri/crates/sync-relay/README.md)
 - 本地开发最小启动：
   ```bash
   cd src-tauri/crates/sync-relay
   cargo run
   ```
-- 生产推荐使用根目录 `docker/docker-compose.yml`，包含持久化卷和 Caddy TLS profile。
+- 仓库仍保留 Docker Compose 作为替代方案；当前生产以 systemd + nginx 为准。
 
-中继只负责 WebRTC 信令、账户和加密邮箱；具体协议版本、配额、TLS 和运维配置以中继 README 为准。
+中继负责 WebRTC 信令、账户、加密邮箱以及 E2EE 对象/manifest 存储；具体协议版本、配额、TLS 和运维配置以[中继文档](docs/relay/deployment.md)为准。
 
 ## 架构
 

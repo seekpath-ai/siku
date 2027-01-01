@@ -146,6 +146,13 @@ VIAddVersionKey "ProductVersion" "${VERSION}"
   !define MUI_HEADERIMAGE_BITMAP "${HEADERIMAGE}"
 !endif
 
+; Keep the brand artwork's aspect ratio at non-100% Windows display scaling.
+; FitControl (the MUI default) stretches the bitmap to the DPI-scaled control,
+; which visibly squashes the rounded-square mark. The sidebar bitmap carries
+; extra dark canvas on both sides so AspectFitHeight still fills the panel.
+!define MUI_WELCOMEFINISHPAGE_BITMAP_STRETCH AspectFitHeight
+!define MUI_HEADERIMAGE_BITMAP_STRETCH AspectFitHeight
+
 ; Uninstaller header image
 !if "${UNINSTALLERHEADERIMAGE}" != ""
   !define MUI_HEADERIMAGE_UNBITMAP "${UNINSTALLERHEADERIMAGE}"

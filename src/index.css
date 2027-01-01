@@ -263,6 +263,14 @@ select option {
 /* ==highlight== (Obsidian flavour) */
 .cm-live-highlight { background: rgba(250, 204, 21, 0.28); border-radius: 2px; padding: 0 1px; }
 
+/* Reading view equivalent of the editor's ==highlight== decoration. */
+.prose mark {
+  background-color: rgba(250, 204, 21, 0.28);
+  color: inherit;
+  border-radius: 2px;
+  padding: 0 1px;
+}
+
 /* !pw[...] password token: masked dots widget (editor live preview) and
    masked span inside rendered table cells. Click the dots to edit (widget)
    or reveal (cell); the buttons never take the editor caret. */

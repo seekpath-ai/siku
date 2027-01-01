@@ -13,6 +13,7 @@ import { resolveImageUrl } from '@/lib/imageCache';
 import { parseReaderUrl } from '@/lib/evidence';
 import { normalizeDisplayMathBlocks, normalizeMathDelimiters } from '@/lib/mathDelimiters';
 import { remarkDisplayMath } from '@/lib/remarkDisplayMath';
+import { remarkHighlight } from '@/lib/remarkHighlight';
 import { rehypeReferenceAnchors, toReferenceCitations } from '@/lib/noteCitations';
 import { rewritePasswordTokens } from '@/lib/passwordToken';
 import type { PluggableList } from 'unified';
@@ -440,8 +441,8 @@ export function WikiMarkdown({
   const remarkPlugins = useMemo(
     () =>
       strictLineBreaks
-        ? [remarkGfm, remarkMath, remarkDisplayMath, remarkStrictLineBreaks]
-        : [remarkGfm, remarkMath, remarkDisplayMath],
+        ? [remarkGfm, remarkMath, remarkDisplayMath, remarkStrictLineBreaks, remarkHighlight]
+        : [remarkGfm, remarkMath, remarkDisplayMath, remarkHighlight],
     [strictLineBreaks]
   );
 

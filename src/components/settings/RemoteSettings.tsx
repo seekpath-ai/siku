@@ -368,7 +368,7 @@ export function RemoteSettings() {
           }`}
         >
           <span
-            className={`block w-4 h-4 rounded-full bg-white shadow transition-transform ${
+            className={`block w-4 h-4 rounded-full ${allowOutbound ? 'bg-primary-foreground' : 'bg-white'} shadow transition-transform ${
               allowOutbound ? 'translate-x-4' : 'translate-x-0.5'
             } mt-0.5`}
           />

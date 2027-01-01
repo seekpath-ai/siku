@@ -352,7 +352,7 @@ export function TaskCenterDialog({ sessionId, onClose }: Props) {
                       }`}
                     >
                       <span
-                        className={`absolute top-0.5 w-4 h-4 rounded-full bg-white transition-all ${
+                        className={`absolute top-0.5 w-4 h-4 rounded-full transition-all ${job.enabled ? 'bg-primary-foreground' : 'bg-white'} ${
                           job.enabled ? 'left-[18px]' : 'left-0.5'
                         }`}
                       />

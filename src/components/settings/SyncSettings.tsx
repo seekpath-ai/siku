@@ -458,7 +458,7 @@ export function SyncSettings() {
           }`}
         >
           <span
-            className={`block w-4 h-4 rounded-full bg-white shadow transition-transform ${
+            className={`block w-4 h-4 rounded-full ${syncConfig.sync_optional_data ? 'bg-primary-foreground' : 'bg-white'} shadow transition-transform ${
               syncConfig.sync_optional_data ? 'translate-x-[18px]' : 'translate-x-0.5'
             }`}
           />

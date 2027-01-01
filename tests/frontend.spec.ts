@@ -186,7 +186,7 @@ test.describe('思库 E2E', () => {
   test('护眼绿 / 深蓝浅色变体的 CSS 变量正确', async ({ page }) => {
     const themes = [
       { preset: 'eye-care-light', bg: '242 248 243', primary: '21 128 61', fg: '255 255 255', sidebar: '230 241 233' },
-      { preset: 'ocean-light', bg: '243 248 255', primary: '37 99 235', fg: '255 255 255', sidebar: '231 241 252' },
+      { preset: 'ocean-light', bg: '243 248 255', primary: '3 105 161', fg: '255 255 255', sidebar: '231 241 252' },
     ];
     for (const theme of themes) {
       await page.addInitScript((preset) => {
@@ -207,6 +207,23 @@ test.describe('思库 E2E', () => {
       expect(actual['primary-foreground']).toBe(theme.fg);
       expect(actual.scheme).toBe('light');
     }
+  });
+
+  test('深蓝主题使用独立青蓝主色', async ({ page }) => {
+    await page.addInitScript(() => {
+      try { localStorage.setItem('siku-theme', JSON.stringify({ preset: 'ocean', mode: 'dark', overrides: null })); } catch { /* ignore */ }
+    });
+    await page.goto(BASE_URL, { waitUntil: 'networkidle' });
+    const actual = await page.evaluate(() => {
+      const style = getComputedStyle(document.documentElement);
+      const vars = ['background', 'primary', 'primary-hover', 'primary-foreground', 'focus'];
+      return Object.fromEntries(vars.map((name) => [name, style.getPropertyValue(`--${name}`).trim()]));
+    });
+    expect(actual.background).toBe('15 23 42');
+    expect(actual.primary).toBe('56 189 248');
+    expect(actual['primary-hover']).toBe('125 211 252');
+    expect(actual['primary-foreground']).toBe('11 18 32');
+    expect(actual.focus).toBe('56 189 248');
   });
 
   // ===== 外观模式 / 主色派生 =====
@@ -276,6 +293,31 @@ test.describe('思库 E2E', () => {
     await page.emulateMedia({ colorScheme: 'dark' });
     await page.waitForFunction(() => getComputedStyle(document.documentElement).getPropertyValue('--background').trim() === '16 17 19');
     expect(await background()).toBe('16 17 19');
+  });
+
+  test('玄墨主题启用开关滑块使用主色前景', async ({ page }) => {
+    await page.addInitScript(() => {
+      try { localStorage.setItem('siku-theme', JSON.stringify({ preset: 'ink-dark', mode: 'dark', overrides: null })); } catch { /* ignore */ }
+    });
+    await page.goto(BASE_URL + '/settings', { waitUntil: 'networkidle' });
+    await page.waitForTimeout(1200);
+    const switchThumb = page.locator('[role="switch"] span').first();
+    await expect(switchThumb).toBeVisible();
+    const color = await switchThumb.evaluate((el) => getComputedStyle(el).backgroundColor);
+    expect(color).toBe('rgb(16, 18, 22)');
+  });
+
+  test('宠物球与宠物预览使用主题渐变', async ({ page }) => {
+    await page.addInitScript(() => {
+      try { localStorage.setItem('siku-theme', JSON.stringify({ preset: 'ink-dark', mode: 'dark', overrides: null })); } catch { /* ignore */ }
+    });
+    await page.goto(BASE_URL + '/settings', { waitUntil: 'networkidle' });
+    await page.waitForTimeout(1000);
+    const ball = page.locator('[data-pet-ball-preview]');
+    await expect(ball).toBeVisible();
+    const backgroundImage = await ball.evaluate((el) => getComputedStyle(el).backgroundImage);
+    expect(backgroundImage).toContain('rgb(2, 133, 255)');
+    expect(backgroundImage).toContain('rgb(252, 252, 252)');
   });
 
   // ===== 截图 =====

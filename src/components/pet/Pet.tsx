@@ -186,7 +186,7 @@ export function Pet() {
         onMouseDown={handleHeaderMouseDown}
         className="flex items-center gap-2 px-3 py-2.5 border-b border-surface-hover shrink-0 cursor-grab active:cursor-grabbing"
       >
-        <div className="w-6 h-6 rounded-full bg-gradient-to-br from-[#24D3BC] to-[#4A63F5] flex items-center justify-center">
+        <div className="w-6 h-6 rounded-full bg-gradient-to-br from-chat-indicator to-primary flex items-center justify-center">
           <Bot size={13} className="text-background" />
         </div>
         <span className="text-[13px] font-semibold text-text-primary">

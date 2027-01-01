@@ -24,7 +24,7 @@ function Toggle({ checked, onChange }: { checked: boolean; onChange: (v: boolean
       }`}
     >
       <span
-        className={`absolute top-[2px] w-[14px] h-[14px] rounded-full bg-white transition-all ${
+        className={`absolute top-[2px] w-[14px] h-[14px] rounded-full transition-all ${checked ? 'bg-primary-foreground' : 'bg-white'} ${
           checked ? 'left-[16px]' : 'left-[2px]'
         }`}
       />

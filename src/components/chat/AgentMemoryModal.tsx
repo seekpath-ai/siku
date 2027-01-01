@@ -269,7 +269,7 @@ export function AgentMemoryModal({ sessionId, onClose, onStateChange }: Props) {
             }`}
           >
             <span
-              className={`absolute top-0.5 w-4 h-4 rounded-full bg-white transition-all ${
+              className={`absolute top-0.5 w-4 h-4 rounded-full transition-all ${active ? 'bg-primary-foreground' : 'bg-white'} ${
                 active ? 'left-[18px]' : 'left-0.5'
               }`}
             />

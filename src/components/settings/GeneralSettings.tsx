@@ -182,7 +182,8 @@ export function GeneralSettings() {
         >
           {/* Pet ball preview */}
           <div
-            className={`w-11 h-11 rounded-full bg-gradient-to-br from-[#24D3BC] to-[#4A63F5] flex items-center justify-center shadow-lg shrink-0 transition-opacity ${
+            data-pet-ball-preview
+            className={`w-11 h-11 rounded-full bg-gradient-to-br from-chat-indicator to-primary flex items-center justify-center shadow-lg shrink-0 transition-opacity ${
               showPet ? 'opacity-100' : 'opacity-40'
             }`}
           >
@@ -223,7 +224,7 @@ export function GeneralSettings() {
               }`}
             >
               <span
-                className={`block w-4 h-4 rounded-full bg-white shadow transition-transform ${
+                className={`block w-4 h-4 rounded-full ${showPet ? 'bg-primary-foreground' : 'bg-white'} shadow transition-transform ${
                   showPet ? 'translate-x-[18px]' : 'translate-x-0.5'
                 }`}
               />
@@ -267,7 +268,7 @@ export function GeneralSettings() {
               }`}
             >
               <span
-                className={`block w-4 h-4 rounded-full bg-white shadow transition-transform ${
+                className={`block w-4 h-4 rounded-full ${globalShot ? 'bg-primary-foreground' : 'bg-white'} shadow transition-transform ${
                   globalShot ? 'translate-x-[18px]' : 'translate-x-0.5'
                 }`}
               />

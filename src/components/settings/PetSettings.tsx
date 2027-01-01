@@ -199,7 +199,7 @@ export function PetSettings() {
             }`}
           >
             <span
-              className={`block w-4 h-4 rounded-full bg-white shadow transition-transform ${
+              className={`block w-4 h-4 rounded-full ${chatLinked ? 'bg-primary-foreground' : 'bg-white'} shadow transition-transform ${
                 chatLinked ? 'translate-x-[18px]' : 'translate-x-0.5'
               }`}
             />
@@ -227,7 +227,7 @@ export function PetSettings() {
                 }`}
               >
                 <span
-                  className={`block w-4 h-4 rounded-full bg-white shadow transition-transform ${
+                  className={`block w-4 h-4 rounded-full ${st.enabled ? 'bg-primary-foreground' : 'bg-white'} shadow transition-transform ${
                     st.enabled ? 'translate-x-[18px]' : 'translate-x-0.5'
                   }`}
                 />

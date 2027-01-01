@@ -137,7 +137,7 @@ export function GeneralSettings() {
               ))}
             </Select>
             {homepageSaved && !homepageSaving && (
-              <span className="flex items-center gap-1 text-xs text-accent shrink-0">
+              <span className="flex items-center gap-1 text-xs text-success shrink-0">
                 <Check size={12} /> 已保存
               </span>
             )}
@@ -204,7 +204,7 @@ export function GeneralSettings() {
             {petSaving ? (
               <Loader2 size={14} className="animate-spin text-text-secondary" />
             ) : petSaved ? (
-              <span className="flex items-center gap-1 text-[10px] text-accent">
+              <span className="flex items-center gap-1 text-[10px] text-success">
                 <Check size={12} /> 已保存
               </span>
             ) : null}

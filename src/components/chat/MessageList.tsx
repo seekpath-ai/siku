@@ -98,9 +98,9 @@ function StreamingBubble() {
             <Brain size={14} className="text-chat-indicator animate-pulse" />
             <span>正在思考…</span>
             <span className="flex gap-1 ml-1">
-              <span className="w-1.5 h-1.5 rounded-full bg-chat-accent animate-bounce" />
-              <span className="w-1.5 h-1.5 rounded-full bg-chat-accent animate-bounce" style={{ animationDelay: '0.15s' }} />
-              <span className="w-1.5 h-1.5 rounded-full bg-chat-accent animate-bounce" style={{ animationDelay: '0.3s' }} />
+              <span className="w-1.5 h-1.5 rounded-full bg-success animate-bounce" />
+              <span className="w-1.5 h-1.5 rounded-full bg-success animate-bounce" style={{ animationDelay: '0.15s' }} />
+              <span className="w-1.5 h-1.5 rounded-full bg-success animate-bounce" style={{ animationDelay: '0.3s' }} />
             </span>
           </div>
         )}

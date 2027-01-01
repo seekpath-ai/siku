@@ -41,7 +41,7 @@ export function AgentPhaseCard({ phase, streaming }: Props) {
           <span className="text-[12px] font-medium text-chat-secondary">思考过程</span>
           {streaming && (
             <span className="ml-auto flex items-center gap-1.5">
-              <span className="w-1.5 h-1.5 rounded-full bg-chat-accent animate-pulse" />
+              <span className="w-1.5 h-1.5 rounded-full bg-success animate-pulse" />
               <span className="text-[11px] text-chat-muted">进行中</span>
             </span>
           )}
@@ -80,7 +80,7 @@ export function AgentPhaseCard({ phase, streaming }: Props) {
         </span>
         {streaming && phase.toolCall.status !== 'completed' && phase.toolCall.status !== 'error' && (
           <span className="ml-auto flex items-center gap-1.5">
-            <span className="w-1.5 h-1.5 rounded-full bg-chat-accent animate-pulse" />
+            <span className="w-1.5 h-1.5 rounded-full bg-success animate-pulse" />
             <span className="text-[11px] text-chat-muted">进行中</span>
           </span>
         )}

@@ -1,6 +1,6 @@
-//! set_app_theme: switch the UI theme from chat ("换成护眼绿" / "强调色改成蓝色").
+//! set_app_theme: switch the UI theme from chat ("换成护眼绿" / "主色改成蓝色").
 //!
-//! Writes `theme_preset` / `theme_overrides` into AppSettings and emits
+//! Writes `theme_preset` / `appearance_mode` / `theme_overrides` into AppSettings and emits
 //! `app:settings_changed`; every webview re-applies the CSS variables live
 //! (see src/lib/theme.ts). UI-only and fully reversible ("恢复默认主题"),
 //! so it is auto-approved like a read-only tool.
@@ -21,15 +21,25 @@ const PRESET_CONTRAST: &[(&str, &str, &str)] = &[
     ("default-dark", "#0d0d0d", "#f5f5f5"),
     ("light", "#ffffff", "#18181b"),
     ("eye-care", "#161d18", "#e4ede6"),
+    ("eye-care-light", "#f2f8f3", "#17211a"),
     ("ocean", "#0b1220", "#f1f5f9"),
+    ("ocean-light", "#f3f8ff", "#0f172a"),
     ("ink-dark", "#101113", "#fcfcfc"),
     ("ink-light", "#feffff", "#1a1c1f"),
 ];
 
+/// Explicit preset variants imply their own appearance when no mode is given.
+fn preset_appearance(preset: &str) -> Option<&'static str> {
+    match preset {
+        "default-dark" | "eye-care" | "ocean" | "ink-dark" => Some("dark"),
+        "light" | "eye-care-light" | "ocean-light" | "ink-light" => Some("light"),
+        _ => None,
+    }
+}
+
 /// Semantic color keys accepted as overrides (see THEME_SEMANTIC_VARS).
 const OVERRIDE_KEYS: &[&str] = &[
-    "accent",
-    "accent_hover",
+    "success",
     "background",
     "surface",
     "hover",
@@ -38,6 +48,8 @@ const OVERRIDE_KEYS: &[&str] = &[
     "text_secondary",
     "muted",
     "primary_brand",
+    "primary_hover",
+    "primary_foreground",
     "warning",
     "danger",
     "code_bg",
@@ -90,7 +102,7 @@ impl Tool for SetAppThemeTool {
     }
 
     fn description(&self) -> &str {
-        "Change the app's UI theme. Applies immediately. Use `preset` for a whole theme (default-dark 深色 / light 浅色 / eye-care 护眼绿 / ocean 深蓝 / ink-dark 玄墨 / ink-light 素白), and/or individual color overrides like accent=\"#2b9bff\" (semantic keys: accent, accent_hover, background, surface, hover, border, text, text_secondary, muted, primary_brand, warning, danger, code_bg). `reset=true` restores the default dark theme and clears all overrides. Changes persist across restarts and sync to the user's other devices."
+        "Change the app's UI theme. Applies immediately. `preset` selects a palette variant (default-dark 深色 / light 浅色 / eye-care 护眼绿 / eye-care-light 护眼绿浅色 / ocean 深蓝 / ocean-light 深蓝浅色 / ink-dark 玄墨 / ink-light 素白). `appearance_mode` selects system / light / dark; when omitted, an explicit `preset` sets its own light/dark mode, otherwise the current mode is kept. `primary_brand` sets the primary color used by buttons, selected controls, switches and links; primary_hover and primary_foreground are derived automatically unless supplied. Semantic colors are success, warning and danger. Other overrides: background, surface, hover, border, text, text_secondary, muted, code_bg. `reset=true` restores the default dark theme and clears all overrides and mode. Changes persist across restarts and sync to the user's other devices."
     }
 
     fn parameters(&self) -> Vec<ToolParameter> {
@@ -102,9 +114,15 @@ impl Tool for SetAppThemeTool {
                 required: false,
             },
             ToolParameter {
+                name: "appearance_mode".into(),
+                param_type: "string".into(),
+                description: "Appearance mode: system / light / dark. Omit to let an explicit preset choose, otherwise keep the current mode.".into(),
+                required: false,
+            },
+            ToolParameter {
                 name: "reset".into(),
                 param_type: "boolean".into(),
-                description: "Restore the default dark theme and clear all overrides.".into(),
+                description: "Restore the default dark theme and clear all overrides and appearance mode.".into(),
                 required: false,
             },
         ];
@@ -120,10 +138,22 @@ impl Tool for SetAppThemeTool {
     }
 
     fn param_enums(&self) -> &'static [(&'static str, &'static [&'static str])] {
-        &[(
-            "preset",
-            &["default-dark", "light", "eye-care", "ocean", "ink-dark", "ink-light"],
-        )]
+        &[
+            (
+                "preset",
+                &[
+                    "default-dark",
+                    "light",
+                    "eye-care",
+                    "eye-care-light",
+                    "ocean",
+                    "ocean-light",
+                    "ink-dark",
+                    "ink-light",
+                ],
+            ),
+            ("appearance_mode", &["system", "light", "dark"]),
+        ]
     }
 
     /// UI-only, instantly reversible ("恢复默认主题") — no approval prompt.
@@ -137,14 +167,28 @@ impl Tool for SetAppThemeTool {
         if args.get("reset").and_then(|v| v.as_bool()) == Some(true) {
             settings.theme_preset = None;
             settings.theme_overrides = None;
+            settings.appearance_mode = None;
         } else {
+            if let Some(mode) = args.get("appearance_mode").and_then(|v| v.as_str()) {
+                if !["system", "light", "dark"].contains(&mode) {
+                    return Err(format!(
+                        "unknown appearance_mode \"{mode}\"; available: system, light, dark"
+                    ));
+                }
+                settings.appearance_mode = Some(mode.to_string());
+            }
             if let Some(preset) = args.get("preset").and_then(|v| v.as_str()) {
                 if !PRESET_CONTRAST.iter().any(|(id, _, _)| *id == preset) {
                     return Err(format!(
-                        "unknown preset \"{preset}\"; available: default-dark, light, eye-care, ocean, ink-dark, ink-light"
+                        "unknown preset \"{preset}\"; available: default-dark, light, eye-care, eye-care-light, ocean, ocean-light, ink-dark, ink-light"
                     ));
                 }
                 settings.theme_preset = Some(preset.to_string());
+                if args.get("appearance_mode").is_none() {
+                    if let Some(appearance) = preset_appearance(preset) {
+                        settings.appearance_mode = Some(appearance.to_string());
+                    }
+                }
             }
 
             let mut touched: Vec<(String, String)> = Vec::new();
@@ -189,6 +233,9 @@ impl Tool for SetAppThemeTool {
         }
 
         let mut summary = vec![format!("preset: {preset_id}")];
+        if let Some(mode) = settings.appearance_mode.as_deref() {
+            summary.push(format!("mode: {mode}"));
+        }
         if !overrides.is_empty() {
             let mut parts: Vec<String> = overrides
                 .iter()

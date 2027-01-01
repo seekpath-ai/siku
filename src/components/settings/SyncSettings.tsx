@@ -328,16 +328,16 @@ export function SyncSettings() {
     }
     if (isCloudConnected && (syncStatus.mailbox_syncing || !syncStatus.initial_sync_ready)) {
       return {
-        icon: <Loader2 size={14} className="animate-spin text-accent" />,
+        icon: <Loader2 size={14} className="animate-spin text-success" />,
         text: syncStatus.initial_sync_ready ? '正在同步…' : '已连接，正在同步…',
-        cls: 'text-accent',
+        cls: 'text-success',
       };
     }
     if (isCloudConnected && outboxCount > 0) {
       return {
-        icon: <Loader2 size={14} className="animate-spin text-accent" />,
+        icon: <Loader2 size={14} className="animate-spin text-success" />,
         text: `已连接，有 ${outboxCount} 个待投递批次`,
-        cls: 'text-accent',
+        cls: 'text-success',
       };
     }
     if (isCloudConnected && syncStatus.last_sync_at) {
@@ -346,16 +346,16 @@ export function SyncSettings() {
       if (syncStatus.pulled) counters.push(`拉 ${syncStatus.pulled}`);
       const tail = counters.length ? ` · ${counters.join(' · ')}` : '';
       return {
-        icon: <CheckCircle2 size={14} className="text-accent" />,
+        icon: <CheckCircle2 size={14} className="text-success" />,
         text: `已同步 ${fmtSyncClock(syncStatus.last_sync_at)}${tail}`,
-        cls: 'text-accent',
+        cls: 'text-success',
       };
     }
     if (isCloudConnected) {
       return {
-        icon: <Loader2 size={14} className="animate-spin text-accent" />,
+        icon: <Loader2 size={14} className="animate-spin text-success" />,
         text: '已连接，同步中…',
-        cls: 'text-accent',
+        cls: 'text-success',
       };
     }
     return {
@@ -381,16 +381,16 @@ export function SyncSettings() {
       if (syncStatus.pulled) counters.push(`拉 ${syncStatus.pulled}`);
       const tail = counters.length ? ` · ${counters.join(' · ')}` : '';
       return {
-        icon: <CheckCircle2 size={14} className="text-accent" />,
+        icon: <CheckCircle2 size={14} className="text-success" />,
         text: `已同步 ${fmtSyncTime(syncStatus.last_sync_at)}${tail}`,
-        cls: 'text-accent',
+        cls: 'text-success',
       };
     }
     if (isLanConnected) {
       return {
-        icon: <CheckCircle2 size={14} className="text-accent" />,
+        icon: <CheckCircle2 size={14} className="text-success" />,
         text: '已连接，正在同步…',
-        cls: 'text-accent',
+        cls: 'text-success',
       };
     }
     if (lanRole === 'host' && lanHosting) {
@@ -502,7 +502,7 @@ export function SyncSettings() {
                 onDismiss={() => setActionError(null)}
               />
             )}
-            {cloudResult && <div className="text-xs text-accent">{cloudResult}</div>}
+            {cloudResult && <div className="text-xs text-success">{cloudResult}</div>}
 
             {/* 邮箱待投递（对端不在线 / 服务不可达时的离线通道） */}
             {outboxCount > 0 && (
@@ -705,7 +705,7 @@ export function SyncSettings() {
               导入数据（本设备）
             </button>
           </div>
-          {offlineResult && <div className="text-xs text-accent">{offlineResult}</div>}
+          {offlineResult && <div className="text-xs text-success">{offlineResult}</div>}
         </div>
       )}
 

@@ -36,8 +36,8 @@ function ApprovalCountdown() {
 
 const statusConfig: Record<string, { icon: React.ReactNode; label: string; color: string }> = {
   pending: { icon: <Clock size={14} />, label: '等待确认', color: 'text-warning' },
-  running: { icon: <Loader2 size={14} className="animate-spin" />, label: '执行中', color: 'text-chat-accent' },
-  completed: { icon: <CheckCircle2 size={14} />, label: '已完成', color: 'text-chat-accent' },
+  running: { icon: <Loader2 size={14} className="animate-spin" />, label: '执行中', color: 'text-success' },
+  completed: { icon: <CheckCircle2 size={14} />, label: '已完成', color: 'text-success' },
   error: { icon: <XCircle size={14} />, label: '错误', color: 'text-danger' },
   timeout: { icon: <Clock size={14} />, label: '超时', color: 'text-warning' },
 };

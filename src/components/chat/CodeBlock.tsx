@@ -99,7 +99,7 @@ export function CodeBlock({ code, language = 'text', inline }: CodeBlockProps) {
           }`}
         >
           {copied
-            ? <Check size={9} className="text-accent" />
+            ? <Check size={9} className="text-success" />
             : <Copy size={9} className="text-text-secondary" />}
         </span>
       </code>
@@ -132,7 +132,7 @@ export function CodeBlock({ code, language = 'text', inline }: CodeBlockProps) {
           onClick={handleCopy}
           className="flex h-[18px] shrink-0 items-center gap-1 rounded border border-white/15 px-1.5 text-[10px] leading-none text-[#9AA0AB] hover:text-gray-200 hover:border-white/30 transition-colors"
         >
-          {copied ? <Check size={11} className="text-accent" /> : <Copy size={11} />}
+          {copied ? <Check size={11} className="text-success" /> : <Copy size={11} />}
           <span>{copied ? '已复制' : '复制'}</span>
         </button>
       </div>

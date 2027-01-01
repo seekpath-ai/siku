@@ -88,7 +88,7 @@ function FilesPage() {
 
   const getIcon = (entry: FileEntry) => {
     if (entry.is_dir) return <Folder size={16} className="text-primary" />;
-    if (entry.mime_type?.startsWith('image/')) return <Image size={16} className="text-accent" />;
+    if (entry.mime_type?.startsWith('image/')) return <Image size={16} className="text-success" />;
     if (entry.mime_type?.startsWith('text/')) return <FileText size={16} className="text-text-secondary" />;
     return <File size={16} className="text-text-secondary" />;
   };

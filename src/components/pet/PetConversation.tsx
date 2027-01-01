@@ -150,7 +150,7 @@ function EvidenceListCard({ evidence, onCitation }: {
         onClick={() => setExpanded(!expanded)}
         className="flex items-center gap-1.5 w-full px-2.5 py-1.5 text-left hover:bg-chat-hover/40 transition-colors"
       >
-        <Quote size={12} className="text-chat-accent" />
+        <Quote size={12} className="text-success" />
         <span className="text-[11px] font-medium text-chat-secondary">
           证据引用 · {entries.length} 条
         </span>

@@ -203,7 +203,7 @@ export function LlmProviderSettings() {
               <button
                 onClick={() => handleValidate(p)}
                 disabled={validatingId === p.id}
-                className="p-1.5 rounded text-text-secondary hover:text-accent hover:bg-surface-hover"
+                className="p-1.5 rounded text-text-secondary hover:text-success hover:bg-surface-hover"
                 title="测试连接"
               >
                 {validatingId === p.id ? <Loader2 size={14} className="animate-spin" /> : <CheckCircle size={14} />}

@@ -1184,9 +1184,11 @@ export interface AppSettings {
   search_engines?: SearchEngineConfig[];
   sidebar_order?: string[] | null;
   homepage?: string | null;
-  /** UI theme preset id; absent = default dark. */
+  /** UI theme preset variant id; absent = default dark. */
   theme_preset?: string | null;
-  /** Semantic color overrides on top of the preset, e.g. { accent: "#2b9bff" }. */
+  /** system / light / dark; absent = legacy preset appearance. */
+  appearance_mode?: 'system' | 'light' | 'dark' | null;
+  /** Color overrides on top of the preset, e.g. { primary_brand: "#2b9bff" }. */
   theme_overrides?: Record<string, string> | null;
 
   // Browser automation (L1)

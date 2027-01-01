@@ -38,7 +38,7 @@ export function SaveButton({ saving, saved, onClick, label = '保存', disabled 
         {label}
       </button>
       {showSaved && (
-        <span className="flex items-center gap-1 text-xs text-accent">
+        <span className="flex items-center gap-1 text-xs text-success">
           <Check size={12} /> 已保存
         </span>
       )}

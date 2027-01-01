@@ -37,7 +37,7 @@ export function StreamingStepCard({ step }: Props) {
         <span className="ml-auto flex items-center gap-1.5">
           {!isCompleted && (
             <>
-              <span className="w-1.5 h-1.5 rounded-full bg-chat-accent animate-pulse" />
+              <span className="w-1.5 h-1.5 rounded-full bg-success animate-pulse" />
               <span className="text-[11px] text-chat-muted">进行中</span>
             </>
           )}

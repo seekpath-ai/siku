@@ -29,7 +29,7 @@ export function StreamingContent({ content }: Props) {
           {normalized}
         </ReactMarkdown>
         {split.artifacts.length === 0 && (
-          <span className="inline-block w-1.5 h-4 bg-chat-accent animate-pulse ml-0.5 align-middle rounded-sm" />
+          <span className="inline-block w-1.5 h-4 bg-success animate-pulse ml-0.5 align-middle rounded-sm" />
         )}
       </div>
       <ArtifactSection artifacts={split.artifacts} />

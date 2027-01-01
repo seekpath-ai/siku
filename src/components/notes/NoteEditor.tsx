@@ -1069,7 +1069,7 @@ th{background:#f9fafb}.prose{max-width:none}${katexCss}
   // actual failed write is surfaced. The dot and text are static otherwise.
   const saveIndicator = saveFailed
     ? { dot: 'bg-red-400', text: '保存失败', title: '保存失败，草稿已保存在本机；恢复连接后会自动重试' }
-    : { dot: 'bg-accent/60', text: '自动保存', title: '更改会自动保存到本地' };
+    : { dot: 'bg-success/60', text: '自动保存', title: '更改会自动保存到本地' };
 
   const editorEl = (
     <div
@@ -1442,7 +1442,7 @@ th{background:#f9fafb}.prose{max-width:none}${katexCss}
           <h1
             ref={titleHeadingRef}
             className={`text-center text-2xl font-bold text-text-primary truncate transition-colors ${
-              lockedView ? '' : 'cursor-text hover:text-accent'
+              lockedView ? '' : 'cursor-text hover:text-success'
             }`}
             title={lockedView ? undefined : '单击重命名'}
             onClick={() => {

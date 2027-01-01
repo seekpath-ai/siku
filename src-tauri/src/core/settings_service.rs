@@ -108,12 +108,31 @@ pub async fn get_all_settings(db: &SqlitePool) -> Result<Vec<Setting>, String> {
     Ok(settings)
 }
 
+/// Migrate the old `accent` override to the new primary color fields.
+/// The old picker was described as the main color, so its value becomes
+/// primary_brand (and its old hover companion becomes primary_hover).
+fn migrate_theme_settings(settings: &mut AppSettings) {
+    let Some(overrides) = settings.theme_overrides.as_mut() else {
+        return;
+    };
+    let legacy_accent = overrides.remove("accent");
+    let legacy_hover = overrides.remove("accent_hover");
+    if let Some(accent) = legacy_accent {
+        overrides.entry("primary_brand".into()).or_insert(accent);
+        if let Some(hover) = legacy_hover {
+            overrides.entry("primary_hover".into()).or_insert(hover);
+        }
+    }
+}
+
 /// Load app settings from the database, falling back to defaults.
 pub async fn load_app_settings(db: &SqlitePool) -> Result<AppSettings, String> {
-    match get_setting(db, APP_SETTINGS_KEY).await? {
-        Some(value) => serde_json::from_str(&value).map_err(|e| format!("invalid app settings: {e}")),
-        None => Ok(AppSettings::default()),
-    }
+    let mut settings = match get_setting(db, APP_SETTINGS_KEY).await? {
+        Some(value) => serde_json::from_str(&value).map_err(|e| format!("invalid app settings: {e}"))?,
+        None => AppSettings::default(),
+    };
+    migrate_theme_settings(&mut settings);
+    Ok(settings)
 }
 
 /// Save app settings to the database and refresh the in-memory cache.
@@ -503,6 +522,38 @@ mod tests {
         .await
         .unwrap();
         db
+    }
+
+    #[test]
+    fn migrates_legacy_accent_override_to_primary() {
+        let mut overrides = std::collections::HashMap::new();
+        overrides.insert("accent".to_string(), "#c21984".to_string());
+        overrides.insert("accent_hover".to_string(), "#a0006a".to_string());
+        let mut settings = AppSettings {
+            theme_overrides: Some(overrides),
+            ..Default::default()
+        };
+        migrate_theme_settings(&mut settings);
+        let migrated = settings.theme_overrides.unwrap();
+        assert_eq!(migrated.get("primary_brand").map(String::as_str), Some("#c21984"));
+        assert_eq!(migrated.get("primary_hover").map(String::as_str), Some("#a0006a"));
+        assert!(!migrated.contains_key("accent"));
+        assert!(!migrated.contains_key("accent_hover"));
+    }
+
+    #[test]
+    fn legacy_accent_does_not_replace_explicit_primary() {
+        let mut overrides = std::collections::HashMap::new();
+        overrides.insert("accent".to_string(), "#c21984".to_string());
+        overrides.insert("primary_brand".to_string(), "#2563eb".to_string());
+        let mut settings = AppSettings {
+            theme_overrides: Some(overrides),
+            ..Default::default()
+        };
+        migrate_theme_settings(&mut settings);
+        let migrated = settings.theme_overrides.unwrap();
+        assert_eq!(migrated.get("primary_brand").map(String::as_str), Some("#2563eb"));
+        assert!(!migrated.contains_key("accent"));
     }
 
     #[tokio::test]

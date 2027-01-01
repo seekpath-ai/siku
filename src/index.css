@@ -24,7 +24,7 @@
   --primary-foreground: 255 255 255;
   --primary-hover: 41 142 233;
   --focus: 43 155 255;
-  --accent: 39 174 96;
+  --success: 39 174 96;
   --text-primary: 245 245 245;
   --text-secondary: 156 163 175;
 
@@ -39,8 +39,6 @@
   --chat-primary: 245 245 245;
   --chat-secondary: 163 163 163;
   --chat-muted: 115 115 115;
-  --chat-accent: 25 195 125;
-  --chat-accent-hover: 21 167 106;
   --chat-indicator: 25 195 125;
   --avatar-saturation: 1;
   --chat-code: 10 10 10;

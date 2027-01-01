@@ -685,13 +685,14 @@ PDF 结果提示可接 `paper_import`。
 
 ### `set_app_theme`
 
-切换应用 UI 主题，立即生效且可完全撤销，因此免审批。写入 `AppSettings.theme_preset` / `theme_overrides` 并广播 `app:settings_changed`，前端各窗口热应用（见 `src/lib/theme.ts`）。正文/背景对比度低于 3:1 的组合会被拒绝。
+切换应用 UI 主题，立即生效且可完全撤销，因此免审批。写入 `AppSettings.theme_preset` / `appearance_mode` / `theme_overrides` 并广播 `app:settings_changed`，前端各窗口热应用（见 `src/lib/theme.ts`）。正文/背景对比度低于 3:1 的组合会被拒绝。
 
 | 参数 | 类型 | 必填 | 说明 |
 |------|------|------|------|
-| `preset` | string | ❌ | 预设：`default-dark`（深色）/ `light`（浅色）/ `eye-care`（护眼绿）/ `ocean`（深蓝）/ `ink-dark`（玄墨）/ `ink-light`（素白） |
-| `reset` | boolean | ❌ | `true` 恢复默认深色并清空全部覆盖 |
-| `accent` 等 | string | ❌ | 单色调覆盖（hex）：`accent`、`accent_hover`、`background`、`surface`、`hover`、`border`、`text`、`text_secondary`、`muted`、`primary_brand`、`warning`、`danger`、`code_bg` |
+| `preset` | string | ❌ | 预设变体：`default-dark`（深色）/ `light`（浅色）/ `eye-care`（护眼绿）/ `eye-care-light`（护眼绿浅色）/ `ocean`（深蓝）/ `ocean-light`（深蓝浅色）/ `ink-dark`（玄墨）/ `ink-light`（素白） |
+| `appearance_mode` | string | ❌ | 外观模式：`system` / `light` / `dark`；省略时若指定了 `preset` 则跟随该变体的明暗，否则保留当前模式 |
+| `reset` | boolean | ❌ | `true` 恢复默认深色并清空全部覆盖及外观模式 |
+| `primary_brand` 等 | string | ❌ | 单色调覆盖（hex）：`primary_brand`（主色，自动派生 hover/前景）、`primary_hover`、`primary_foreground`、`success`、`warning`、`danger`、`background`、`surface`、`hover`、`border`、`text`、`text_secondary`、`muted`、`code_bg` |
 
 ---
 

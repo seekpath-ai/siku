@@ -21,11 +21,11 @@ export function TerminalOutput({ output, status = 'completed', command, collapse
     <div className="mt-[-1px] bg-chat-code border-t border-chat-border">
       <div className="flex items-center gap-2 px-3 py-1.5 text-[11px] text-chat-muted">
         {isRunning ? (
-          <Loader2 size={12} className="animate-spin text-chat-accent" />
+          <Loader2 size={12} className="animate-spin text-success" />
         ) : (
           <span
             className={`w-1.5 h-1.5 rounded-full ${
-              status === 'error' || status === 'timeout' ? 'bg-danger' : 'bg-chat-accent'
+              status === 'error' || status === 'timeout' ? 'bg-danger' : 'bg-success'
             }`}
           />
         )}
@@ -45,7 +45,7 @@ export function TerminalOutput({ output, status = 'completed', command, collapse
               {line.startsWith('$') ? (
                 <span className="text-chat-muted">{line}</span>
               ) : line.startsWith('✓') || line.startsWith('✔') ? (
-                <span className="text-chat-accent">{line}</span>
+                <span className="text-success">{line}</span>
               ) : line.startsWith('✗') || line.startsWith('✖') ? (
                 <span className="text-danger">{line}</span>
               ) : (

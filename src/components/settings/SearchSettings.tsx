@@ -88,7 +88,7 @@ export function SearchSettings() {
         {saving ? (
           <Loader2 size={13} className="animate-spin text-text-secondary" />
         ) : saved ? (
-          <span className="flex items-center gap-1 text-[10px] text-accent">
+          <span className="flex items-center gap-1 text-[10px] text-success">
             <Check size={11} /> 已保存
           </span>
         ) : null}

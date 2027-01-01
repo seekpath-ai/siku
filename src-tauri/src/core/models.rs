@@ -552,7 +552,11 @@ pub struct AppSettings {
     /// UI theme preset id (e.g. "default-dark", "light"); None/absent = default dark.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub theme_preset: Option<String>,
-    /// Semantic color overrides on top of the preset, e.g. {"accent": "#2b9bff"}.
+    /// Appearance mode: "system", "light", or "dark". Absent keeps the
+    /// legacy behavior (the selected preset's own appearance).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub appearance_mode: Option<String>,
+    /// Color overrides on top of the preset, e.g. {"primary_brand": "#2b9bff"}.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub theme_overrides: Option<std::collections::HashMap<String, String>>,
 
@@ -956,6 +960,7 @@ impl Default for AppSettings {
             sidebar_order: None,
             homepage: None,
             theme_preset: None,
+            appearance_mode: None,
             theme_overrides: None,
             log_max_size_mb: default_log_max_size_mb(),
             log_max_files: default_log_max_files(),

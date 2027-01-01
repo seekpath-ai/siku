@@ -787,7 +787,7 @@ function SnippetCard({
               className="absolute top-1 right-1 p-0.5 rounded hover:bg-surface-hover text-text-secondary/30 hover:text-text-secondary transition-colors"
               title="复制译文"
             >
-              {transCopied ? <Check size={11} className="text-accent" /> : <Copy size={11} />}
+              {transCopied ? <Check size={11} className="text-success" /> : <Copy size={11} />}
             </button>
           )}
         </div>
@@ -804,7 +804,7 @@ function SnippetCard({
             className="shrink-0 p-0.5 rounded hover:bg-surface-hover text-text-secondary/30 hover:text-text-secondary transition-colors"
             title="复制原文"
           >
-            {copied ? <Check size={11} className="text-accent" /> : <Copy size={11} />}
+            {copied ? <Check size={11} className="text-success" /> : <Copy size={11} />}
           </button>
           <button
             onClick={handleTranslate}

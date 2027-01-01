@@ -102,7 +102,7 @@ function PasswordField({ secret }: { secret?: string }) {
         title="复制"
         className="text-text-secondary hover:text-text-primary print:hidden"
       >
-        {copied ? <Check size={12} className="text-accent" /> : <Copy size={12} />}
+        {copied ? <Check size={12} className="text-success" /> : <Copy size={12} />}
       </button>
     </span>
   );
@@ -172,7 +172,7 @@ function CopyableCell({ tag, node: _node, children, className, ...rest }: CellPr
         }`}
       >
         {copied
-          ? <Check size={10} className="text-accent" />
+          ? <Check size={10} className="text-success" />
           : <Copy size={10} className="text-text-secondary" />}
       </button>
     </Tag>

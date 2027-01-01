@@ -14,7 +14,7 @@ interface Props {
 const statusIcons: Record<string, React.ReactNode> = {
   discovered: <Eye size={12} className="text-yellow-400" />,
   downloaded: <Download size={12} className="text-blue-400" />,
-  imported: <FileCheck size={12} className="text-accent" />,
+  imported: <FileCheck size={12} className="text-success" />,
   read: <CheckCheck size={12} className="text-text-secondary" />,
 };
 
@@ -32,7 +32,7 @@ function scoreChip(src: ResearchSource) {
   if (src.relevance_score == null) return null;
   const s = src.relevance_score;
   const color =
-    s >= 8 ? 'bg-accent/15 text-accent' : s >= LOW_RELEVANCE ? 'bg-primary/10 text-primary' : 'bg-surface-hover text-text-secondary';
+    s >= 8 ? 'bg-success/15 text-success' : s >= LOW_RELEVANCE ? 'bg-primary/10 text-primary' : 'bg-surface-hover text-text-secondary';
   return (
     <span
       className={`flex items-center gap-0.5 text-[11px] px-1.5 py-0.5 rounded ${color}`}

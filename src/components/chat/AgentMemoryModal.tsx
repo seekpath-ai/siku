@@ -238,7 +238,7 @@ export function AgentMemoryModal({ sessionId, onClose, onStateChange }: Props) {
             {saved === 'saving' ? (
               <span className="inline-flex items-center gap-1"><Loader2 size={11} className="animate-spin" />保存中</span>
             ) : saved === 'saved' ? (
-              <span className="inline-flex items-center gap-1 text-accent"><Check size={11} />已保存</span>
+              <span className="inline-flex items-center gap-1 text-success"><Check size={11} />已保存</span>
             ) : null}
           </span>
           <div className="flex-1" />

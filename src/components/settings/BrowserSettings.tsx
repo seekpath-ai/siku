@@ -178,7 +178,7 @@ export function BrowserSettings() {
           <div>
             状态：
             {info?.effective_profile_exists ? (
-              <span className="text-accent">已就绪</span>
+              <span className="text-success">已就绪</span>
             ) : (
               <span>尚未创建（首次打开浏览器时自动创建）</span>
             )}
@@ -231,7 +231,7 @@ export function BrowserSettings() {
                   检测
                 </button>
                 {saving && <Loader2 size={12} className="animate-spin text-text-secondary" />}
-                {saved && <Check size={12} className="text-accent" />}
+                {saved && <Check size={12} className="text-success" />}
               </div>
             </div>
 

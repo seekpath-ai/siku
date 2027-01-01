@@ -16,7 +16,7 @@ interface Props {
 }
 
 const statusBadge: Record<string, { label: string; color: string }> = {
-  active: { label: '活跃', color: 'bg-accent/10 text-accent' },
+  active: { label: '活跃', color: 'bg-success/10 text-success' },
   paused: { label: '暂停', color: 'bg-yellow-500/10 text-yellow-400' },
   completed: { label: '完成', color: 'bg-blue-500/10 text-blue-400' },
   archived: { label: '归档', color: 'bg-text-secondary/10 text-text-secondary' },

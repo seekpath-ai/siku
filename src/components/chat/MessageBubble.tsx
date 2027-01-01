@@ -303,7 +303,7 @@ function MessageBubbleInner({ message, agentSteps = [], prevUserMessage, highlig
             className="opacity-0 group-hover/bubble:opacity-100 transition-opacity p-0.5 rounded hover:bg-chat-hover text-chat-muted hover:text-chat-primary"
             title="复制"
           >
-            {copied ? <Check size={11} className="text-chat-accent" /> : <Copy size={11} />}
+            {copied ? <Check size={11} className="text-success" /> : <Copy size={11} />}
           </button>
         </div>
       )}
@@ -327,7 +327,7 @@ function MessageBubbleInner({ message, agentSteps = [], prevUserMessage, highlig
             className="opacity-0 group-hover/bubble:opacity-100 transition-opacity p-0.5 rounded hover:bg-chat-hover text-chat-muted hover:text-chat-primary"
             title="复制"
           >
-            {copied ? <Check size={11} className="text-chat-accent" /> : <Copy size={11} />}
+            {copied ? <Check size={11} className="text-success" /> : <Copy size={11} />}
           </button>
         </div>
       )}
@@ -437,7 +437,7 @@ function MessageBubbleInner({ message, agentSteps = [], prevUserMessage, highlig
             className="p-0.5 rounded hover:bg-chat-hover text-chat-muted hover:text-chat-primary"
             title="复制"
           >
-            {copied ? <Check size={11} className="text-chat-accent" /> : <Copy size={11} />}
+            {copied ? <Check size={11} className="text-success" /> : <Copy size={11} />}
           </button>
           <button
             onClick={handleExportClick}

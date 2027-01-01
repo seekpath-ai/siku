@@ -183,6 +183,101 @@ test.describe('思库 E2E', () => {
     }
   });
 
+  test('护眼绿 / 深蓝浅色变体的 CSS 变量正确', async ({ page }) => {
+    const themes = [
+      { preset: 'eye-care-light', bg: '242 248 243', primary: '21 128 61', fg: '255 255 255', sidebar: '230 241 233' },
+      { preset: 'ocean-light', bg: '243 248 255', primary: '37 99 235', fg: '255 255 255', sidebar: '231 241 252' },
+    ];
+    for (const theme of themes) {
+      await page.addInitScript((preset) => {
+        try { localStorage.setItem('siku-theme', JSON.stringify({ preset, overrides: null, mode: 'light' })); } catch { /* ignore */ }
+      }, theme.preset);
+      await page.goto(BASE_URL, { waitUntil: 'networkidle' });
+      const actual = await page.evaluate(() => {
+        const style = getComputedStyle(document.documentElement);
+        const vars = ['background', 'sidebar', 'primary', 'primary-foreground'];
+        return {
+          ...Object.fromEntries(vars.map((name) => [name, style.getPropertyValue(`--${name}`).trim()])),
+          scheme: style.colorScheme,
+        };
+      });
+      expect(actual.background).toBe(theme.bg);
+      expect(actual.sidebar).toBe(theme.sidebar);
+      expect(actual.primary).toBe(theme.primary);
+      expect(actual['primary-foreground']).toBe(theme.fg);
+      expect(actual.scheme).toBe('light');
+    }
+  });
+
+  // ===== 外观模式 / 主色派生 =====
+  test('外观模式切换主题变体，主色覆盖自动派生前景', async ({ page }) => {
+    await page.addInitScript(() => {
+      try {
+        localStorage.setItem('siku-theme', JSON.stringify({
+          preset: 'ink-dark',
+          mode: 'light',
+          overrides: { primary_brand: '#facc15' },
+        }));
+      } catch { /* ignore */ }
+    });
+    await page.goto(BASE_URL, { waitUntil: 'networkidle' });
+    const actual = await page.evaluate(() => {
+      const style = getComputedStyle(document.documentElement);
+      return {
+        background: style.getPropertyValue('--background').trim(),
+        primary: style.getPropertyValue('--primary').trim(),
+        foreground: style.getPropertyValue('--primary-foreground').trim(),
+        focus: style.getPropertyValue('--focus').trim(),
+        sidebar: style.getPropertyValue('--sidebar').trim(),
+      };
+    });
+    expect(actual.background).toBe('254 255 255');
+    expect(actual.primary).toBe('250 204 21');
+    expect(actual.foreground).toBe('11 13 16');
+    expect(actual.focus).toBe('1 105 204');
+    expect(actual.sidebar).toBe('247 249 252');
+  });
+
+  test('旧 accent 覆盖迁移为主色', async ({ page }) => {
+    await page.addInitScript(() => {
+      try {
+        localStorage.setItem('siku-theme', JSON.stringify({
+          preset: 'ink-light',
+          mode: 'light',
+          overrides: { accent: '#c21984', accent_hover: '#a0006a' },
+        }));
+      } catch { /* ignore */ }
+    });
+    await page.goto(BASE_URL, { waitUntil: 'networkidle' });
+    const actual = await page.evaluate(() => {
+      const style = getComputedStyle(document.documentElement);
+      return {
+        primary: style.getPropertyValue('--primary').trim(),
+        hover: style.getPropertyValue('--primary-hover').trim(),
+        foreground: style.getPropertyValue('--primary-foreground').trim(),
+      };
+    });
+    expect(actual.primary).toBe('194 25 132');
+    expect(actual.hover).toBe('160 0 106');
+    expect(actual.foreground).toBe('255 255 255');
+  });
+
+  test('跟随系统模式会监听系统深浅色变化', async ({ page }) => {
+    await page.emulateMedia({ colorScheme: 'light' });
+    await page.addInitScript(() => {
+      try {
+        localStorage.setItem('siku-theme', JSON.stringify({ preset: 'ink-dark', overrides: null, mode: 'system' }));
+      } catch { /* ignore */ }
+    });
+    await page.goto(BASE_URL, { waitUntil: 'networkidle' });
+    const background = () => page.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue('--background').trim());
+    expect(await background()).toBe('254 255 255');
+
+    await page.emulateMedia({ colorScheme: 'dark' });
+    await page.waitForFunction(() => getComputedStyle(document.documentElement).getPropertyValue('--background').trim() === '16 17 19');
+    expect(await background()).toBe('16 17 19');
+  });
+
   // ===== 截图 =====
   test('各页面截图', async ({ page }) => {
     const pages = ['/library', '/chat', '/knowledge', '/notes', '/graph', '/files', '/settings'];

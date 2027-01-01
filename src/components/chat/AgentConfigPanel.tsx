@@ -407,7 +407,7 @@ export function AgentConfigPanel({ agent, onClose, onSave }: Props) {
                       title="复制绝对路径"
                       className="flex items-center gap-1 px-2 py-1 rounded-md border border-chat-border text-[11px] text-chat-secondary hover:bg-chat-hover hover:text-chat-primary transition-colors disabled:opacity-50 disabled:hover:bg-transparent"
                     >
-                      {copied ? <Check size={11} className="text-chat-accent" /> : <Copy size={11} />}
+                      {copied ? <Check size={11} className="text-success" /> : <Copy size={11} />}
                       {copied ? '已复制' : '复制'}
                     </button>
                     <button

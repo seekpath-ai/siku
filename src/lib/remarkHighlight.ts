@@ -54,7 +54,10 @@ export function remarkHighlight() {
         const child = node.children[i];
         if (child.type === 'text' && typeof child.value === 'string' && child.value.includes('==')) {
           const replacements = splitHighlight(child.value);
-          if (replacements.length > 1) {
+          // A text node that is exactly one `==highlight==` produces a
+          // single replacement node — still a replacement, not a no-op.
+          const hasHighlight = replacements.some((replacement) => replacement.type === 'highlight');
+          if (hasHighlight) {
             node.children.splice(i, 1, ...(replacements as MdNode[]));
             i += replacements.length - 1;
           }
